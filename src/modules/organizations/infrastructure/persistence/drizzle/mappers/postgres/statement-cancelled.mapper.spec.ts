@@ -1,3 +1,4 @@
+import { TransactionConnectionLostError } from '@cadenway/nest-common/database';
 import { describe, expect, it } from 'vitest';
 
 import { isLeaseRefusal, timeoutCancellationOf } from './statement-cancelled.mapper.js';
@@ -43,6 +44,35 @@ describe('timeoutCancellationOf', () => {
         wrapped('25P03', 'terminating connection due to idle-in-transaction timeout'),
       ),
     ).toBe('idle');
+  });
+
+  it('reads the session the server ended between two statements from the loss the kit appends', () => {
+    const emitted: Error & { code?: string } = new Error(
+      'terminating connection due to idle-in-transaction timeout',
+    );
+    emitted.code = '25P03';
+    const next = (phase: 'before-commit' | 'commit-sent', error: unknown): Error =>
+      new Error('Failed query', {
+        cause: new Error('Client has encountered a connection error and is not queryable', {
+          cause: new TransactionConnectionLostError(phase, error),
+        }),
+      });
+
+    expect(timeoutCancellationOf(next('before-commit', emitted))).toBe('idle');
+    // Once COMMIT was sent the outcome is unknown: nothing is read as a timeout.
+    expect(timeoutCancellationOf(next('commit-sent', emitted))).toBeNull();
+    // A session ended for another reason is no timeout of the transaction.
+    const terminated: Error & { code?: string } = new Error('terminating connection');
+    terminated.code = '57P01';
+    expect(timeoutCancellationOf(next('before-commit', terminated))).toBeNull();
+  });
+
+  it('fails safe on a statement timeout reported in another language', () => {
+    expect(
+      timeoutCancellationOf(
+        wrapped('57014', "annulation de la requête à cause du délai d'expiration de l'instruction"),
+      ),
+    ).toBeNull();
   });
 
   it('keeps an explicit cancel and any other error as they are', () => {

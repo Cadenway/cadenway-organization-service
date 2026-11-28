@@ -1,3 +1,5 @@
+import { TransactionConnectionLostError } from '@cadenway/nest-common/database';
+
 /**
  * Constant QUERY_CANCELED
  *
@@ -73,10 +75,28 @@ export function isLeaseRefusal(error: unknown): boolean {
  * for `idle_in_transaction_session_timeout`; `null` for anything else, an explicit cancel
  * included.
  *
+ * A session the server ended between two statements surfaces as a generic driver error, whose
+ * cause chain ends with the kit's `TransactionConnectionLostError` (`@cadenway/nest-common`
+ * 0.15.0): it is `idle` only when the runner had not sent COMMIT (`before-commit`) and the error
+ * the client emitted is the `25P03`; after COMMIT was sent (`commit-sent`) the outcome is unknown,
+ * and nothing in the chain is read as a timeout.
+ *
+ * A `57014` is a statement timeout only with PostgreSQL's English message, the one signal that
+ * tells it from an explicit cancel; under another `lc_messages` it matches nothing and stays
+ * `null`, an internal error, never a `409`.
+ *
  * @param {unknown} error - What a statement rejected with.
  * @returns {'statement' | 'idle' | null} The timeout, or `null`.
  */
 export function timeoutCancellationOf(error: unknown): 'statement' | 'idle' | null {
+  const loss: TransactionConnectionLostError | undefined = connectionLossOf(error);
+  if (loss !== undefined) {
+    return loss.phase === 'before-commit' &&
+      (loss.connectionError as { readonly code?: unknown } | null | undefined)?.code ===
+        IDLE_IN_TRANSACTION_TIMEOUT
+      ? 'idle'
+      : null;
+  }
   let current: unknown = error;
   for (let depth: number = 0; depth < 5 && current instanceof Error; depth += 1) {
     const code: unknown = (current as Error & { readonly code?: unknown }).code;
@@ -89,4 +109,30 @@ export function timeoutCancellationOf(error: unknown): 'statement' | 'idle' | nu
     current = current.cause;
   }
   return null;
+}
+
+/**
+ * Function connectionLossOf
+ *
+ * @description
+ * The `TransactionConnectionLostError` the kit's runner appends to the cause chain of a
+ * rejection when the connection was lost during the transaction, if any (the helper of the
+ * README of `@cadenway/nest-common`, "Transaction runners").
+ *
+ * @param {unknown} error - What a transaction rejected with.
+ * @returns {TransactionConnectionLostError | undefined} The loss, or `undefined`.
+ */
+function connectionLossOf(error: unknown): TransactionConnectionLostError | undefined {
+  const seen: Set<object> = new Set<object>();
+  for (
+    let link: unknown = error;
+    typeof link === 'object' && link !== null && !seen.has(link);
+    link = 'cause' in link ? link.cause : undefined
+  ) {
+    if (link instanceof TransactionConnectionLostError) {
+      return link;
+    }
+    seen.add(link);
+  }
+  return undefined;
 }
