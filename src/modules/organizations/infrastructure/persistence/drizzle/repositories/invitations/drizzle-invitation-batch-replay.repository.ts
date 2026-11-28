@@ -165,6 +165,72 @@ const LEASE_WINDOW: SQL = sql`make_interval(secs => ${INVITATION_BATCH_LEASE_MS 
 const COMMIT_MARGIN: SQL = sql`make_interval(secs => ${INVITATION_BATCH_COMMIT_MARGIN_MS / 1000})`;
 
 /**
+ * Constant LEASE_ENFORCEMENT_SETTING
+ *
+ * @description
+ * The transaction-local setting by which a keyed batch opts its transaction into the deferred
+ * trigger `invitation_batch_replays_record_within_lease` of `0014`.
+ *
+ * @type {string}
+ */
+const LEASE_ENFORCEMENT_SETTING: string = 'cadenway.invitation_batch_lease_enforced';
+
+/**
+ * Interface LeaseTimeouts
+ *
+ * @description
+ * The timeouts a keyed batch bounds its transaction by, in milliseconds, and whether the lease,
+ * rather than the role, sets each.
+ */
+export interface LeaseTimeouts {
+  // #region Properties
+  /** The `statement_timeout` to set. */
+  readonly statementMs: number;
+
+  /** The `idle_in_transaction_session_timeout` to set. */
+  readonly idleMs: number;
+
+  /** Whether the lease is strictly shorter than the role's statement limit. */
+  readonly governsStatements: boolean;
+
+  /** Whether the lease is strictly shorter than the role's idle limits. */
+  readonly governsIdle: boolean;
+  // #endregion
+}
+
+/**
+ * Function leaseTimeoutsOf
+ *
+ * @description
+ * The timeouts of a keyed batch: each the shorter of the time its lease leaves (less the commit
+ * margin) and the role's own limits, a role's `0` meaning none. The idle timeout keeps the role's
+ * statement timeout as a ceiling too, so a stalled batch never idles longer than one of its
+ * statements may run. The lease governs a timeout only when strictly shorter: on a tie the role's
+ * limit is the one that governs, so a cancellation at that shared limit stays the role's.
+ *
+ * @param {number} leftMs - The time the lease leaves, less the margin.
+ * @param {number} statementMs - The role's `statement_timeout`, `0` for none.
+ * @param {number} idleMs - The role's `idle_in_transaction_session_timeout`, `0` for none.
+ * @returns {LeaseTimeouts} The timeouts to set and who governs each.
+ */
+export function leaseTimeoutsOf(
+  leftMs: number,
+  statementMs: number,
+  idleMs: number,
+): LeaseTimeouts {
+  const statementCeiling: number = statementMs === 0 ? Infinity : statementMs;
+  const idleCeiling: number = Math.min(statementCeiling, idleMs === 0 ? Infinity : idleMs);
+  const governsStatements: boolean = leftMs < statementCeiling;
+  const governsIdle: boolean = leftMs < idleCeiling;
+  return {
+    statementMs: Math.floor(governsStatements ? leftMs : statementCeiling),
+    idleMs: Math.floor(governsIdle ? leftMs : idleCeiling),
+    governsStatements,
+    governsIdle,
+  };
+}
+
+/**
  * Function budgetLockKeyOf
  *
  * @description
@@ -603,10 +669,12 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * `idle_in_transaction_session_timeout` each become the shortest of the time left before the
    * lease's end less `INVITATION_BATCH_COMMIT_MARGIN_MS` and the session's own limits (`0`, none):
    * its `statement_timeout` for statements, both its `statement_timeout` and its idle timeout for
-   * pauses; it reports whether the lease is that shortest for each. A statement or a pause that
-   * would run past it ends the transaction on the server, which rolls the batch back.
-   * (`transaction_timeout`, which PostgreSQL arms when a transaction starts, is not re-armed by a
-   * change inside it, so it cannot carry this deadline.)
+   * pauses (`leaseTimeoutsOf`); it reports whether the lease is strictly the shortest for each. A
+   * statement or a pause that would run past it ends the transaction on the server, which rolls
+   * the batch back. (`transaction_timeout`, which PostgreSQL arms when a transaction starts, is
+   * not re-armed by a change inside it, so it cannot carry this deadline.) It also sets
+   * `cadenway.invitation_batch_lease_enforced` for the transaction, which opts it into the
+   * deferred trigger of `0014`.
    *
    * @param {InvitationBatchReplayKey} key - The scoped key.
    * @param {string} leaseId - The lease the batch holds.
@@ -638,24 +706,15 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
     if (row === undefined || row.left_ms <= 0) {
       return null;
     }
-    // A role's timeout of 0 is none. The idle timeout keeps the role's statement timeout as a
-    // ceiling too, so a stalled batch never idles longer than one of its statements may run.
-    const statementCeiling: number = row.statement_ms === 0 ? Infinity : row.statement_ms;
-    const idleCeiling: number = Math.min(
-      statementCeiling,
-      row.idle_ms === 0 ? Infinity : row.idle_ms,
-    );
-    const governsStatements: boolean = row.left_ms <= statementCeiling;
-    const governsIdle: boolean = row.left_ms <= idleCeiling;
-    const statementTimeout: string = String(
-      Math.floor(governsStatements ? row.left_ms : statementCeiling),
-    );
-    const idleTimeout: string = String(Math.floor(governsIdle ? row.left_ms : idleCeiling));
+    const timeouts: LeaseTimeouts = leaseTimeoutsOf(row.left_ms, row.statement_ms, row.idle_ms);
+    // The flag opts this transaction into the deferred trigger of `0014`, which then refuses a
+    // COMMIT that comes too late; a writer of an earlier release never sets it.
     await this.db.execute(
-      sql`select set_config('statement_timeout', ${statementTimeout}, true),
-        set_config('idle_in_transaction_session_timeout', ${idleTimeout}, true)`,
+      sql`select set_config('statement_timeout', ${String(timeouts.statementMs)}, true),
+        set_config('idle_in_transaction_session_timeout', ${String(timeouts.idleMs)}, true),
+        set_config(${LEASE_ENFORCEMENT_SETTING}, 'on', true)`,
     );
-    return { governsStatements, governsIdle };
+    return { governsStatements: timeouts.governsStatements, governsIdle: timeouts.governsIdle };
   }
 
   /**

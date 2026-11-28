@@ -180,15 +180,17 @@ ignores it, and a rollback keeps it.
 `invitation_batch_replays_record_within_lease` (`AFTER UPDATE`, `DEFERRABLE INITIALLY DEFERRED`,
 only for a row turning from `reserved` to `committed`) and its function
 `require_invitation_batch_record_within_lease`: at the COMMIT of the transaction that wrote a
-record, it raises `P0001` with that constraint name when `clock_timestamp()` is past the lease as
-the reservation committed it (`OLD.expires_at`) less the commit margin, which aborts the whole
-transaction. The margin is the trigger's argument, in seconds, and must equal
-`INVITATION_BATCH_COMMIT_MARGIN_MS`; `tests/invitation-batch-record-within-lease-migration.int-spec.ts`
-reads it back from `pg_trigger` and compares, so a change of the constant without a migration
-fails. During a rolling upgrade or a rollback, a release older than the lease deadline renews its
-leases from its batch's first statement, so the trigger sees the renewed lease and refuses only a
-record that such a batch commits within the margin of that renewed lease: that batch answers a
-`500` there and its key runs again. A rollback keeps the trigger.
+record, it raises `P0001` with that constraint name when the transaction opted in
+(`cadenway.invitation_batch_lease_enforced` set to `on` for it, which `bound` does) and
+`clock_timestamp()` is past the lease as the reservation committed it (`OLD.expires_at`) less the
+commit margin, which aborts the whole transaction. The margin is the trigger's argument, in
+seconds, and must equal `INVITATION_BATCH_COMMIT_MARGIN_MS`;
+`tests/invitation-batch-record-within-lease-migration.int-spec.ts` reads it back from
+`pg_trigger` and compares, so a change of the constant without a migration fails. Opt-in, because
+the migration runs before the release starts and stays after a rollback: a replica of an earlier
+release never sets the setting, so during a rolling upgrade or after a rollback it commits its
+records as it always did, late ones included, and the trigger checks only the writers that know
+the deadline (the migration test checks both). A rollback keeps the trigger.
 
 `0005_organization_logo` adds the nullable opaque `organizations.logo_id`, an independent
 `logo_generation` and tenant-owned upload reservations. A reservation binds the uploader,
@@ -707,7 +709,9 @@ The Search readers open their snapshots directly with the kit's transaction runn
   lease's end less a 5 s margin (`INVITATION_BATCH_COMMIT_MARGIN_MS`), each never above the
   session's own limits (the idle timeout never above its `statement_timeout` either, so a stalled
   batch idles no longer than a statement may run, 10 s with the role's defaults), and reports for
-  each whether the lease or the role governs it; with no time left it answers the retryable
+  each whether the lease or the role governs it (the lease only when strictly shorter: on a tie
+  the role's limit governs, and a cancellation at it stays an internal error), and opts the
+  transaction into the deferred trigger of `0014`; with no time left it answers the retryable
   `409`. It then runs the batch
   as without a key, deletes at most 10 other expired rows of the organization, never its own, and
   last turns the reservation into its record by its `lease_id`, in a statement that writes it only

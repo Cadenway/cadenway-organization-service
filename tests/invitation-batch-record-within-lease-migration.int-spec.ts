@@ -126,6 +126,7 @@ it('adds the deferred lease trigger after an upgrade, which refuses only a recor
       where key_digest = md5($1) || md5($1)`;
     await reserve('on-time', 30);
     await reserve('late', 5.5);
+    await reserve('earlier-release', 5.5);
     await reserve('taken-over', 1);
 
     // On time: the COMMIT stores the record.
@@ -133,14 +134,23 @@ it('adds the deferred lease trigger after an upgrade, which refuses only a recor
     await client.query(record, ['on-time']);
     await client.query('commit');
 
-    // Late: the record was written within the margin, but the COMMIT came after it.
+    // Late, from a writer that opted in: the record was written within the margin, but the
+    // COMMIT came after it.
     await client.query('begin');
+    await client.query(`select set_config('cadenway.invitation_batch_lease_enforced', 'on', true)`);
     await client.query(record, ['late']);
     await new Promise<void>((resolve) => setTimeout(resolve, 700));
     await expect(client.query('commit')).rejects.toMatchObject({
       code: 'P0001',
       constraint: 'invitation_batch_replays_record_within_lease',
     });
+
+    // Late, from a writer that does not opt in, as a replica of an earlier release: it commits
+    // as it always did.
+    await client.query('begin');
+    await client.query(record, ['earlier-release']);
+    await new Promise<void>((resolve) => setTimeout(resolve, 700));
+    await client.query('commit');
 
     // A takeover of a lease that ran out stays a reservation: the trigger never fires on it.
     await new Promise<void>((resolve) => setTimeout(resolve, 1_100));
@@ -156,10 +166,12 @@ it('adds the deferred lease trigger after an upgrade, which refuses only a recor
     const states = await client.query<{ key: string; state: string }>(
       `select case key_digest when md5('on-time') || md5('on-time') then 'on-time'
                               when md5('late') || md5('late') then 'late'
+                              when md5('earlier-release') || md5('earlier-release') then 'earlier-release'
                               else 'taken-over' end as key, state
        from invitation_batch_replays order by 1`,
     );
     expect(states.rows).toEqual([
+      { key: 'earlier-release', state: 'committed' },
       { key: 'late', state: 'reserved' },
       { key: 'on-time', state: 'committed' },
       { key: 'taken-over', state: 'reserved' },
