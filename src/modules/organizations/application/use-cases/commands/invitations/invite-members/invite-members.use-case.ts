@@ -54,6 +54,17 @@ interface KeyedBatch {
 }
 
 /**
+ * Type Reservation
+ *
+ * @description
+ * What the first transaction of a keyed batch settles: the outcome a live record replays, the id
+ * of the lease it reserved, or a refusal of the admission, thrown once that transaction committed.
+ *
+ * @type {InviteMembersOutput | string | { readonly refusal: OrganizationRefusal }}
+ */
+type Reservation = InviteMembersOutput | string | { readonly refusal: OrganizationRefusal };
+
+/**
  * Interface PlannedAddress
  *
  * @description
@@ -245,11 +256,14 @@ export class InviteMembers {
    */
   private async keyed(input: InviteMembersInput, batch: KeyedBatch): Promise<InviteMembersOutput> {
     const { key, request, addresses, now } = batch;
-    const settled: InviteMembersOutput | string = await this.unitOfWork.runInRequestOrganization(
-      (store: OrganizationsStore): Promise<InviteMembersOutput | string> =>
+    const settled: Reservation = await this.unitOfWork.runInRequestOrganization(
+      (store: OrganizationsStore): Promise<Reservation> =>
         InviteMembers.reserve(store, input, batch, this.budget),
     );
     if (typeof settled !== 'string') {
+      if ('refusal' in settled) {
+        throw settled.refusal;
+      }
       return settled;
     }
     const leaseId: string = settled;
@@ -349,20 +363,32 @@ export class InviteMembers {
    * @param {InviteMembersInput} input - The batch.
    * @param {KeyedBatch} batch - The scoped key and the canonical batch.
    * @param {number} budget - The replay record budget of the organization.
-   * @returns {Promise<InviteMembersOutput | string>} The replayed outcome, or the id of the lease.
+   * @returns {Promise<Reservation>} The replayed outcome, the id of the lease, or a refusal to answer
+   * once the transaction commits.
    */
   private static async reserve(
     store: OrganizationsStore,
     input: InviteMembersInput,
     batch: KeyedBatch,
     budget: number,
-  ): Promise<InviteMembersOutput | string> {
+  ): Promise<Reservation> {
     await InviteMembers.authorize(store, input);
     const settled: InviteMembersOutput | null = await InviteMembers.settle(store, batch);
     if (settled !== null) {
       return settled;
     }
-    const budgeted: InviteMembersOutput | null = await InviteMembers.admit(store, batch, budget);
+    let budgeted: InviteMembersOutput | null;
+    try {
+      budgeted = await InviteMembers.admit(store, batch, budget);
+    } catch (error) {
+      const refusal: unknown = toOrganizationRefusal(error);
+      if (refusal instanceof OrganizationRefusal) {
+        // Answered once the transaction commits the abandoned reservations the admission deleted,
+        // so a refusal never undoes that cleanup.
+        return { refusal };
+      }
+      throw error;
+    }
     if (budgeted !== null) {
       return budgeted;
     }
@@ -420,13 +446,12 @@ export class InviteMembers {
       assertKeyedInvitationBatchAvailable(budget, usage);
       return null;
     } catch (error) {
-      const meanwhile: InviteMembersOutput | null = await InviteMembers.settle(store, batch);
-      if (meanwhile !== null) {
-        return meanwhile;
-      }
-      if (await store.invitationBatchReplays.isReserved(batch.key)) {
-        // Past its lease, its batch still holds the key and may still commit: retry later.
-        throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
+      // One read, one snapshot: a batch of the key that commits meanwhile is either still a
+      // reservation here or already its record, never neither.
+      const standing: StoredInvitationBatch | null =
+        await store.invitationBatchReplays.findStanding(batch.key, batch.request);
+      if (standing !== null) {
+        return InviteMembers.answer(standing);
       }
       throw error;
     }
@@ -480,6 +505,11 @@ export class InviteMembers {
       throw new OrganizationRefusal({ reason: 'organization-not-found' });
     }
     assertManagesOrganization(stored.actorRole);
+    if (stored.state === 'reserved' && !stored.live) {
+      // Past its lease, its batch still holds the key and may still commit: whatever the body,
+      // the answer is the retryable one, never a terminal 422.
+      throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
+    }
     if (!stored.sameRequest) {
       throw new InvitationBatchKeyReusedError();
     }

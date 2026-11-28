@@ -677,6 +677,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
               ? null
               : {
                   state: stored.state,
+                  live: true,
                   sameRequest: stored.request === request.canonical,
                   invitations: stored.invitations,
                   actorRole:
@@ -727,8 +728,28 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
             readAt: now,
           });
         },
-        isReserved: (key: InvitationBatchReplayKey): Promise<boolean> =>
-          Promise.resolve(this.tables.replays.get(replayKeyOf(key))?.state === 'reserved'),
+        findStanding: (
+          key: InvitationBatchReplayKey,
+          request: InvitationBatchRequest,
+        ): Promise<StoredInvitationBatch | null> => {
+          const stored: StoredReplay | undefined = this.tables.replays.get(replayKeyOf(key));
+          const live: boolean =
+            stored !== undefined && stored.expiresAt.getTime() > this.databaseNow().getTime();
+          return Promise.resolve(
+            stored === undefined || (!live && stored.state !== 'reserved')
+              ? null
+              : {
+                  state: stored.state,
+                  live,
+                  sameRequest: stored.request === request.canonical,
+                  invitations: stored.invitations,
+                  actorRole:
+                    activeMembers(key.organizationId).find(
+                      (member: MemberState) => member.userId === key.actorUserId.toLowerCase(),
+                    )?.role ?? null,
+                },
+          );
+        },
         reserve: (
           key: InvitationBatchReplayKey,
           request: InvitationBatchRequest,

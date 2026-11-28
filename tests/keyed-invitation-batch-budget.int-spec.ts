@@ -496,6 +496,85 @@ describe('replay record budget of keyed invitation batches', () => {
     expect(await effects(organizationId)).toMatchObject({ replays: BUDGET });
   });
 
+  it('answers a retry of a batch that commits during the full-budget check with its replay or 409, never 429', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const organizationId: string = await organization();
+      await held(organizationId, 'committed', [600, 1_200]);
+      const holder: pg.PoolClient = await runningPastItsLease(
+        organizationId,
+        'members-page-running',
+      );
+      let retry: Response;
+      try {
+        const committing: Promise<void> = (async (): Promise<void> => {
+          await holder.query(
+            `update invitation_batch_replays
+             set state = 'committed', lease_id = null, outcome = '[]'::jsonb,
+                 expires_at = clock_timestamp() + interval '24 hours'
+             where organization_id = $1 and key_digest = $2`,
+            [organizationId, digestOf('members-page-running')],
+          );
+          await holder.query('commit');
+        })();
+        [retry] = await Promise.all([
+          invite(organizationId, { key: 'members-page-running' }),
+          committing,
+        ]);
+      } finally {
+        holder.release();
+      }
+
+      if (retry.status === 200) {
+        expect(retry.body).toEqual({ invitations: [] });
+      } else {
+        expect(retry.status).toBe(409);
+        expect(retry.body).toMatchObject({ code: 'idempotency.request-in-progress' });
+      }
+      // Once it committed, the retry replays it.
+      const replayed: Response = await invite(organizationId, { key: 'members-page-running' });
+      expect(replayed.status).toBe(200);
+      expect(replayed.body).toEqual({ invitations: [] });
+    }
+  });
+
+  it('never counts abandoned reservations, however many past one budget, and keeps their cleanup', async () => {
+    const abandonedRows = async (organizationId: string): Promise<number> => {
+      const [row] = await stack.system<{ count: number }>(
+        `select count(*)::int as count from invitation_batch_replays
+         where organization_id = $1 and state = 'reserved' and expires_at <= clock_timestamp()`,
+        [organizationId],
+      );
+      return row?.count ?? -1;
+    };
+    // More than three budgets of reservations left by crashed batches, one place left.
+    const admittedIn: string = await organization();
+    await held(
+      admittedIn,
+      'reserved',
+      Array.from({ length: 10 }, () => -5),
+    );
+    await held(admittedIn, 'committed', [600, 1_200]);
+
+    const admitted: Response = await invite(admittedIn, { key: 'members-page-new' });
+
+    expect(admitted.status).toBe(200);
+    expect(await abandonedRows(admittedIn)).toBe(0);
+
+    // The same backlog with the budget filled by records: the refusal keeps the cleanup.
+    const refusedIn: string = await organization();
+    await held(
+      refusedIn,
+      'reserved',
+      Array.from({ length: 10 }, () => -5),
+    );
+    await held(refusedIn, 'committed', [600, 1_200, 1_800]);
+
+    const refused: Response = await invite(refusedIn, { key: 'members-page-new' });
+
+    expect(limited(refused).toISOString()).toBe(await storedExpiry(refusedIn, 1));
+    expect(await abandonedRows(refusedIn)).toBe(0);
+  });
+
   it('frees the place of a batch running past its lease once it ends without its record', async () => {
     const organizationId: string = await organization();
     await held(organizationId, 'committed', [600, 1_200]);

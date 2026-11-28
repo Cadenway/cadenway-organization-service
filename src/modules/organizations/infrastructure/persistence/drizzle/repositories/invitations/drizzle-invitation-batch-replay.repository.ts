@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
 import type { InvitationBatchReplayKey } from '../../../../../application/models/invitations/invitation-batch-replay-key.model.js';
@@ -153,6 +153,18 @@ const RESERVATION_LOCK_TIMEOUT: string = '100ms';
 const LEASE_WINDOW: SQL = sql`make_interval(secs => ${INVITATION_BATCH_LEASE_MS / 1000})`;
 
 /**
+ * Constant RECLAIM_ROUNDS
+ *
+ * @description
+ * How many deletes of at most a budget of abandoned reservations an admission runs before it
+ * counts: enough to drain every reservation a crash or a timeout leaves between two ticks of the
+ * purge job, while the work under the organization's admission lock stays within ten budgets.
+ *
+ * @type {number}
+ */
+const RECLAIM_ROUNDS: number = 10;
+
+/**
  * Function reclaimedReservationsOf
  *
  * @description
@@ -296,15 +308,62 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * @param {InvitationBatchRequest} request - The batch of the request.
    * @returns {Promise<StoredInvitationBatch | null>} The reservation or record, or `null`.
    */
-  public async findLive(
+  public findLive(
     key: InvitationBatchReplayKey,
     request: InvitationBatchRequest,
+  ): Promise<StoredInvitationBatch | null> {
+    return this.findRow(key, request, gt(invitationBatchReplays.expiresAt, REPLAY_CLOCK));
+  }
+
+  /**
+   * Method findStanding
+   *
+   * @description
+   * Loads, in one statement as `findLive` does, the live record of the key or its reservation
+   * whatever its lease: after `usage` reclaimed the reservations no batch holds, a reservation
+   * past its lease is still there only because its batch runs.
+   *
+   * @param {InvitationBatchReplayKey} key - The scoped key.
+   * @param {InvitationBatchRequest} request - The batch of the request.
+   * @returns {Promise<StoredInvitationBatch | null>} The record or reservation, or `null`.
+   */
+  public findStanding(
+    key: InvitationBatchReplayKey,
+    request: InvitationBatchRequest,
+  ): Promise<StoredInvitationBatch | null> {
+    return this.findRow(
+      key,
+      request,
+      or(
+        gt(invitationBatchReplays.expiresAt, REPLAY_CLOCK),
+        eq(invitationBatchReplays.state, 'reserved'),
+      ),
+    );
+  }
+
+  /**
+   * Method findRow
+   *
+   * @description
+   * The row of the key that `condition` keeps, with the actor's active membership in the same
+   * statement and without a lock, and whether its time still runs on `clock_timestamp()`.
+   *
+   * @param {InvitationBatchReplayKey} key - The scoped key.
+   * @param {InvitationBatchRequest} request - The batch of the request.
+   * @param {SQL | undefined} condition - Which row of the key answers.
+   * @returns {Promise<StoredInvitationBatch | null>} The row, or `null`.
+   */
+  private async findRow(
+    key: InvitationBatchReplayKey,
+    request: InvitationBatchRequest,
+    condition: SQL | undefined,
   ): Promise<StoredInvitationBatch | null> {
     const rows = await this.db
       .select({
         state: invitationBatchReplays.state,
         requestDigest: invitationBatchReplays.requestDigest,
         outcome: invitationBatchReplays.outcome,
+        live: sql<boolean>`${invitationBatchReplays.expiresAt} > ${REPLAY_CLOCK}`,
         actorRole: members.role,
       })
       .from(invitationBatchReplays)
@@ -316,13 +375,14 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
           isNull(members.removedAt),
         ),
       )
-      .where(and(keyOf(key), gt(invitationBatchReplays.expiresAt, REPLAY_CLOCK)))
+      .where(and(keyOf(key), condition))
       .limit(1);
     const row = rows[0];
     return row === undefined
       ? null
       : {
           state: row.state,
+          live: row.live,
           sameRequest: row.requestDigest === digestOf(request.canonical),
           invitations: row.outcome ?? [],
           actorRole: row.actorRole,
@@ -362,18 +422,27 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    *
    * @description
    * First deletes the reservations of the organization whose lease ran out and that no
-   * transaction holds (`reclaimedReservationsOf`), without waiting; then counts, in one statement
-   * and so one snapshot, its remaining reservations up to `budget`, which a running batch keeps
-   * holding until it can no longer commit, and reads the expiries of its newest live records, no
-   * more than the places the reservations leave (`keyedBatchUsageOf`). The delete commits only
-   * with the reservation the admission then takes; a refusal rolls it back with the rest.
+   * transaction holds (`reclaimedReservationsOf`), without waiting, `budget` at a time until a
+   * delete takes fewer, at most `RECLAIM_ROUNDS` times: once a delete takes fewer, every
+   * reservation past its lease left is held by its running batch. Then counts, in one statement
+   * and so one snapshot, its remaining reservations up to `budget`, live or held, and reads the
+   * expiries of its newest live records, no more than the places the reservations leave
+   * (`keyedBatchUsageOf`). A backlog beyond `RECLAIM_ROUNDS` budgets, which the purge job also
+   * drains, leaves abandoned reservations that still count for this read only: the deletes
+   * commit with the admission's transaction, which commits a refusal of the budget too, so the
+   * next one goes on from there.
    *
    * @param {string} organizationId - The organization of the transaction.
    * @param {number} budget - The replay record budget.
    * @returns {Promise<KeyedInvitationBatchUsage>} The usage.
    */
   public async usage(organizationId: string, budget: number): Promise<KeyedInvitationBatchUsage> {
-    await this.db.execute(reclaimedReservationsOf(organizationId, budget));
+    for (let round = 0; round < RECLAIM_ROUNDS; round += 1) {
+      const reclaimed = await this.db.execute(reclaimedReservationsOf(organizationId, budget));
+      if ((reclaimed.rowCount ?? 0) < budget) {
+        break;
+      }
+    }
     const result = await this.db.execute<{
       running: number;
       read_at: number;
@@ -385,26 +454,6 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
       newestStoredExpiries: (row?.stored ?? []).map((epochMs: number) => new Date(epochMs)),
       readAt: new Date(row?.read_at ?? 0),
     };
-  }
-
-  /**
-   * Method isReserved
-   *
-   * @description
-   * Whether the key still has a reservation, whatever its lease, by its primary key and without a
-   * lock. After `usage` in the same transaction, a reservation whose lease ran out is still there
-   * only because a running batch holds it.
-   *
-   * @param {InvitationBatchReplayKey} key - The scoped key.
-   * @returns {Promise<boolean>} `true` while a batch of the key may still commit.
-   */
-  public async isReserved(key: InvitationBatchReplayKey): Promise<boolean> {
-    const rows: { readonly keyDigest: string }[] = await this.db
-      .select({ keyDigest: invitationBatchReplays.keyDigest })
-      .from(invitationBatchReplays)
-      .where(and(keyOf(key), eq(invitationBatchReplays.state, 'reserved')))
-      .limit(1);
-    return rows.length > 0;
   }
 
   /**

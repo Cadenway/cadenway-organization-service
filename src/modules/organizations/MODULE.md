@@ -156,11 +156,15 @@ The migration is additive: the previous release never reads the table, and a rol
 
 `migrations/0013_invitation_batch_reservation_index.sql` adds the partial index
 `invitation_batch_replays_reservation_index` on (`organization_id`, `expires_at`) of the
-`reserved` rows only, which the replay record budget counts and reclaims. It is a plain
-`create index`, as `0006` is: the migrator applies every migration in one transaction, where
-`concurrently` is refused, and the table holds at most the budget of rows per organization, so the
-short lock on its writes is accepted. Additive: the previous release ignores it, and a rollback
-keeps it.
+`reserved` rows only, which the replay record budget counts and reclaims. As `0010` does for the
+outbox lease expiry index, the file holds no statement: the schema and the snapshot declare the
+index, and `src/migrate.ts` builds it once the Drizzle transaction commits, on the same migrator
+session (`finishInvitationBatchReservationIndex`), with `create index concurrently if not
+exists`, so the writes of the table never wait on the build. A valid index is kept; an invalid
+one of the expected definition, which an interrupted build leaves, is dropped concurrently and
+built again; another definition under the name stops the migration
+(`tests/invitation-batch-reservation-index-migration.int-spec.ts`). Additive: the previous release
+ignores it, and a rollback keeps it.
 
 `0005_organization_logo` adds the nullable opaque `organizations.logo_id`, an independent
 `logo_generation` and tenant-owned upload reservations. A reservation binds the uploader,
@@ -277,7 +281,8 @@ in the same deployment as this module or before, otherwise they reach the browse
 `429 invitation.keyed-batch-limit-reached` (`@cadenway/contracts` 0.47.0, `KeyedInvitationBatchLimited`)
 answers a keyed batch on either invitation route when the replay record budget of the organization
 is used up (see Invariants), with `details.nextAvailableAt` only and the same `Retry-After`. The
-gateway must list it before this release reaches an environment, as for the two other 429 codes.
+gateway must list it before this release reaches an environment, as for the two other 429 codes:
+deploy the gateway release with Cadenway/cadenway-api-gateway#60, which relays it, first.
 
 ### Rollout and rollback of idempotent batches
 
@@ -679,18 +684,22 @@ The Search readers open their snapshots directly with the kit's transaction runn
   the reservation. Once the replay lookup found no live row, the transaction takes the
   `for key share` lock on the organization, then a transaction advisory lock on the reservations
   of the organization (`pg_advisory_xact_lock`, under the normal lock timeout of the role). It
-  deletes at most a budget of the organization's reservations past their lease that it can lock
-  with `for update skip locked` (`invitation_batch_replays_reservation_index`), never waiting: a
-  batch holds its reservation's row from its first statement (`renew` and `complete` are updates of
-  that row in the batch's transaction), so the rows it locks belong to holders that crashed, gave
-  up or have not renewed yet, whose `renew` then finds no lease once the admission commits. Then
-  it counts in one statement, read up to the budget, the remaining reservations, live or held, by
-  the same partial index, and the expiries of its newest records, backward by
+  deletes the organization's reservations past their lease that it can lock with
+  `for update skip locked` (`invitation_batch_replays_reservation_index`), never waiting, a budget
+  at a time until a delete takes fewer, at most ten times: a batch holds its reservation's row
+  from its first statement (`renew` and `complete` are updates of that row in the batch's
+  transaction), so the rows it locks belong to holders that crashed, gave up or have not renewed
+  yet, whose `renew` then finds no lease once the admission commits, and once a delete takes
+  fewer, every reservation past its lease left is held. Then it counts in one statement, read up
+  to the budget, the remaining reservations, live or held, by the same partial index, and the
+  expiries of its newest records, backward by
   `invitation_batch_replays_organization_expiry_index`; only then, within the budget, the 100 ms
   `lock_timeout` and the per-key lock of the reservation follow. A full budget reads the key's row
-  once more, under the lock, so a key reserved by a request that went first still answers as
-  before, and a reservation of the key still there answers the retryable `409`; otherwise the
-  `429`, and the transaction rolls back, its deletes included. The organization lock is held only by these
+  once more, in one statement under the lock (`findStanding`): its live record answers as a replay
+  does (`200`, `403`, `404` or `422`), its reservation, live or held past its lease, the `409`
+  (by its fingerprint while live, whatever the body once past its lease), nothing the `429`. A
+  refusal of the admission is answered once the transaction commits, so the abandoned
+  reservations it deleted stay deleted. The organization lock is held only by these
   short reservation transactions, never by a batch, the renewal, the record or the release, so
   concurrent new keys of one organization queue for milliseconds; a wait beyond the 5 s lock
   timeout of the role fails with a 500.
@@ -809,7 +818,19 @@ locked` cannot lock is held by its batch and counts; one it can lock has no runn
   (`organization_id`, `expires_at`, `where state = 'reserved'`, `0013`), so the admission, under
   the organization lock, reads only reservations: on the `(organization_id, expires_at)` index,
   a burst of records expiring within the lease window was scanned and filtered out
-  (`tests/keyed-invitation-batch-budget.int-spec.ts` checks the plans on such a mix).
+  (`tests/keyed-invitation-batch-budget.int-spec.ts` checks the plans on such a mix). It is built
+  concurrently after the migration transaction, as the outbox lease expiry index is, rather than
+  by a plain `create index` in the migration, which would block the table's writes for the build.
+- An abandoned reservation never counts, however many there are: the admission deletes them
+  before it counts, and commits that cleanup even when it refuses the key, so a refusal never
+  undoes it and a later admission does not delete them again. Ten deletes of a budget each bound
+  the work under the organization lock; a backlog beyond that (ten budgets left between two ticks
+  of the purge job, which drains them too) counts for that read only, a false `429` at worst,
+  and the next admission goes on from there. Counting held reservations without deleting the
+  abandoned ones would have to visit every abandoned row at each admission.
+- At a full budget the key is read once, in one statement and one snapshot, rather than as a
+  live row then as a reservation: a batch of the key that commits between two reads would have
+  been neither, and its retry would have answered `429` instead of its replay.
 - The budget is enforced only by releases that know it: during a rollout or a rollback, a previous
   release admits new keys without counting them; their records count from then on, and an
   organization may hold more than the budget until they expire, as the contract allows. The

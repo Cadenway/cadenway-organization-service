@@ -58,8 +58,9 @@ export interface InvitationBatchReplayRepository {
    * runs), then the expiries of its newest records still inside their 24 hours, no more than the
    * places the reservations leave (`keyedInvitationBatchStoredToRead`). First deletes, in the
    * transaction, the reservations past their lease that no batch holds any longer, without
-   * waiting, so their holders can no longer commit once the admission does. Index-backed and
-   * O(budget) whatever the organization holds.
+   * waiting, so their holders can no longer commit once the transaction commits, and so they never
+   * count. Index-backed and bounded by a small multiple of the budget whatever the organization
+   * holds.
    *
    * @param {string} organizationId - The organization of the transaction.
    * @param {number} budget - The replay record budget.
@@ -68,16 +69,21 @@ export interface InvitationBatchReplayRepository {
   usage(organizationId: string, budget: number): Promise<KeyedInvitationBatchUsage>;
 
   /**
-   * Method isReserved
+   * Method findStanding
    *
    * @description
-   * Whether the key still has a reservation, whatever its lease, read without a lock. Called after
-   * `usage` in the same transaction, it tells a batch of the key that still runs past its lease.
+   * As `findLive`, in one statement and one snapshot, but a reservation of the key answers
+   * whatever its lease (`live` tells which). Called after `usage` in the same transaction, a
+   * reservation past its lease is still there only because its batch runs and may still commit.
    *
    * @param {InvitationBatchReplayKey} key - The scoped key.
-   * @returns {Promise<boolean>} `true` while a batch of the key may still commit.
+   * @param {InvitationBatchRequest} request - The batch of the request.
+   * @returns {Promise<StoredInvitationBatch | null>} The live record or the reservation, or `null`.
    */
-  isReserved(key: InvitationBatchReplayKey): Promise<boolean>;
+  findStanding(
+    key: InvitationBatchReplayKey,
+    request: InvitationBatchRequest,
+  ): Promise<StoredInvitationBatch | null>;
 
   /**
    * Method reserve
