@@ -75,11 +75,12 @@ export function isLeaseRefusal(error: unknown): boolean {
  * for `idle_in_transaction_session_timeout`; `null` for anything else, an explicit cancel
  * included.
  *
- * A session the server ended between two statements surfaces as a generic driver error, whose
- * cause chain ends with the kit's `TransactionConnectionLostError` (`@cadenway/nest-common`
- * 0.15.0): it is `idle` only when the runner had not sent COMMIT (`before-commit`) and the error
- * the client emitted is the `25P03`; after COMMIT was sent (`commit-sent`) the outcome is unknown,
- * and nothing in the chain is read as a timeout.
+ * A session the server ended surfaces in either order: the query in flight rejected with the
+ * `25P03` itself, the kit's `TransactionConnectionLostError` (`@cadenway/nest-common` 0.15.0)
+ * appended for the generic disconnect that follows; or a generic driver error, the loss carrying
+ * the emitted `25P03` as its `connectionError`. After COMMIT was sent (`commit-sent`) the outcome
+ * is unknown and nothing in the chain is read as a timeout; otherwise the whole chain is read, the
+ * original error first, then the loss and the error the client emitted.
  *
  * A `57014` is a statement timeout only with PostgreSQL's English message, the one signal that
  * tells it from an explicit cancel; under another `lc_messages` it matches nothing and stays
@@ -90,25 +91,52 @@ export function isLeaseRefusal(error: unknown): boolean {
  */
 export function timeoutCancellationOf(error: unknown): 'statement' | 'idle' | null {
   const loss: TransactionConnectionLostError | undefined = connectionLossOf(error);
-  if (loss !== undefined) {
-    return loss.phase === 'before-commit' &&
-      (loss.connectionError as { readonly code?: unknown } | null | undefined)?.code ===
-        IDLE_IN_TRANSACTION_TIMEOUT
-      ? 'idle'
+  if (loss?.phase === 'commit-sent') {
+    // COMMIT was sent: whatever the chain holds, the outcome is unknown.
+    return null;
+  }
+  // The original error of the query first (pg rejects a query in flight with the very `25P03` it
+  // receives, then emits a generic disconnect, which the kit appends as the loss), then, down the
+  // chain, the loss and the error the client emitted.
+  const seen: Set<object> = new Set<object>();
+  for (
+    let link: unknown = error;
+    typeof link === 'object' && link !== null && !seen.has(link);
+    link = 'cause' in link ? link.cause : undefined
+  ) {
+    seen.add(link);
+    const timeout: 'statement' | 'idle' | null | undefined = timeoutOfLink(link);
+    if (timeout !== undefined) {
+      return timeout;
+    }
+  }
+  // The emitted error is the loss's cause unless the chain already held it; read it either way.
+  return loss === undefined ? null : (timeoutOfLink(loss.connectionError) ?? null);
+}
+
+/**
+ * Function timeoutOfLink
+ *
+ * @description
+ * What one link of a cause chain says of a timeout: `statement` for a `57014` with PostgreSQL's
+ * statement-timeout message, `null` for another `57014` (an explicit cancel, or a message in
+ * another language), `idle` for a `25P03`, `undefined` when it says nothing.
+ *
+ * @param {unknown} link - One error of the chain.
+ * @returns {'statement' | 'idle' | null | undefined} What it says.
+ */
+function timeoutOfLink(link: unknown): 'statement' | 'idle' | null | undefined {
+  if (typeof link !== 'object' || link === null) {
+    return undefined;
+  }
+  const code: unknown = (link as { readonly code?: unknown }).code;
+  if (code === QUERY_CANCELED) {
+    const message: unknown = (link as { readonly message?: unknown }).message;
+    return typeof message === 'string' && message.startsWith(STATEMENT_TIMEOUT_MESSAGE)
+      ? 'statement'
       : null;
   }
-  let current: unknown = error;
-  for (let depth: number = 0; depth < 5 && current instanceof Error; depth += 1) {
-    const code: unknown = (current as Error & { readonly code?: unknown }).code;
-    if (code === QUERY_CANCELED) {
-      return current.message.startsWith(STATEMENT_TIMEOUT_MESSAGE) ? 'statement' : null;
-    }
-    if (code === IDLE_IN_TRANSACTION_TIMEOUT) {
-      return 'idle';
-    }
-    current = current.cause;
-  }
-  return null;
+  return code === IDLE_IN_TRANSACTION_TIMEOUT ? 'idle' : undefined;
 }
 
 /**
