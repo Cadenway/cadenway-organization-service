@@ -14,6 +14,7 @@ import { PURGE_INVITATION_BATCH_REPLAYS_QUEUE } from '../src/config/job-queues.j
 import { distinctAddresses } from '../src/modules/organizations/domain/policies/invitations/invitation-batch.policy.js';
 import { InvitationBatchRequest } from '../src/modules/organizations/domain/value-objects/invitations/invitation-batch-request.value-object.js';
 import {
+  budgetLockKeyOf,
   DrizzleInvitationBatchReplayRepository,
   keyedBatchUsageOf,
   reclaimedReservationsOf,
@@ -571,6 +572,57 @@ describe('replay record budget of keyed invitation batches', () => {
     expect(rolledBack).toBe(true);
     expect(admitted.status).toBe(200);
     expect(await effects(organizationId)).toMatchObject({ replays: BUDGET });
+  });
+
+  it('gives its connection back while another admission holds the lock, and fails within the bound', async () => {
+    const stalledIn: string = await organization();
+    const otherTenant: string = await organization();
+    // A stalled admission of one organization: its transaction holds the budget lock.
+    const stalled: pg.PoolClient = await stack.migrator.connect();
+    let contended: { readonly response: Response; readonly elapsed: number };
+    let other: { readonly response: Response; readonly elapsed: number };
+    let ready: { readonly response: Response; readonly elapsed: number };
+    try {
+      await stalled.query('begin');
+      await stalled.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        budgetLockKeyOf(stalledIn),
+      ]);
+      const timed = async (
+        pending: PromiseLike<Response>,
+      ): Promise<{ readonly response: Response; readonly elapsed: number }> => {
+        const started: number = performance.now();
+        const response: Response = await pending;
+        return { response, elapsed: performance.now() - started };
+      };
+      const waiting = Array.from({ length: 6 }, (_: unknown, index: number) =>
+        timed(invite(stalledIn, { key: `members-page-contended-${String(index)}` })),
+      );
+      // More waiting requests than pooled connections: the other tenant and the probe still pass.
+      other = await timed(invite(otherTenant, { key: 'members-page-other' }));
+      ready = await timed(request(app.getHttpServer()).get('/health/ready'));
+      const answered = await Promise.all(waiting);
+      contended = answered[0] ?? answered[answered.length - 1] ?? other;
+      for (const answer of answered) {
+        expect(answer.response.status).toBeGreaterThanOrEqual(500);
+        expect(answer.elapsed).toBeLessThan(3_000);
+      }
+    } finally {
+      await stalled.query('rollback');
+      stalled.release();
+    }
+
+    expect(other.response.status).toBe(200);
+    expect(other.elapsed).toBeLessThan(1_000);
+    expect(ready.response.status).toBe(200);
+    expect(ready.elapsed).toBeLessThan(1_000);
+    expect(contended.response.status).toBe(500);
+    // It gave up after its bounded wait, not at once.
+    expect(contended.elapsed).toBeGreaterThan(300);
+    expect(await effects(stalledIn)).toMatchObject({ replays: 0, invitations: 0, events: 0 });
+
+    // Once the stalled admission ends, the same key runs.
+    const admitted: Response = await invite(stalledIn, { key: 'members-page-contended-0' });
+    expect(admitted.status).toBe(200);
   });
 
   it('never counts abandoned reservations, however many past one budget, and keeps their cleanup', async () => {

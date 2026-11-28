@@ -153,6 +153,20 @@ const RESERVATION_LOCK_TIMEOUT: string = '100ms';
 const LEASE_WINDOW: SQL = sql`make_interval(secs => ${INVITATION_BATCH_LEASE_MS / 1000})`;
 
 /**
+ * Function budgetLockKeyOf
+ *
+ * @description
+ * The text whose 64-bit hash keys the transaction advisory lock that serializes the admissions of
+ * keyed batches of an organization.
+ *
+ * @param {string} organizationId - The organization.
+ * @returns {string} The key of its lock.
+ */
+export function budgetLockKeyOf(organizationId: string): string {
+  return `invitation-batch-budget:${organizationId.toLowerCase()}`;
+}
+
+/**
  * Constant RECLAIM_ROUNDS
  *
  * @description
@@ -401,15 +415,17 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * @description
    * Takes a `for key share` lock on the organization, the lock the foreign key of an insert needs,
    * under the normal lock timeout of the role, so that a long change of the organization is waited
-   * for, not mistaken for a held key; then a transaction advisory lock on the reservations of the
-   * organization, under the same timeout, which serializes the check of its replay record budget
-   * and the reservation of a key per organization. Only the short reservation transactions take
-   * it, never a running batch, so it is never held for longer than a few statements.
+   * for, not mistaken for a held key; then tries, without waiting, the transaction advisory lock
+   * on the reservations of the organization (`pg_try_advisory_xact_lock`), which serializes the
+   * check of its replay record budget and the reservation of a key per organization. Only the
+   * short reservation transactions take it, never a running batch; a request that finds it taken
+   * gives its pooled connection back rather than wait for a holder that may be stalled.
    *
    * @param {string} organizationId - The organization of the transaction.
-   * @returns {Promise<void>} Resolves once both locks are held.
+   * @returns {Promise<boolean>} `true` once both locks are held, `false` when another admission of
+   * the organization holds the advisory lock.
    */
-  public async lockReservations(organizationId: string): Promise<void> {
+  public async lockReservations(organizationId: string): Promise<boolean> {
     // The foreign key of an insert takes this lock too: taken here, under the normal lock timeout
     // of the role, a long change of the organization makes the reservation wait for it rather than
     // time out in the claim and answer a false 409.
@@ -418,9 +434,10 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
       .from(organizations)
       .where(eq(organizations.id, organizationId))
       .for('key share');
-    await this.db.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${`invitation-batch-budget:${organizationId.toLowerCase()}`}, 0))`,
+    const lock = await this.db.execute<{ acquired: boolean }>(
+      sql`select pg_try_advisory_xact_lock(hashtextextended(${budgetLockKeyOf(organizationId)}, 0)) as acquired`,
     );
+    return lock.rows[0]?.acquired === true;
   }
 
   /**

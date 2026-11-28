@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { KeyedInvitationBatchAdmissionBusyError } from '../../../../models/invitations/keyed-invitation-batch-admission-busy.model.js';
 import { atelierNord, CAMILLE, HUGO, INES } from '../../../organizations.scenario.fixture.js';
 import type { AtelierNord } from '../../../organizations.scenario.fixture.js';
 import type { InviteMembersInput } from './invite-members.input.js';
@@ -564,6 +565,37 @@ describe('InviteMembers within the replay record budget', () => {
     scenario.store.heldLeases.clear();
     const admitted: InviteMembersOutput = await invite.execute(keyed('members-page-3'));
     expect(admitted.invitations[0]?.outcome).toBe('already-member');
+  });
+
+  it('tries the admission lock again outside its transaction, then fails within the bound', async () => {
+    const pauses: number[] = [];
+    const paced: InviteMembers = new InviteMembers(scenario.store, scenario.clock, BUDGET, {
+      waitMs: 1_000,
+      pause: (milliseconds: number): Promise<void> => {
+        pauses.push(milliseconds);
+        return Promise.resolve();
+      },
+      jitter: (): number => 0.5,
+    });
+
+    // Another admission holds the lock twice, then lets it go.
+    scenario.store.busyReservationLocks = 2;
+    const admitted: InviteMembersOutput = await paced.execute(keyed('members-page-1'));
+    expect(admitted.invitations[0]?.outcome).toBe('already-member');
+    expect(pauses).toHaveLength(2);
+
+    // It stays held: the request gives up once the planned pauses would pass the bound.
+    pauses.length = 0;
+    scenario.store.busyReservationLocks = 1_000;
+    const replays: number = scenario.store.tables.replays.size;
+    await expect(paced.execute(keyed('members-page-2'))).rejects.toBeInstanceOf(
+      KeyedInvitationBatchAdmissionBusyError,
+    );
+    expect(pauses.reduce((total: number, pause: number) => total + pause, 0)).toBeLessThanOrEqual(
+      1_000,
+    );
+    expect(pauses.length).toBeGreaterThan(3);
+    expect(scenario.store.tables.replays.size).toBe(replays);
   });
 
   it('frees the place of a stored outcome once its 24 hours are over', async () => {

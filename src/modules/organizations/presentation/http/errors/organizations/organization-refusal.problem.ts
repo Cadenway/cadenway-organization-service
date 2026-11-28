@@ -1,8 +1,21 @@
 import { ProblemException } from '@cadenway/nest-common';
 import type { ProblemStatus } from '@cadenway/nest-common';
+import { Logger } from '@nestjs/common';
 
+import { KeyedInvitationBatchAdmissionBusyError } from '../../../../application/models/invitations/keyed-invitation-batch-admission-busy.model.js';
 import { OrganizationRefusal } from '../../../../application/models/refusals/organization-refusal.model.js';
 import type { Refusal } from '../../../../application/models/refusals/refusal.model.js';
+
+/**
+ * Constant ADMISSION_LOGGER
+ *
+ * @description
+ * Logger of the invitation routes for a keyed batch whose admission lock stayed taken, routed to
+ * the JSON logs of the kit; it writes the organization id and the attempts only.
+ *
+ * @type {Logger}
+ */
+const ADMISSION_LOGGER: Logger = new Logger('InviteMembers');
 
 /**
  * Interface ProblemShape
@@ -177,6 +190,13 @@ export async function answerRefusals<TResult>(
   try {
     return await work();
   } catch (error) {
+    if (error instanceof KeyedInvitationBatchAdmissionBusyError) {
+      // Ids and counts only: the internal error the kit answers carries no detail.
+      ADMISSION_LOGGER.warn(
+        { organizationId: error.organizationId, attempts: error.attempts },
+        'keyed invitation batch admission lock stayed taken',
+      );
+    }
     if (!(error instanceof OrganizationRefusal)) {
       throw error;
     }

@@ -683,7 +683,7 @@ The Search readers open their snapshots directly with the kit's transaction runn
 - The replay record budget is checked in the first transaction of a keyed batch, as one step with
   the reservation. Once the replay lookup found no live row, the transaction takes the
   `for key share` lock on the organization, then a transaction advisory lock on the reservations
-  of the organization (`pg_advisory_xact_lock`, under the normal lock timeout of the role). It
+  of the organization, tried without waiting (`pg_try_advisory_xact_lock`). It
   deletes the organization's reservations past their lease that it can lock with
   `for update skip locked` (`invitation_batch_replays_reservation_index`), never waiting, a budget
   at a time until a delete takes fewer, at most ten times: a batch holds its reservation's row
@@ -704,9 +704,15 @@ The Search readers open their snapshots directly with the kit's transaction runn
   (by its fingerprint while live, whatever the body once past its lease), nothing the `429`. A
   refusal of the admission is answered once the transaction commits, so the abandoned
   reservations it deleted stay deleted. The organization lock is held only by these
-  short reservation transactions, never by a batch, the renewal, the record or the release, so
-  concurrent new keys of one organization queue for milliseconds; a wait beyond the 5 s lock
-  timeout of the role fails with a 500.
+  short reservation transactions, never by a batch, the renewal, the record or the release. A
+  request that finds it taken ends its transaction at once, so its pooled connection goes back,
+  and tries again outside any transaction after a jittered pause (from 12.5 ms, doubling, capped
+  at 200 ms), while its planned pauses add up to at most about 1 s
+  (`KEYED_INVITATION_BATCH_ADMISSION_WAIT_MS`); then it fails with the service's internal error
+  and logs, at `warn`, the organization id and the attempts. Concurrent new keys of one
+  organization thus queue for milliseconds without holding connections, and a stalled holder
+  never starves the pool, the readiness probe or another tenant
+  (`tests/keyed-invitation-batch-budget.int-spec.ts`).
 - The purge job runs in system transactions, a bounded exception: each one `delete` of at most 500
   expired replay records, chosen by expiry and skipping the rows a batch is deleting. They are
   opened by `DiscardableSystemTransactions` on the service's pool rather than by the kit's runner,
@@ -805,8 +811,16 @@ Any failure rolls back the business rows and the outbox rows together
   in a stronger mode (`for no key update`) would make reservations wait on the allowance lock that
   every batch and resend in flight holds, and a lock taken after the per-key lock would make the
   100 ms timeout of the key give a false `409` to requests that only queue for the organization.
-  It waits under the normal lock timeout, as the `for key share` lock does, since its holders are
-  short reservations.
+  It is tried without waiting rather than under the role's 5 s lock timeout: a stalled holder
+  would otherwise let a few requests of one organization take all five pooled connections, the
+  starvation an earlier revision of the keyed batches met on a bounded wait.
+- A keyed batch that still finds the budget lock taken after its bounded wait answers the
+  service's internal error (a 500 the kit renders, which the gateway turns into its public
+  `503 upstream.failed`), not a code of the contract: only a stalled database transaction keeps
+  an admission's lock for a second, and an internal error says so truthfully, while
+  `409 idempotency.request-in-progress` would claim a request of this key runs (none does) and
+  `429 invitation.keyed-batch-limit-reached` would claim the budget is full (it was never read).
+  Nothing was reserved, so the key runs on a later try. No contract change.
 - A running batch counts until it can no longer commit, not until its visible lease runs out:
   other readers see a reservation's lease as its reservation committed it until its batch
   commits, so a batch slower than its lease would otherwise stop counting while it can still

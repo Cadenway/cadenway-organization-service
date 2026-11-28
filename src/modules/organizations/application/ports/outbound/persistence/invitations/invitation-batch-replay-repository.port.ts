@@ -39,15 +39,16 @@ export interface InvitationBatchReplayRepository {
    * @description
    * Serializes the reservations of the organization until the end of the transaction, so that the
    * check of its replay record budget and the reservation of a key are one step: first the
-   * `for key share` lock on the organization that the reservation's foreign key needs, then a
-   * transaction lock on the organization's reservations, both under the normal lock timeout of
-   * the role. Only reservation steps take the second one, never a running batch. To call before
-   * `usage` and `reserve`, in their transaction.
+   * `for key share` lock on the organization that the reservation's foreign key needs, under the
+   * normal lock timeout of the role, then, without waiting, a transaction lock on the
+   * organization's reservations. Only reservation steps take the second one, never a running
+   * batch. To call before `usage` and `reserve`, in their transaction.
    *
    * @param {string} organizationId - The organization of the transaction.
-   * @returns {Promise<void>} Resolves once both locks are held.
+   * @returns {Promise<boolean>} `true` once both locks are held; `false` when another admission of
+   * the organization holds the second one, and the transaction should end at once.
    */
-  lockReservations(organizationId: string): Promise<void>;
+  lockReservations(organizationId: string): Promise<boolean>;
 
   /**
    * Method usage

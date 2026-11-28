@@ -196,6 +196,9 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
   /** How many times a reservation step locked the reservations of its organization. */
   public reservationLocks: number = 0;
 
+  /** How many next attempts at the admission lock find it held by another admission. */
+  public busyReservationLocks: number = 0;
+
   /** The leases whose batch still holds its row, as a batch running past its lease does. */
   public readonly heldLeases: Set<string> = new Set<string>();
 
@@ -687,11 +690,15 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
                 },
           );
         },
-        lockReservations: (): Promise<void> => {
+        lockReservations: (): Promise<boolean> => {
           // One request at a time in these tests: the lock of PostgreSQL is proven by the
-          // integration tests.
+          // integration tests; `busyReservationLocks` stands for another admission holding it.
           this.reservationLocks += 1;
-          return Promise.resolve();
+          if (this.busyReservationLocks > 0) {
+            this.busyReservationLocks -= 1;
+            return Promise.resolve(false);
+          }
+          return Promise.resolve(true);
         },
         usage: (organizationId: string, budget: number): Promise<KeyedInvitationBatchUsage> => {
           // Reservations are visible as soon as they are written, records once committed. A
