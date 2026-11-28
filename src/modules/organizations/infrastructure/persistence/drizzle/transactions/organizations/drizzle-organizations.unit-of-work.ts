@@ -47,6 +47,27 @@ interface TransactionRunner {
 }
 
 /**
+ * Function carries
+ *
+ * @description
+ * Whether `error` is `origin`, or wraps it in its `cause` chain, as a runner may.
+ *
+ * @param {Error} error - What the runner rejected with.
+ * @param {unknown} origin - What the work of the last attempt threw, if anything.
+ * @returns {boolean} `true` when `error` comes from `origin`.
+ */
+function carries(error: Error, origin: unknown): boolean {
+  let current: unknown = error;
+  for (let depth: number = 0; depth < 5 && current instanceof Error; depth += 1) {
+    if (current === origin) {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
+}
+
+/**
  * Class DrizzleOrganizationsUnitOfWork
  *
  * @description
@@ -256,13 +277,14 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
     options: UnitOfWorkOptions,
   ): Promise<TResult> {
     const appends: { count: number } = { count: 0 };
-    // Whether the last attempt failed inside the work, before any commit was asked for: only then
-    // is a cancellation of the server known to have rolled the transaction back.
-    const attempt: { failedInWork: boolean } = { failedInWork: false };
+    // The error the work of an attempt threw, before any commit was asked for: only that very error
+    // is known to have come from a statement of the work, and a cancellation of it to have rolled
+    // the transaction back. An error of another attempt, of the runner's setup of a retry or of the
+    // commit is never it, whatever an earlier attempt threw.
+    const attempt: { workError: unknown } = { workError: undefined };
     let result: TResult;
     try {
       result = await runner.run(async (transaction: TransactionScope): Promise<TResult> => {
-        attempt.failedInWork = false;
         try {
           return await work({
             organizations: new DrizzleOrganizationRepository(transaction.db),
@@ -277,13 +299,13 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
             }),
           });
         } catch (error) {
-          attempt.failedInWork = true;
+          attempt.workError = error;
           throw error;
         }
       }, options);
     } catch (error) {
       const timeout: 'statement' | 'idle' | null = timeoutCancellationOf(error);
-      if (attempt.failedInWork && error instanceof Error && timeout !== null) {
+      if (timeout !== null && error instanceof Error && carries(error, attempt.workError)) {
         this.cancellations.set(error, timeout);
       }
       throw error;

@@ -348,6 +348,7 @@ export class InviteMembers {
         async (store: OrganizationsStore): Promise<InviteMembersOutput> => {
           // The lease is the deadline of the batch, never renewed: the transaction may not outlive
           // it, and the record is stored only before it (`complete`).
+          deadline.lease = null;
           deadline.lease = await store.invitationBatchReplays.bound(key, leaseId);
           if (deadline.lease === null) {
             throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
