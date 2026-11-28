@@ -19,7 +19,10 @@ import { DrizzleInvitationEmailRepository } from '../../repositories/invitations
 import { DrizzleInvitationRepository } from '../../repositories/invitations/drizzle-invitation.repository.js';
 import { DrizzleMemberRepository } from '../../repositories/members/drizzle-member.repository.js';
 import { DrizzleOrganizationRepository } from '../../repositories/organizations/drizzle-organization.repository.js';
-import { timeoutCancellationOf } from '../../mappers/postgres/statement-cancelled.mapper.js';
+import {
+  isLeaseRefusal,
+  timeoutCancellationOf,
+} from '../../mappers/postgres/statement-cancelled.mapper.js';
 
 /**
  * Interface TransactionRunner
@@ -141,12 +144,12 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    * the transaction before any commit, with that timeout, held weakly so they go with the request
    * that caught them.
    *
-   * @type {WeakMap<object, 'statement' | 'idle'>}
+   * @type {WeakMap<object, 'statement' | 'idle' | 'lease'>}
    * @readonly
    */
-  private readonly cancellations: WeakMap<object, 'statement' | 'idle'> = new WeakMap<
+  private readonly cancellations: WeakMap<object, 'statement' | 'idle' | 'lease'> = new WeakMap<
     object,
-    'statement' | 'idle'
+    'statement' | 'idle' | 'lease'
   >();
   // #endregion
 
@@ -185,9 +188,9 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    * instance that rejected with `error`, before any commit (`runWith`).
    *
    * @param {unknown} error - What a unit of work rejected with.
-   * @returns {'statement' | 'idle' | null} The timeout, or `null`.
+   * @returns {'statement' | 'idle' | 'lease' | null} The timeout, or `null`.
    */
-  public timeoutOf(error: unknown): 'statement' | 'idle' | null {
+  public timeoutOf(error: unknown): 'statement' | 'idle' | 'lease' | null {
     return typeof error === 'object' && error !== null
       ? (this.cancellations.get(error) ?? null)
       : null;
@@ -307,6 +310,10 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
       const timeout: 'statement' | 'idle' | null = timeoutCancellationOf(error);
       if (timeout !== null && error instanceof Error && carries(error, attempt.workError)) {
         this.cancellations.set(error, timeout);
+      } else if (error instanceof Error && isLeaseRefusal(error)) {
+        // The deferred trigger refused the transaction, at its COMMIT or earlier: the server
+        // rolled it back, a confirmed outcome whatever the phase.
+        this.cancellations.set(error, 'lease');
       }
       throw error;
     }

@@ -648,11 +648,11 @@ describe('replay record budget of keyed invitation batches', () => {
     expect(retried.status).toBe(200);
   });
 
-  it('ends a batch that pauses before COMMIT past its lease, so it never commits over budget', async () => {
+  it('aborts at COMMIT a batch that waits past its lease, so it never commits over budget', async () => {
     const organizationId: string = await organization();
     await held(organizationId, 'committed', [600, 1_200]);
     // Barrier: the record is written 5.5 s before the end of the lease, within the margin, then
-    // the service pauses before COMMIT past the lease's end, while another key seeks the last place.
+    // the service waits past the lease before COMMIT, while another key takes the last place.
     const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
       complete: (...args: unknown[]) => Promise<unknown>;
     };
@@ -666,12 +666,12 @@ describe('replay record budget of keyed invitation batches', () => {
         `update invitation_batch_replays
            set expires_at = clock_timestamp() + interval '5.5 seconds'
            where organization_id = $1 and key_digest = $2`,
-        [organizationId, digestOf('members-page-paused')],
+        [organizationId, digestOf('members-page-late')],
       );
       const done: unknown = await complete.apply(this, args);
       await new Promise<void>((resolve) => setTimeout(resolve, 6_000));
       // Past the lease, the other key is admitted (its batch then waits for the allowance lock
-      // of the organization); only then would the paused batch send its COMMIT.
+      // of the organization); only then does the late batch send its COMMIT.
       pending = invite(organizationId, { key: 'members-page-other' });
       for (let poll = 0; poll < 100; poll += 1) {
         const reserved = await stack.system(
@@ -683,29 +683,49 @@ describe('replay record budget of keyed invitation batches', () => {
       }
       return done;
     });
-    let paused: Response;
+    let late: Response;
     let other: Response | undefined;
     try {
-      paused = await invite(organizationId, { key: 'members-page-paused' });
+      late = await invite(organizationId, {
+        key: 'members-page-late',
+        emails: ['lucie.bernard@exemple.fr'],
+      });
       other = await pending;
     } finally {
       barrier.mockRestore();
     }
 
-    // The session of the paused batch ended on the idle timeout its record set, at the end of
-    // its lease: its COMMIT failed, nothing of it is stored, and the other key took the place.
+    // The deferred trigger refused the COMMIT: the whole batch rolled back, its invitation and
+    // outbox row included, and the request answers the retryable 409.
+    expect(late.status).toBe(409);
+    expect(late.body).toMatchObject({ code: 'idempotency.request-in-progress' });
     expect(other?.status).toBe(200);
-    expect(paused.status).toBeGreaterThanOrEqual(500);
+    expect(await effects(organizationId)).toEqual({
+      invitations: 0,
+      emails: 0,
+      events: 0,
+      replays: BUDGET,
+    });
     const records = await stack.system<{ key_digest: string }>(
       `select key_digest from invitation_batch_replays
        where organization_id = $1 and state = 'committed'`,
       [organizationId],
     );
-    expect(records).toHaveLength(BUDGET);
-    expect(records.map((record) => record.key_digest)).not.toContain(
-      digestOf('members-page-paused'),
-    );
+    expect(records.map((record) => record.key_digest)).not.toContain(digestOf('members-page-late'));
     expect(records.map((record) => record.key_digest)).toContain(digestOf('members-page-other'));
+
+    // Once a record expires and frees a place, the same key runs.
+    await stack.system(
+      `update invitation_batch_replays set expires_at = clock_timestamp() - interval '1 second'
+       where organization_id = $1 and key_digest <> $2 and key_digest <> $3`,
+      [organizationId, digestOf('members-page-other'), digestOf('members-page-late')],
+    );
+    const retried: Response = await invite(organizationId, {
+      key: 'members-page-late',
+      emails: ['lucie.bernard@exemple.fr'],
+    });
+    expect(retried.status).toBe(200);
+    expect(retried.body).toMatchObject({ invitations: [{ outcome: 'invited' }] });
   });
 
   it('never counts a reservation past its lease, even while a transaction still holds its row', async () => {

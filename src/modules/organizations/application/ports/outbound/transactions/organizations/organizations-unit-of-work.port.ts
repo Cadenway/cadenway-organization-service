@@ -72,12 +72,14 @@ export interface OrganizationsUnitOfWork {
    * Which timeout of its transaction made the database cancel a statement of a unit of work that
    * rejected with `error` while the work ran, before any commit was asked for, so the transaction
    * is rolled back: `statement` (`statement_timeout`) or `idle` (the end of the session on
-   * `idle_in_transaction_session_timeout`). `null` for anything else: an explicit cancel, a
-   * failure of the commit itself, whose outcome may be unknown, or any other error.
+   * `idle_in_transaction_session_timeout`); or `lease` when the database refused the transaction,
+   * at its COMMIT or before, because the record of a keyed batch came after its lease (a confirmed
+   * rollback). `null` for anything else: an explicit cancel, another failure of the commit, whose
+   * outcome may be unknown, or any other error.
    *
    * @param {unknown} error - What a unit of work rejected with.
-   * @returns {'statement' | 'idle' | null} The timeout, or `null`.
+   * @returns {'statement' | 'idle' | 'lease' | null} The timeout, or `null`.
    */
-  timeoutOf(error: unknown): 'statement' | 'idle' | null;
+  timeoutOf(error: unknown): 'statement' | 'idle' | 'lease' | null;
   // #endregion
 }

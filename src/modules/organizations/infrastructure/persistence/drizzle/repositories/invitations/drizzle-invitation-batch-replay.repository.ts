@@ -666,10 +666,10 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * the key itself, then turns the reservation of `leaseId` into the record, replayed for 24 hours
    * from the database's `clock_timestamp()`, last, and only while that clock is still
    * `INVITATION_BATCH_COMMIT_MARGIN_MS` or more before the end of the lease as the reservation
-   * committed it; in the same statement, the idle timeout of the rest of the transaction becomes
-   * at most the time the lease leaves, so the session ends, rolling the batch back, if COMMIT
-   * does not arrive before the lease's end. The batch never commits its record after its
-   * visible lease, short of a commit that the server itself takes longer to process.
+   * committed it. The deferred trigger `invitation_batch_replays_record_within_lease` (`0014`)
+   * checks the same when the transaction commits and aborts a COMMIT that comes too late, so the
+   * batch never commits its record after its visible lease, short of the instant between that
+   * check and the commit becoming visible.
    *
    * @param {InvitationBatchReplayKey} key - The scoped key.
    * @param {string} leaseId - The lease the batch holds.
@@ -683,41 +683,29 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
     replay: InvitationBatchReplay,
   ): Promise<boolean> {
     await this.db.execute(inlinePurgeOf(key.organizationId, key));
-    // One statement: read the lease as committed (no statement of this transaction changes it),
-    // write the record only while the lease keeps the margin, and then cap the idle timeout of
-    // the rest of the transaction at the time the lease leaves, so a pause before COMMIT ends
-    // the session, and rolls the batch back, before the lease ends.
-    const result = await this.db.execute<{ done: number }>(
-      sql`with lease as materialized (
-          select expires_at from ${invitationBatchReplays}
-          where organization_id = ${key.organizationId}::uuid
-            and actor_user_id = ${key.actorUserId}::uuid
-            and key_digest = ${digestOf(key.key)}
-            and state = 'reserved' and lease_id = ${leaseId}::uuid
-            and ${REPLAY_CLOCK} <= expires_at - ${COMMIT_MARGIN}),
-        done as (
-          update ${invitationBatchReplays} as replay
-          set state = 'committed', lease_id = null,
-              request_digest = ${digestOf(replay.request.canonical)},
-              outcome = ${JSON.stringify(replay.invitations)}::jsonb,
-              expires_at = ${REPLAY_CLOCK} + ${REPLAY_WINDOW}
-          from lease
-          where replay.organization_id = ${key.organizationId}::uuid
-            and replay.actor_user_id = ${key.actorUserId}::uuid
-            and replay.key_digest = ${digestOf(key.key)}
-            and replay.state = 'reserved' and replay.lease_id = ${leaseId}::uuid
-          returning 1)
-        select (select count(*)::int from done) as done,
-          case when exists (select 1 from done) then set_config(
-            'idle_in_transaction_session_timeout',
-            greatest(1, least(
-              floor(extract(epoch from ((select expires_at from lease) - ${REPLAY_CLOCK})) * 1000),
-              coalesce(nullif((select setting::float8 from pg_settings
-                               where name = 'idle_in_transaction_session_timeout'), 0),
-                       'infinity'::float8)))::bigint::text,
-            true) end as idle`,
-    );
-    return (result.rows[0]?.done ?? 0) === 1;
+    // An early refusal, in the statement that writes the record: the lease as committed (no
+    // statement of this transaction changes it) must keep the margin. The deferred trigger
+    // `invitation_batch_replays_record_within_lease` checks the same again when the transaction
+    // commits, which is the check a late COMMIT cannot escape.
+    const rows: { readonly keyDigest: string }[] = await this.db
+      .update(invitationBatchReplays)
+      .set({
+        state: 'committed',
+        leaseId: null,
+        requestDigest: digestOf(replay.request.canonical),
+        outcome: replay.invitations,
+        expiresAt: sql`${REPLAY_CLOCK} + ${REPLAY_WINDOW}`,
+      })
+      .where(
+        and(
+          keyOf(key),
+          eq(invitationBatchReplays.state, 'reserved'),
+          eq(invitationBatchReplays.leaseId, leaseId),
+          sql`${REPLAY_CLOCK} <= ${invitationBatchReplays.expiresAt} - ${COMMIT_MARGIN}`,
+        ),
+      )
+      .returning({ keyDigest: invitationBatchReplays.keyDigest });
+    return rows.length === 1;
   }
 
   /**

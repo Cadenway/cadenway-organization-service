@@ -176,6 +176,20 @@ built again; another definition under the name stops the migration
 (`tests/invitation-batch-reservation-index-migration.int-spec.ts`). Additive: the previous release
 ignores it, and a rollback keeps it.
 
+`migrations/0014_invitation_batch_record_within_lease.sql` adds the deferred constraint trigger
+`invitation_batch_replays_record_within_lease` (`AFTER UPDATE`, `DEFERRABLE INITIALLY DEFERRED`,
+only for a row turning from `reserved` to `committed`) and its function
+`require_invitation_batch_record_within_lease`: at the COMMIT of the transaction that wrote a
+record, it raises `P0001` with that constraint name when `clock_timestamp()` is past the lease as
+the reservation committed it (`OLD.expires_at`) less the commit margin, which aborts the whole
+transaction. The margin is the trigger's argument, in seconds, and must equal
+`INVITATION_BATCH_COMMIT_MARGIN_MS`; `tests/invitation-batch-record-within-lease-migration.int-spec.ts`
+reads it back from `pg_trigger` and compares, so a change of the constant without a migration
+fails. During a rolling upgrade or a rollback, a release older than the lease deadline renews its
+leases from its batch's first statement, so the trigger sees the renewed lease and refuses only a
+record that such a batch commits within the margin of that renewed lease: that batch answers a
+`500` there and its key runs again. A rollback keeps the trigger.
+
 `0005_organization_logo` adds the nullable opaque `organizations.logo_id`, an independent
 `logo_generation` and tenant-owned upload reservations. A reservation binds the uploader,
 declaration and generation for up to five minutes. Its optional 24-hour replay record holds a
@@ -697,10 +711,11 @@ The Search readers open their snapshots directly with the kit's transaction runn
   `409`. It then runs the batch
   as without a key, deletes at most 10 other expired rows of the organization, never its own, and
   last turns the reservation into its record by its `lease_id`, in a statement that writes it only
-  while `clock_timestamp()` is still the margin or more before the lease's end, and which, in the
-  same statement, caps the idle timeout of the rest of the transaction at the time the lease
-  leaves, so a pause before COMMIT past the lease's end ends the session and rolls the batch back
-  rather than commit it late (`tests/keyed-invitation-batch-budget.int-spec.ts`): otherwise the
+  while `clock_timestamp()` is still the margin or more before the lease's end, an early refusal;
+  the deferred trigger of `0014` checks the same again at COMMIT, so a COMMIT that comes too late
+  (a pause of the service before it, a slow round trip) aborts the whole transaction, and the unit
+  of work reports that server-confirmed rollback as `lease` (`timeoutOf`), which the batch answers
+  with the same `409` (`tests/keyed-invitation-batch-budget.int-spec.ts`): otherwise the
   whole transaction rolls back and the request answers the retryable
   `409 idempotency.request-in-progress`, the answer for a lost lease, so the client may retry the
   same key, which runs again. A statement the server cancels on one of those timeouts while the
@@ -899,11 +914,13 @@ Any failure rolls back the business rows and the outbox rows together
   the record's `UPDATE` is the batch's last statement and runs only while the lease, as
   committed, has 5 s or more to run; until the commit is visible, every other snapshot still sees
   the reservation with that lease, so a reservation goes uncounted while its record may still
-  land only if the commit becomes visible after the lease's end. The same statement caps the idle
-  timeout at the time the lease leaves, so a COMMIT that the service sends late never reaches the
-  server: its session ends first and the batch rolls back. What remains is a COMMIT that reaches
-  the server before the lease's end but that the server makes visible after it, a database
-  stall. An admission in that
+  land only if the commit becomes visible after the lease's end. The deferred trigger of `0014`
+  checks the lease, with the margin, inside the COMMIT itself, so a COMMIT that starts late rolls
+  the batch back. What remains is only the instant between that check and the commit becoming
+  visible, a database stall inside the commit longer than the margin. (An earlier revision capped
+  the idle timeout of the transaction at the time the lease left: relative to the last statement,
+  it could still let a COMMIT start after the lease, and the trigger made it redundant.) An
+  admission in that
   window may admit one key more than the budget, one per such stalled commit, until a record
   expires. Moving `expires_at` forward in that same `UPDATE` would not help, since no other
   snapshot sees it before the commit; counting expired reservations whose row is locked would

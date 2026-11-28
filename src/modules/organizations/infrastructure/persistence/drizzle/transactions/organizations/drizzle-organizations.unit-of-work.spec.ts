@@ -115,6 +115,19 @@ describe('DrizzleOrganizationsUnitOfWork.timeoutOf', () => {
       .catch((error: unknown) => error);
     expect(committing.timeoutOf(failedCommit)).toBeNull();
 
+    // The deferred lease trigger aborting the COMMIT is a confirmed rollback, whatever the phase.
+    const refusal: Error & { code?: string; constraint?: string } = new Error(
+      'The record of the invitation batch comes after its lease.',
+    );
+    refusal.code = 'P0001';
+    refusal.constraint = 'invitation_batch_replays_record_within_lease';
+    const late: Error = new Error('Failed query', { cause: refusal });
+    const refusing = unitOfWorkOn([{ kind: 'commit', error: late }]);
+    const refused: unknown = await refusing
+      .runInRequestOrganization((): Promise<string> => Promise.resolve('done'))
+      .catch((error: unknown) => error);
+    expect(refusing.timeoutOf(refused)).toBe('lease');
+
     const cancel: Error = databaseError('57014', 'canceling statement due to user request');
     const cancelling = unitOfWorkOn([{ kind: 'work' }]);
     const cancelled: unknown = await cancelling

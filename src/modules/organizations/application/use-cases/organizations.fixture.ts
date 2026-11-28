@@ -232,7 +232,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
   }
 
   /** Which timeout made the fake database cancel a statement before any commit. */
-  public timeoutOf(error: unknown): 'statement' | 'idle' | null {
+  public timeoutOf(error: unknown): 'statement' | 'idle' | 'lease' | null {
     return error instanceof Error && this.cancellations.has(error) ? 'statement' : null;
   }
 

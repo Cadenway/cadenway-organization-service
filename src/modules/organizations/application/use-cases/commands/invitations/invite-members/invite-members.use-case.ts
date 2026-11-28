@@ -373,8 +373,9 @@ export class InviteMembers {
       );
     } catch (error) {
       await this.release(key, leaseId);
-      const timeout: 'statement' | 'idle' | null = this.unitOfWork.timeoutOf(error);
+      const timeout: 'statement' | 'idle' | 'lease' | null = this.unitOfWork.timeoutOf(error);
       if (
+        timeout === 'lease' ||
         (timeout === 'statement' && deadline.lease?.governsStatements === true) ||
         (timeout === 'idle' && deadline.lease?.governsIdle === true)
       ) {

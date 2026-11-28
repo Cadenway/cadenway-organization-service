@@ -31,6 +31,40 @@ const STATEMENT_TIMEOUT_MESSAGE: string = 'canceling statement due to statement 
 const IDLE_IN_TRANSACTION_TIMEOUT: string = '25P03';
 
 /**
+ * Constant LEASE_TRIGGER
+ *
+ * @description
+ * The constraint the deferred trigger of `0014` names when it aborts a COMMIT that stores the
+ * record of a keyed batch after its lease (`P0001`, `raise_exception`).
+ *
+ * @type {string}
+ */
+const LEASE_TRIGGER: string = 'invitation_batch_replays_record_within_lease';
+
+/**
+ * Function isLeaseRefusal
+ *
+ * @description
+ * Whether an error, or one of its causes, is the abort of the deferred trigger
+ * `invitation_batch_replays_record_within_lease`: the server refused the transaction, at its
+ * COMMIT, because the record of a keyed batch came after its lease, and rolled it back.
+ *
+ * @param {unknown} error - What a statement or a COMMIT rejected with.
+ * @returns {boolean} `true` for that refusal.
+ */
+export function isLeaseRefusal(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth: number = 0; depth < 5 && current instanceof Error; depth += 1) {
+    const fields = current as Error & { readonly code?: unknown; readonly constraint?: unknown };
+    if (fields.code === 'P0001' && fields.constraint === LEASE_TRIGGER) {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
+}
+
+/**
  * Function timeoutCancellationOf
  *
  * @description
