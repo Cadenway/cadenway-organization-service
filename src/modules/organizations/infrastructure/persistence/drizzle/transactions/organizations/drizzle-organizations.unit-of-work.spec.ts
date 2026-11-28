@@ -1,3 +1,4 @@
+import { TransactionConnectionLostError } from '@cadenway/nest-common/database';
 import type {
   SystemTransactionRunner,
   TenantTransactionRunner,
@@ -105,6 +106,52 @@ describe('DrizzleOrganizationsUnitOfWork.timeoutOf', () => {
     expect(attempts).toBe(1);
     expect(caught).toBe(setup);
     expect(unitOfWork.timeoutOf(caught)).toBeNull();
+  });
+
+  it('reads an idle session ended after the work resolved and before COMMIT as an idle timeout', async () => {
+    const emitted: Error & { code?: string } = new Error(
+      'terminating connection due to idle-in-transaction timeout',
+    );
+    emitted.code = '25P03';
+    const lost = (phase: 'before-commit' | 'commit-sent'): Error =>
+      new Error('Connection terminated unexpectedly', {
+        cause: new TransactionConnectionLostError(phase, emitted),
+      });
+
+    const beforeCommit: Error = lost('before-commit');
+    const ended = unitOfWorkOn([{ kind: 'commit', error: beforeCommit }]);
+    const endedError: unknown = await ended
+      .runInRequestOrganization((): Promise<string> => Promise.resolve('recorded'))
+      .catch((error: unknown) => error);
+    expect(ended.timeoutOf(endedError)).toBe('idle');
+
+    // Once COMMIT was sent the outcome is unknown.
+    const commitSent: Error = lost('commit-sent');
+    const sent = unitOfWorkOn([{ kind: 'commit', error: commitSent }]);
+    const sentError: unknown = await sent
+      .runInRequestOrganization((): Promise<string> => Promise.resolve('recorded'))
+      .catch((error: unknown) => error);
+    expect(sent.timeoutOf(sentError)).toBeNull();
+
+    // The work of the last attempt failed, and the retry's setup lost its session: not this one.
+    const deadlock: Error = databaseError('40P01', 'deadlock detected');
+    const retried = unitOfWorkOn([
+      { kind: 'work' },
+      { kind: 'setup', error: lost('before-commit') },
+    ]);
+    const retriedError: unknown = await retried
+      .runInRequestOrganization((): Promise<never> => Promise.reject(deadlock))
+      .catch((error: unknown) => error);
+    expect(retried.timeoutOf(retriedError)).toBeNull();
+
+    // Another isolation than READ COMMITTED could retry a failed COMMIT: never accepted there.
+    const repeatable = unitOfWorkOn([{ kind: 'commit', error: lost('before-commit') }]);
+    const repeatableError: unknown = await repeatable
+      .runInRequestOrganization((): Promise<string> => Promise.resolve('read'), {
+        isolationLevel: 'repeatable read',
+      })
+      .catch((error: unknown) => error);
+    expect(repeatable.timeoutOf(repeatableError)).toBeNull();
   });
 
   it('never attributes a failure of the commit, nor an explicit cancel, to a timeout of the work', async () => {

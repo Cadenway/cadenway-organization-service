@@ -731,12 +731,22 @@ The Search readers open their snapshots directly with the kit's transaction runn
   attributed to an earlier attempt's work, and the lease's report is cleared before each
   attempt's `bound`. A timeout the role governs (shorter than the lease allows), an explicit cancel
   (`pg_cancel_backend`, also `57014`), a failure of the commit and any other database error stay
-  an internal error. Known limit: when the session ends on its idle timeout between two
-  statements, `pg` reports the next statement as a lost connection without the `25P03`, and the
-  kit's transaction runner (`@cadenway/nest-common`) does not keep the original connection error,
-  so that case answers `500`; it needs the runner to preserve the original connection error of a
-  failure before COMMIT (for example as the `cause` of what it throws), a change to raise in
-  cadenway-service-kit. The invitations, their ledger entries, their `invitation.issued.v1`
+  an internal error. When the session ends on its idle timeout between two statements, `pg`
+  reports the next statement as a lost connection without the `25P03`; the kit's transaction
+  runner (`@cadenway/nest-common` 0.15.0) appends a `TransactionConnectionLostError` to the cause
+  chain, which is read as `idle` only in phase `before-commit` with a `25P03` in the chain (the
+  query in flight's own error, or the one the client emitted); in phase `commit-sent` the outcome
+  is unknown and stays a `500`. A session ended after the work resolved (after the record, before
+  COMMIT was sent) is read as `idle` as well, for the attempt whose work resolved last: a retry
+  after it would need a retryable failure of that COMMIT, which a READ COMMITTED transaction (the
+  only isolation this is accepted for) does not raise, the lease trigger taking no lock. The idle
+  tests check that PostgreSQL ended the batch's backend (`pg_stat_activity`), so neither the
+  early refusal of the record nor the trigger answers in their place. Telling a statement timeout from an
+  explicit cancel rests on PostgreSQL's English message: the database must report messages in
+  English to `organization_app` (`lc_messages` = `C`, which only a superuser sets, as
+  `compose.dev.yaml` does and `deploy/compose.yaml` asks of cadenway-ops); under another language
+  the message matches nothing and the cancellation stays a `500`, never a `409`.
+  The invitations, their ledger entries, their `invitation.issued.v1`
   outbox rows and the record commit together, and any failure rolls them all back. A batch that
   does not commit, a refusal such as a `429` included, then deletes its reservation in a third
   transaction, best effort, so the key runs again at once; the end of the lease frees it
@@ -972,7 +982,7 @@ Any failure rolls back the business rows and the outbox rows together
   past the client's deadline so the client always classifies the stall; a delete starts only with
   250 ms left, so a healthy tick never fails on a deadline it reached between two deletes.
 - The discardable runner records the kit's two database histograms itself, under the kit's meter
-  and with the kit's names, units and attributes, because `@cadenway/nest-common` 0.8.1 does not
+  and with the kit's names, units and attributes, because `@cadenway/nest-common` (0.15.0 still) does not
   export its instruments; an export from the kit would replace that copy of its two histograms.
 - Replay support is signalled by a route, not by a capability flag or a gateway switch: a keyed
   batch goes to `POST /internal/v1/invitation-batches`, which a release without replays does not
