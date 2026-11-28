@@ -27,8 +27,10 @@ export class KeyedInvitationBatchAdmissionBusyError extends Error {
     public readonly organizationId: string,
     public readonly attempts: number,
   ) {
+    // The kit logs this error once, on the completion line of the 500: its message and its own
+    // fields (`organizationId`, `attempts`) carry what an operator needs, ids and counts only.
     super(
-      `The admission lock of keyed invitation batches stayed taken after ${String(attempts)} attempts.`,
+      `The admission lock of keyed invitation batches of organization ${organizationId} stayed taken after ${String(attempts)} attempts.`,
     );
     this.name = 'KeyedInvitationBatchAdmissionBusyError';
   }

@@ -52,6 +52,9 @@ const optionalCursorSecret = z.preprocess(
  *   respective export cursors, as 32 bytes in canonical base64url.
  * - `ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED`: enables the Billing durable independently of
  *   seat admission enforcement. Defaults to false until the broker permissions are deployed.
+ * - `INVITATION_BATCH_BUDGET_ENFORCED`: enforces the replay record budget of keyed invitation
+ *   batches (`429 invitation.keyed-batch-limit-reached`). Defaults to false: enable it only once
+ *   every serving gateway relays that code, and disable it before rolling the gateway back.
  *
  * `OTEL_EXPORTER_OTLP_ENDPOINT` is read by `telemetry.ts`, before the application exists.
  */
@@ -65,6 +68,7 @@ export type AppConfig = BaseConfig &
     readonly ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK?: InternalTokenSignerConfig['INTERNAL_TOKEN_PRIVATE_JWK'];
     readonly ORGANIZATION_SEAT_QUOTA_ENABLED: boolean;
     readonly ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: boolean;
+    readonly INVITATION_BATCH_BUDGET_ENFORCED: boolean;
   };
 
 /**
@@ -100,6 +104,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .default('false')
       .transform((value) => value === 'true'),
     ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    INVITATION_BATCH_BUDGET_ENFORCED: z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),

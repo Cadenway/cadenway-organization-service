@@ -690,7 +690,8 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
                 },
           );
         },
-        lockReservations: (): Promise<boolean> => {
+        lockOrganization: (): Promise<void> => Promise.resolve(),
+        tryLockBudget: (): Promise<boolean> => {
           // One request at a time in these tests: the lock of PostgreSQL is proven by the
           // integration tests; `busyReservationLocks` stands for another admission holding it.
           this.reservationLocks += 1;

@@ -5,7 +5,6 @@ import { distinctAddresses } from '../../../../../domain/policies/invitations/in
 import {
   assertKeyedInvitationBatchAvailable,
   isKeyedInvitationBatchAvailable,
-  KEYED_INVITATION_BATCH_BUDGET,
 } from '../../../../../domain/policies/invitations/keyed-invitation-batch-budget.policy.js';
 import {
   assertInvitationBatchAvailable,
@@ -204,12 +203,14 @@ export class InviteMembers {
    * Property budget
    *
    * @description
-   * The replay record budget of an organization: how many keyed batches it holds at once.
+   * The replay record budget of an organization, how many keyed batches it holds at once, or
+   * `null` while it is not enforced (`INVITATION_BATCH_BUDGET_ENFORCED`): keyed batches then take
+   * no budget lock, count nothing and never answer `invitation-keyed-batch-limit-reached`.
    *
-   * @type {number}
+   * @type {number | null}
    * @readonly
    */
-  private readonly budget: number;
+  private readonly budget: number | null;
 
   /**
    * Property pacing
@@ -232,13 +233,15 @@ export class InviteMembers {
    *
    * @param {OrganizationsUnitOfWork} unitOfWork - The transactions of the module.
    * @param {Clock} clock - The time of the sending.
-   * @param {number} budget - The replay record budget, `KEYED_INVITATION_BATCH_BUDGET` by default.
+   * @param {number | null} budget - The replay record budget, or `null` (the default) while it is not
+   * enforced.
+   * @param {AdmissionPacing} pacing - How a keyed batch waits for the admission lock.
    * @constructor
    */
   public constructor(
     unitOfWork: OrganizationsUnitOfWork,
     clock: Clock,
-    budget: number = KEYED_INVITATION_BATCH_BUDGET,
+    budget: number | null = null,
     pacing: AdmissionPacing = SYSTEM_PACING,
   ) {
     this.unitOfWork = unitOfWork;
@@ -455,7 +458,8 @@ export class InviteMembers {
    * @param {OrganizationsStore} store - The store of the transaction.
    * @param {InviteMembersInput} input - The batch.
    * @param {KeyedBatch} batch - The scoped key and the canonical batch.
-   * @param {number} budget - The replay record budget of the organization.
+   * @param {number | null} budget - The replay record budget of the organization, `null` while it is
+   * not enforced.
    * @returns {Promise<Reservation>} The replayed outcome, the id of the lease, or a refusal to answer
    * once the transaction commits.
    */
@@ -463,16 +467,17 @@ export class InviteMembers {
     store: OrganizationsStore,
     input: InviteMembersInput,
     batch: KeyedBatch,
-    budget: number,
+    budget: number | null,
   ): Promise<Reservation> {
     await InviteMembers.authorize(store, input);
     const settled: InviteMembersOutput | null = await InviteMembers.settle(store, batch);
     if (settled !== null) {
       return settled;
     }
+    await store.invitationBatchReplays.lockOrganization(batch.key.organizationId);
     let budgeted: InviteMembersOutput | null | 'busy';
     try {
-      budgeted = await InviteMembers.admit(store, batch, budget);
+      budgeted = budget === null ? null : await InviteMembers.admit(store, batch, budget);
     } catch (error) {
       const refusal: unknown = toOrganizationRefusal(error);
       if (refusal instanceof OrganizationRefusal) {
@@ -517,7 +522,9 @@ export class InviteMembers {
    * past its lease answers the retryable `idempotency-request-in-progress`, whatever the body, as
    * when the budget is not full (an expired reservation never decides a terminal answer);
    * otherwise the batch answers `invitation-keyed-batch-limit-reached` and the key is not reserved.
-   * Nothing here waits on a batch.
+   * Nothing here waits on a batch. When another admission of the organization holds the lock, the
+   * key is read first, without a lock (`findStanding`): its record or its reservation answers at
+   * once as above, and only a key without any row waits for the lock (`busy`).
    *
    * @param {OrganizationsStore} store - The store of the transaction.
    * @param {KeyedBatch} batch - The scoped key and the canonical batch.
@@ -533,8 +540,11 @@ export class InviteMembers {
     batch: KeyedBatch,
     budget: number,
   ): Promise<InviteMembersOutput | null | 'busy'> {
-    if (!(await store.invitationBatchReplays.lockReservations(batch.key.organizationId))) {
-      return 'busy';
+    if (!(await store.invitationBatchReplays.tryLockBudget(batch.key.organizationId))) {
+      // A key that already has a row needs no place: answer it rather than wait for the lock.
+      const standing: StoredInvitationBatch | null =
+        await store.invitationBatchReplays.findStanding(batch.key, batch.request);
+      return standing === null ? 'busy' : InviteMembers.answer(standing);
     }
     let usage: KeyedInvitationBatchUsage = await store.invitationBatchReplays.usage(
       batch.key.organizationId,

@@ -305,6 +305,8 @@ describe('replay record budget of keyed invitation batches', () => {
 
   beforeAll(async () => {
     stack = await ServiceStack.start('keyed-batch-budget');
+    // The budget is enforced only with the switch on (`stack.stop()` unstubs it).
+    vi.stubEnv('INVITATION_BATCH_BUDGET_ENFORCED', 'true');
     app = await stack.startApplication();
     // The purge runs on no schedule here: the tests read the rows they wrote.
     await app
@@ -467,8 +469,12 @@ describe('replay record budget of keyed invitation batches', () => {
     const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-running');
     try {
       const refused: Response = await invite(organizationId, { key: 'members-page-new' });
-      // One running and two stored fill the three places: the older stored one frees one.
-      expect(limited(refused).toISOString()).toBe(await storedExpiry(organizationId, 1));
+      // One running past its lease and two stored fill the three places: the late batch may free
+      // its place in moments, so the answer is a lease away, not the older record's 10 minutes.
+      const next: Date = limited(refused);
+      expect(next.getTime() - Date.now()).toBeGreaterThan(25_000);
+      expect(next.getTime() - Date.now()).toBeLessThanOrEqual(30_000);
+      expect(Number(refused.headers['retry-after'])).toBeLessThanOrEqual(30);
 
       // Its own key, the same batch or another, answers the retryable 409, never the 429.
       const same: Response = await invite(organizationId, { key: 'members-page-running' });
@@ -572,6 +578,33 @@ describe('replay record budget of keyed invitation batches', () => {
     expect(rolledBack).toBe(true);
     expect(admitted.status).toBe(200);
     expect(await effects(organizationId)).toMatchObject({ replays: BUDGET });
+  });
+
+  it('answers a key whose batch still holds it with 409 at once while the budget lock is taken', async () => {
+    const organizationId: string = await organization();
+    const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-running');
+    const stalled: pg.PoolClient = await stack.migrator.connect();
+    let retry: Response;
+    let elapsed: number;
+    try {
+      await stalled.query('begin');
+      await stalled.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        budgetLockKeyOf(organizationId),
+      ]);
+      const started: number = performance.now();
+      retry = await invite(organizationId, { key: 'members-page-running' });
+      elapsed = performance.now() - started;
+    } finally {
+      await stalled.query('rollback');
+      stalled.release();
+      await holder.query('rollback');
+      holder.release();
+    }
+
+    expect(retry.status).toBe(409);
+    expect(retry.body).toMatchObject({ code: 'idempotency.request-in-progress' });
+    // Answered from the key's row, without the bounded wait for the lock.
+    expect(elapsed).toBeLessThan(500);
   });
 
   it('gives its connection back while another admission holds the lock, and fails within the bound', async () => {

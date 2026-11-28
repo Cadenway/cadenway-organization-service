@@ -410,22 +410,17 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
   }
 
   /**
-   * Method lockReservations
+   * Method lockOrganization
    *
    * @description
    * Takes a `for key share` lock on the organization, the lock the foreign key of an insert needs,
    * under the normal lock timeout of the role, so that a long change of the organization is waited
-   * for, not mistaken for a held key; then tries, without waiting, the transaction advisory lock
-   * on the reservations of the organization (`pg_try_advisory_xact_lock`), which serializes the
-   * check of its replay record budget and the reservation of a key per organization. Only the
-   * short reservation transactions take it, never a running batch; a request that finds it taken
-   * gives its pooled connection back rather than wait for a holder that may be stalled.
+   * for, not mistaken for a held key.
    *
    * @param {string} organizationId - The organization of the transaction.
-   * @returns {Promise<boolean>} `true` once both locks are held, `false` when another admission of
-   * the organization holds the advisory lock.
+   * @returns {Promise<void>} Resolves once the lock is held.
    */
-  public async lockReservations(organizationId: string): Promise<boolean> {
+  public async lockOrganization(organizationId: string): Promise<void> {
     // The foreign key of an insert takes this lock too: taken here, under the normal lock timeout
     // of the role, a long change of the organization makes the reservation wait for it rather than
     // time out in the claim and answer a false 409.
@@ -434,6 +429,23 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
       .from(organizations)
       .where(eq(organizations.id, organizationId))
       .for('key share');
+  }
+
+  /**
+   * Method tryLockBudget
+   *
+   * @description
+   * Tries, without waiting, the transaction advisory lock on the reservations of the organization
+   * (`pg_try_advisory_xact_lock`), which serializes the check of its replay record budget and the
+   * reservation of a key per organization. Only the short reservation transactions take it, never
+   * a running batch; a request that finds it taken gives its pooled connection back rather than
+   * wait for a holder that may be stalled.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @returns {Promise<boolean>} `true` once it is held, `false` when another admission of the
+   * organization holds it.
+   */
+  public async tryLockBudget(organizationId: string): Promise<boolean> {
     const lock = await this.db.execute<{ acquired: boolean }>(
       sql`select pg_try_advisory_xact_lock(hashtextextended(${budgetLockKeyOf(organizationId)}, 0)) as acquired`,
     );
@@ -530,7 +542,7 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * Method reserve
    *
    * @description
-   * Reserves the key without ever waiting on a batch in flight, once `lockReservations` holds the
+   * Reserves the key without ever waiting on a batch in flight, once `lockOrganization` (and, with the budget, `tryLockBudget`) holds the
    * organization and its reservations. The claim runs in a savepoint under
    * a `lock_timeout` of `RESERVATION_LOCK_TIMEOUT`: a wait that reaches it rolls the savepoint back
    * and answers `null`. A transaction advisory lock on the key, held only by the short reservation

@@ -34,21 +34,32 @@ export interface InvitationBatchReplayRepository {
   ): Promise<StoredInvitationBatch | null>;
 
   /**
-   * Method lockReservations
+   * Method lockOrganization
    *
    * @description
-   * Serializes the reservations of the organization until the end of the transaction, so that the
-   * check of its replay record budget and the reservation of a key are one step: first the
-   * `for key share` lock on the organization that the reservation's foreign key needs, under the
-   * normal lock timeout of the role, then, without waiting, a transaction lock on the
-   * organization's reservations. Only reservation steps take the second one, never a running
-   * batch. To call before `usage` and `reserve`, in their transaction.
+   * Takes the `for key share` lock on the organization that the reservation's foreign key needs,
+   * under the normal lock timeout of the role, until the end of the transaction. To call before
+   * `tryLockBudget` and `reserve`, in their transaction.
    *
    * @param {string} organizationId - The organization of the transaction.
-   * @returns {Promise<boolean>} `true` once both locks are held; `false` when another admission of
-   * the organization holds the second one, and the transaction should end at once.
+   * @returns {Promise<void>} Resolves once the lock is held.
    */
-  lockReservations(organizationId: string): Promise<boolean>;
+  lockOrganization(organizationId: string): Promise<void>;
+
+  /**
+   * Method tryLockBudget
+   *
+   * @description
+   * Tries, without waiting, the transaction lock that serializes the reservations of the
+   * organization, so that the check of its replay record budget and the reservation of a key are
+   * one step. Only reservation steps take it, never a running batch. To call after
+   * `lockOrganization` and before `usage` and `reserve`, in their transaction.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @returns {Promise<boolean>} `true` once it is held; `false` when another admission of the
+   * organization holds it, and the transaction should end at once.
+   */
+  tryLockBudget(organizationId: string): Promise<boolean>;
 
   /**
    * Method usage
@@ -94,7 +105,7 @@ export interface InvitationBatchReplayRepository {
    * reservation or record of the key exists; a row whose time ran out (a crashed holder's lease, an
    * expired record) is taken over. One atomic statement, decided by the primary key: of two
    * requests that reserve one key, the second answers once the first's transaction ends. Runs
-   * after `lockReservations`, in the same transaction.
+   * after `lockOrganization`, in the same transaction.
    *
    * @param {InvitationBatchReplayKey} key - The scoped key.
    * @param {InvitationBatchRequest} request - The batch of the request.

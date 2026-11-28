@@ -2021,6 +2021,48 @@ describe('idempotent invitation batches and the invitation state', () => {
     });
   });
 
+  it('admits a new key past the replay record budget while INVITATION_BATCH_BUDGET_ENFORCED is off', async () => {
+    // This suite runs with the switch at its default, off: keyed batches behave as before the
+    // budget, even in an organization that holds 1,000 keyed batches.
+    const organizationId: string = newId();
+    await stack.system(
+      `insert into organizations
+       (id, name, name_key, slug, default_language, team_size, primary_use, owner_user_id)
+       values ($1, 'Atelier Sud', 'atelier sud', 'atelier-sud', 'fr', '6-20', 'other', $2)`,
+      [organizationId, ines.id],
+    );
+    await stack.system(
+      `insert into members (organization_id, user_id, role, joined_at)
+       values ($1, $2, 'owner', now()), ($1, $3, 'member', now())`,
+      [organizationId, ines.id, hugo.id],
+    );
+    await stack.system(
+      `insert into invitation_batch_replays
+         (organization_id, actor_user_id, key_digest, request_digest, state, outcome, expires_at)
+       select $1, $2, encode(sha256(convert_to('budget-key-' || n, 'UTF8')), 'hex'),
+              encode(sha256(convert_to('budget-batch-' || n, 'UTF8')), 'hex'), 'committed',
+              '[]'::jsonb, clock_timestamp() + interval '12 hours'
+       from generate_series(1, 1000) as n`,
+      [organizationId, ines.id],
+    );
+
+    const admitted: Response = await call(
+      'post',
+      '/internal/v1/invitation-batches',
+      ines,
+      organizationId,
+      {
+        body: { emails: [hugo.email], role: 'member' },
+        key: 'members-page-past-budget',
+      },
+    );
+
+    expect(admitted.status).toBe(200);
+    expect(admitted.body).toEqual({
+      invitations: [{ email: hugo.email, outcome: 'already-member', invitationId: null }],
+    });
+  });
+
   it('answers only the client errors each operation declares in the contract', () => {
     const declared: DeclaredErrors = DeclaredErrors.load();
     expect(errors.length).toBeGreaterThan(0);

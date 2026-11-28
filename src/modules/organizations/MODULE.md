@@ -283,6 +283,11 @@ answers a keyed batch on either invitation route when the replay record budget o
 is used up (see Invariants), with `details.nextAvailableAt` only and the same `Retry-After`. The
 gateway must list it before this release reaches an environment, as for the two other 429 codes:
 deploy the gateway release with Cadenway/cadenway-api-gateway#60, which relays it, first.
+The budget is enforced only while `INVITATION_BATCH_BUDGET_ENFORCED` is `true` (default `false`,
+in `.env.example` and `deploy/compose.yaml`): off, keyed batches take no budget lock, count
+nothing and never answer this code, exactly as before the budget. Enable it only once every
+serving gateway relays the code, since an older gateway turns it into a `503`; disable it before
+rolling the gateway back.
 
 ### Rollout and rollback of idempotent batches
 
@@ -576,8 +581,12 @@ retry. Storage uses the authoritative abandonment fact to reclaim the associated
   `429 invitation.keyed-batch-limit-reached`: nothing is created, sent, emitted or stored, and the
   key is not reserved. `details.nextAvailableAt` is the expiry of the (count - budget + 1)-th
   oldest record, read as the (budget - running)-th newest, in whole milliseconds rounded up; when
-  reservations alone fill the budget, the lease (30 s) after the read, on the database clock. A
-  batch without the key never counts nor answers that code.
+  reservations alone fill the budget, the lease (30 s) after the read, on the database clock, and
+  so it is too, when sooner, while the count includes reservations past their lease (a batch
+  running late or a purge deleting it, whose place may free up in moments): the contract's "short
+  service-defined delay" when running requests fill places, rather than an expiry up to 24 hours
+  away. A batch without the key never counts nor answers that code. All of this holds while
+  `INVITATION_BATCH_BUDGET_ENFORCED` is on (see API).
 - `GET /internal/v1/invitations/{invitationId}` reads an invitation of the organization in any
   state, for the owner and the admins: `pending` or `expired` by its expiry while unanswered, then
   `accepted`, `refused` or `revoked` as stored. `answeredAt` is set for an acceptance or a refusal,
@@ -708,8 +717,13 @@ The Search readers open their snapshots directly with the kit's transaction runn
   request that finds it taken ends its transaction at once, so its pooled connection goes back,
   and tries again outside any transaction after a jittered pause (from 12.5 ms, doubling, capped
   at 200 ms), while its planned pauses add up to at most about 1 s
-  (`KEYED_INVITATION_BATCH_ADMISSION_WAIT_MS`); then it fails with the service's internal error
-  and logs, at `warn`, the organization id and the attempts. Concurrent new keys of one
+  (`KEYED_INVITATION_BATCH_ADMISSION_WAIT_MS`); then it fails with the service's internal error,
+  which the kit logs once, on the completion line of the 500, with the organization id and the
+  attempts in its message and fields. Before it waits, each attempt reads the requested key
+  without a lock (`findStanding`): its record answers as a replay does, its reservation the `409`,
+  so only a key without any row waits. With `INVITATION_BATCH_BUDGET_ENFORCED` off, the
+  transaction takes the `for key share` lock and goes straight to the per-key reservation, as
+  before the budget: no budget lock, no reclaim, no count. Concurrent new keys of one
   organization thus queue for milliseconds without holding connections, and a stalled holder
   never starves the pool, the readiness probe or another tenant
   (`tests/keyed-invitation-batch-budget.int-spec.ts`).
@@ -820,7 +834,20 @@ Any failure rolls back the business rows and the outbox rows together
   an admission's lock for a second, and an internal error says so truthfully, while
   `409 idempotency.request-in-progress` would claim a request of this key runs (none does) and
   `429 invitation.keyed-batch-limit-reached` would claim the budget is full (it was never read).
-  Nothing was reserved, so the key runs on a later try. No contract change.
+  Nothing was reserved, so the key runs on a later try. No contract change. The kit's completion
+  line of the 500 is its only log: the error names the organization and the attempts, ids and
+  counts only, so the stall is logged once.
+- The budget ships behind `INVITATION_BATCH_BUDGET_ENFORCED`, off by default, because its `429`
+  is a new code that a gateway without Cadenway/cadenway-api-gateway#60 would answer as a `503`;
+  the switch decouples the release of this service from the gateway's. Off, the admission is
+  skipped as a whole, the reclaim of abandoned reservations included: without a count, an
+  abandoned reservation costs nothing until the purge job deletes it, as before the budget, and
+  skipping it keeps the switched-off path exactly the one of the previous release, with no new
+  lock nor delete under load.
+- While the budget lock is taken, the requested key is read before the request waits for it: a
+  key that already has a row needs no place, so its record or its reservation answers at once
+  (`409` for a reservation, live or past its lease, as everywhere else) rather than after a wait
+  of a second that could end in a `500` for a batch that is in fact running or recorded.
 - A running batch counts until it can no longer commit, not until its visible lease runs out:
   other readers see a reservation's lease as its reservation committed it until its batch
   commits, so a batch slower than its lease would otherwise stop counting while it can still

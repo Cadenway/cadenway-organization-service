@@ -598,6 +598,38 @@ describe('InviteMembers within the replay record budget', () => {
     expect(scenario.store.tables.replays.size).toBe(replays);
   });
 
+  it('answers a key that has a row at once while the admission lock is taken', async () => {
+    const pauses: number[] = [];
+    const paced: InviteMembers = new InviteMembers(scenario.store, scenario.clock, BUDGET, {
+      waitMs: 1_000,
+      pause: (milliseconds: number): Promise<void> => {
+        pauses.push(milliseconds);
+        return Promise.resolve();
+      },
+      jitter: (): number => 0.5,
+    });
+    const first: InviteMembersOutput = await paced.execute(keyed('members-page-1'));
+    // A batch of another key that crashed, past its lease but still held by its batch.
+    scenario.store.failReplayRecords = true;
+    const running: InviteMembers = new InviteMembers(scenario.store, scenario.clock, BUDGET);
+    vi.spyOn(running as unknown as { release: () => Promise<void> }, 'release').mockResolvedValue();
+    await expect(running.execute(keyed('members-page-2'))).rejects.toThrow();
+    scenario.store.failReplayRecords = false;
+    for (const entry of scenario.store.tables.replays.values()) {
+      if (entry.state === 'reserved' && entry.leaseId !== null) {
+        scenario.store.heldLeases.add(entry.leaseId);
+      }
+    }
+    scenario.clock.advance(31_000);
+    scenario.store.busyReservationLocks = 1_000;
+
+    await expect(paced.execute(keyed('members-page-2'))).rejects.toMatchObject({
+      refusal: { reason: 'idempotency-request-in-progress' },
+    });
+    await expect(paced.execute(keyed('members-page-1'))).resolves.toEqual(first);
+    expect(pauses).toEqual([]);
+  });
+
   it('frees the place of a stored outcome once its 24 hours are over', async () => {
     await invite.execute(keyed('members-page-1'));
     await invite.execute(keyed('members-page-2'));
@@ -623,5 +655,28 @@ describe('InviteMembers within the replay record budget', () => {
     expect(unkeyed.invitations[0]?.outcome).toBe('invited');
     expect(scenario.store.reservationLocks).toBe(locks);
     expect(scenario.store.tables.replays.size).toBe(2);
+  });
+});
+
+describe('InviteMembers without the replay record budget', () => {
+  it('admits every new key without the budget lock while the budget is not enforced', async () => {
+    const scenario: AtelierNord = await atelierNord();
+    const invite: InviteMembers = new InviteMembers(scenario.store, scenario.clock, null);
+    // Even an admission said to hold the lock changes nothing: it is never asked for.
+    scenario.store.busyReservationLocks = 1_000;
+
+    for (let index = 0; index < 5; index += 1) {
+      const admitted: InviteMembersOutput = await invite.execute({
+        actorUserId: INES.id,
+        organizationId: scenario.organizationId,
+        emails: ['hugo.dubois@ateliernord.fr'],
+        role: 'member',
+        idempotencyKey: `members-page-${String(index)}`,
+      });
+      expect(admitted.invitations[0]?.outcome).toBe('already-member');
+    }
+
+    expect(scenario.store.reservationLocks).toBe(0);
+    expect(scenario.store.tables.replays.size).toBe(5);
   });
 });

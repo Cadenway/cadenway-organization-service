@@ -32,6 +32,7 @@ describe('appConfigSchema', () => {
       NATS_PASSWORD: 'organization',
       ORGANIZATION_SEAT_QUOTA_ENABLED: false,
       ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: false,
+      INVITATION_BATCH_BUDGET_ENFORCED: false,
       INTERNAL_TOKEN_AUDIENCE: 'organization-service',
       INTERNAL_TOKEN_TRUSTED_ISSUERS: {
         'api-gateway': [
@@ -60,6 +61,17 @@ describe('appConfigSchema', () => {
       loadConfig(appConfigSchema, { ...complete, DATABASE_TRANSACTION_MAX_ATTEMPTS: '1' })
         .DATABASE_TRANSACTION_MAX_ATTEMPTS,
     ).toBe(1);
+  });
+
+  it('enforces the replay record budget of keyed batches only when switched on', () => {
+    expect(loadConfig(appConfigSchema, complete).INVITATION_BATCH_BUDGET_ENFORCED).toBe(false);
+    expect(
+      loadConfig(appConfigSchema, { ...complete, INVITATION_BATCH_BUDGET_ENFORCED: 'true' })
+        .INVITATION_BATCH_BUDGET_ENFORCED,
+    ).toBe(true);
+    expect(() =>
+      loadConfig(appConfigSchema, { ...complete, INVITATION_BATCH_BUDGET_ENFORCED: 'yes' }),
+    ).toThrow();
   });
 
   it('enables the Billing consumer independently of seat quota enforcement', () => {
