@@ -19,6 +19,10 @@ import { DrizzleInvitationEmailRepository } from '../../repositories/invitations
 import { DrizzleInvitationRepository } from '../../repositories/invitations/drizzle-invitation.repository.js';
 import { DrizzleMemberRepository } from '../../repositories/members/drizzle-member.repository.js';
 import { DrizzleOrganizationRepository } from '../../repositories/organizations/drizzle-organization.repository.js';
+import {
+  isLeaseRefusal,
+  timeoutCancellationOf,
+} from '../../mappers/postgres/statement-cancelled.mapper.js';
 
 /**
  * Interface TransactionRunner
@@ -43,6 +47,27 @@ interface TransactionRunner {
     options?: TransactionOptions,
   ): Promise<TResult>;
   // #endregion
+}
+
+/**
+ * Function carries
+ *
+ * @description
+ * Whether `error` is `origin`, or wraps it in its `cause` chain, as a runner may.
+ *
+ * @param {Error} error - What the runner rejected with.
+ * @param {unknown} origin - What the work of the last attempt threw, if anything.
+ * @returns {boolean} `true` when `error` comes from `origin`.
+ */
+function carries(error: Error, origin: unknown): boolean {
+  let current: unknown = error;
+  for (let depth: number = 0; depth < 5 && current instanceof Error; depth += 1) {
+    if (current === origin) {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
 }
 
 /**
@@ -110,6 +135,22 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    * @readonly
    */
   private readonly relay: OutboxRelay;
+
+  /**
+   * Property cancellations
+   *
+   * @description
+   * The errors that rejected a unit of work on a statement the server cancelled on a timeout of
+   * the transaction before any commit, with that timeout, held weakly so they go with the request
+   * that caught them.
+   *
+   * @type {WeakMap<object, 'statement' | 'idle' | 'lease'>}
+   * @readonly
+   */
+  private readonly cancellations: WeakMap<object, 'statement' | 'idle' | 'lease'> = new WeakMap<
+    object,
+    'statement' | 'idle' | 'lease'
+  >();
   // #endregion
 
   // #region Constructor
@@ -139,6 +180,22 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
   // #endregion
 
   // #region Methods
+  /**
+   * Method timeoutOf
+   *
+   * @description
+   * Which timeout of the transaction made the server cancel a statement of a unit of work of this
+   * instance that rejected with `error`, before any commit (`runWith`).
+   *
+   * @param {unknown} error - What a unit of work rejected with.
+   * @returns {'statement' | 'idle' | 'lease' | null} The timeout, or `null`.
+   */
+  public timeoutOf(error: unknown): 'statement' | 'idle' | 'lease' | null {
+    return typeof error === 'object' && error !== null
+      ? (this.cancellations.get(error) ?? null)
+      : null;
+  }
+
   /**
    * Method runInRequestOrganization
    *
@@ -206,7 +263,11 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    *
    * @description
    * Runs `work` with the store of one transaction of a runner, then wakes the relay when the work
-   * appended events.
+   * appended events. A statement of the work that the server cancelled on a timeout of the
+   * transaction (`57014` on a `statement_timeout`, `25P03`) is remembered for `timeoutOf`: it
+   * failed the work before any commit was asked for, so the transaction is rolled back. An
+   * explicit cancel, a failure of the commit itself, whose outcome may be unknown, and every other
+   * error pass through unremembered. Every error passes through unchanged.
    *
    * @param {TransactionRunner} runner - The runner.
    * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
@@ -219,22 +280,43 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
     options: UnitOfWorkOptions,
   ): Promise<TResult> {
     const appends: { count: number } = { count: 0 };
-    const result: TResult = await runner.run(
-      (transaction: TransactionScope): Promise<TResult> =>
-        work({
-          organizations: new DrizzleOrganizationRepository(transaction.db),
-          members: new DrizzleMemberRepository(transaction.db),
-          seatEntitlements: new DrizzleSeatEntitlementRepository(transaction.db),
-          invitations: new DrizzleInvitationRepository(transaction.db),
-          invitationEmails: new DrizzleInvitationEmailRepository(transaction.db),
-          invitationBatchReplays: new DrizzleInvitationBatchReplayRepository(transaction.db),
-          directory: new DrizzleDirectoryRepository(transaction.db),
-          events: new OutboxOrganizationEvents(transaction, this.outbox, (): void => {
-            appends.count += 1;
-          }),
-        }),
-      options,
-    );
+    // The error the work of an attempt threw, before any commit was asked for: only that very error
+    // is known to have come from a statement of the work, and a cancellation of it to have rolled
+    // the transaction back. An error of another attempt, of the runner's setup of a retry or of the
+    // commit is never it, whatever an earlier attempt threw.
+    const attempt: { workError: unknown } = { workError: undefined };
+    let result: TResult;
+    try {
+      result = await runner.run(async (transaction: TransactionScope): Promise<TResult> => {
+        try {
+          return await work({
+            organizations: new DrizzleOrganizationRepository(transaction.db),
+            members: new DrizzleMemberRepository(transaction.db),
+            seatEntitlements: new DrizzleSeatEntitlementRepository(transaction.db),
+            invitations: new DrizzleInvitationRepository(transaction.db),
+            invitationEmails: new DrizzleInvitationEmailRepository(transaction.db),
+            invitationBatchReplays: new DrizzleInvitationBatchReplayRepository(transaction.db),
+            directory: new DrizzleDirectoryRepository(transaction.db),
+            events: new OutboxOrganizationEvents(transaction, this.outbox, (): void => {
+              appends.count += 1;
+            }),
+          });
+        } catch (error) {
+          attempt.workError = error;
+          throw error;
+        }
+      }, options);
+    } catch (error) {
+      const timeout: 'statement' | 'idle' | null = timeoutCancellationOf(error);
+      if (timeout !== null && error instanceof Error && carries(error, attempt.workError)) {
+        this.cancellations.set(error, timeout);
+      } else if (error instanceof Error && isLeaseRefusal(error)) {
+        // The deferred trigger refused the transaction, at its COMMIT or earlier: the server
+        // rolled it back, a confirmed outcome whatever the phase.
+        this.cancellations.set(error, 'lease');
+      }
+      throw error;
+    }
     if (appends.count > 0) {
       this.relay.wake();
     }

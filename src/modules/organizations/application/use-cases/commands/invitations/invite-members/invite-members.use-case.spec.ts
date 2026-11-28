@@ -540,6 +540,40 @@ describe('InviteMembers within the replay record budget', () => {
     expect(admitted.invitations[0]?.outcome).toBe('already-member');
   });
 
+  it('answers 409 when the deadline of its lease cancels a statement of the batch, then runs its key again', async () => {
+    scenario.store.cancelSenderLocks = 1;
+
+    await expect(
+      invite.execute(keyed('members-page-1', ['lucie@exemple.fr'])),
+    ).rejects.toMatchObject({ refusal: { reason: 'idempotency-request-in-progress' } });
+    expect(scenario.store.tables.replays.size).toBe(0);
+    expect(scenario.store.eventsNamed('invitation.issued.v1')).toHaveLength(0);
+
+    const retried: InviteMembersOutput = await invite.execute(
+      keyed('members-page-1', ['lucie@exemple.fr']),
+    );
+    expect(retried.invitations[0]?.outcome).toBe('invited');
+
+    // On a timeout the role sets, shorter than the lease allows, it is an ordinary database error.
+    scenario.store.leaseGovernsTimeouts = false;
+    scenario.store.cancelSenderLocks = 1;
+    await expect(
+      invite.execute(keyed('members-page-2', ['marc.roux@ateliernord.fr'])),
+    ).rejects.toThrow('canceling statement due to statement timeout');
+    scenario.store.leaseGovernsTimeouts = true;
+
+    // Without a key no deadline bounds the batch: the cancellation stays an internal error.
+    scenario.store.cancelSenderLocks = 1;
+    await expect(
+      invite.execute({
+        actorUserId: INES.id,
+        organizationId: scenario.organizationId,
+        emails: ['marc.roux@ateliernord.fr'],
+        role: 'member',
+      }),
+    ).rejects.toThrow('canceling statement due to statement timeout');
+  });
+
   it('rolls back a batch that reaches the end of its lease, then runs its key again', async () => {
     // The batch takes so long that, when it stores its record, its lease has less than the
     // margin to run: the record is refused, and the whole batch rolls back.

@@ -523,6 +523,215 @@ describe('replay record budget of keyed invitation batches', () => {
     });
   });
 
+  it('answers 409 when the deadline of its lease cancels a statement of the batch, then runs its key again', async () => {
+    const organizationId: string = await organization();
+    // Barrier: before the batch bounds its transaction, its lease, as committed, comes within
+    // 6.5 s of its end, so the batch may run for about 1.5 s before the margin.
+    const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
+      bound: (...args: unknown[]) => Promise<unknown>;
+    };
+    const bound = prototype.bound;
+    const barrier = vi.spyOn(prototype, 'bound').mockImplementation(async function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      await stack.system(
+        `update invitation_batch_replays
+           set expires_at = clock_timestamp() + interval '6.5 seconds'
+           where organization_id = $1 and key_digest = $2`,
+        [organizationId, digestOf('members-page-waiting')],
+      );
+      return bound.apply(this, args);
+    });
+    // The sender allowance lock stays taken, so the batch waits on it past its deadline.
+    const sender: pg.PoolClient = await stack.migrator.connect();
+    let waited: Response;
+    let elapsed: number;
+    try {
+      await sender.query('begin');
+      await sender.query(
+        `select pg_advisory_xact_lock(hashtextextended('invitation-sender:' || $1::uuid::text, 0))`,
+        [ines.id],
+      );
+      const started: number = performance.now();
+      waited = await invite(organizationId, {
+        key: 'members-page-waiting',
+        emails: ['lucie.bernard@exemple.fr'],
+      });
+      elapsed = performance.now() - started;
+    } finally {
+      barrier.mockRestore();
+      await sender.query('rollback');
+      sender.release();
+    }
+
+    // The server cancelled the wait on the deadline the batch set: a retryable 409, not a 500,
+    // within about the time the lease left, and nothing of the batch is stored.
+    expect(waited.status).toBe(409);
+    expect(waited.body).toMatchObject({ code: 'idempotency.request-in-progress' });
+    expect(elapsed).toBeGreaterThan(1_000);
+    expect(elapsed).toBeLessThan(4_000);
+    expect(await effects(organizationId)).toEqual({
+      invitations: 0,
+      emails: 0,
+      events: 0,
+      replays: 0,
+    });
+
+    const retried: Response = await invite(organizationId, {
+      key: 'members-page-waiting',
+      emails: ['lucie.bernard@exemple.fr'],
+    });
+    expect(retried.status).toBe(200);
+    expect(retried.body).toMatchObject({ invitations: [{ outcome: 'invited' }] });
+  });
+
+  it('keeps a timeout of the role that is shorter than the lease an internal error, never a 409', async () => {
+    const organizationId: string = await organization();
+    // Barrier: the session's own statement_timeout is 1 s when the batch bounds its transaction,
+    // far below the 25 s its fresh lease allows, so the role governs.
+    const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
+      bound: (...args: unknown[]) => Promise<unknown>;
+    };
+    const bound = prototype.bound;
+    let governed: unknown;
+    let settings: Record<string, string> | undefined;
+    const barrier = vi.spyOn(prototype, 'bound').mockImplementation(async function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      const { db } = this as {
+        db: { execute: (query: SQL) => Promise<{ rows: Record<string, string>[] }> };
+      };
+      await db.execute(sql`set local statement_timeout = '1s'`);
+      governed = await bound.apply(this, args);
+      const read = await db.execute(
+        sql`select current_setting('statement_timeout') as statement,
+          current_setting('idle_in_transaction_session_timeout') as idle`,
+      );
+      settings = read.rows[0];
+      return governed;
+    });
+    const sender: pg.PoolClient = await stack.migrator.connect();
+    let waited: Response;
+    try {
+      await sender.query('begin');
+      await sender.query(
+        `select pg_advisory_xact_lock(hashtextextended('invitation-sender:' || $1::uuid::text, 0))`,
+        [ines.id],
+      );
+      waited = await invite(organizationId, {
+        key: 'members-page-role-timeout',
+        emails: ['lucie.bernard@exemple.fr'],
+      });
+    } finally {
+      barrier.mockRestore();
+      await sender.query('rollback');
+      sender.release();
+    }
+
+    // The role's shorter statement timeout is kept, and caps the idle timeout as well.
+    expect(governed).toEqual({ governsStatements: false, governsIdle: false });
+    expect(settings).toEqual({ statement: '1s', idle: '1s' });
+    // The statement timeout of the role cancelled the wait: the database error stays visible.
+    expect(waited.status).toBe(500);
+    expect(await effects(organizationId)).toEqual({
+      invitations: 0,
+      emails: 0,
+      events: 0,
+      replays: 0,
+    });
+    const retried: Response = await invite(organizationId, {
+      key: 'members-page-role-timeout',
+      emails: ['lucie.bernard@exemple.fr'],
+    });
+    expect(retried.status).toBe(200);
+  });
+
+  it('aborts at COMMIT a batch that waits past its lease, so it never commits over budget', async () => {
+    const organizationId: string = await organization();
+    await held(organizationId, 'committed', [600, 1_200]);
+    // Barrier: the record is written 5.5 s before the end of the lease, within the margin, then
+    // the service waits past the lease before COMMIT, while another key takes the last place.
+    const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
+      complete: (...args: unknown[]) => Promise<unknown>;
+    };
+    const complete = prototype.complete;
+    let pending: Promise<Response> | undefined;
+    let recorded: unknown;
+    const barrier = vi.spyOn(prototype, 'complete').mockImplementationOnce(async function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      await stack.system(
+        `update invitation_batch_replays
+           set expires_at = clock_timestamp() + interval '5.5 seconds'
+           where organization_id = $1 and key_digest = $2`,
+        [organizationId, digestOf('members-page-late')],
+      );
+      const done: unknown = await complete.apply(this, args);
+      recorded = done;
+      await new Promise<void>((resolve) => setTimeout(resolve, 6_000));
+      // Past the lease, the other key is admitted (its batch then waits for the allowance lock
+      // of the organization); only then does the late batch send its COMMIT.
+      pending = invite(organizationId, { key: 'members-page-other' });
+      for (let poll = 0; poll < 100; poll += 1) {
+        const reserved = await stack.system(
+          `select 1 from invitation_batch_replays where organization_id = $1 and key_digest = $2`,
+          [organizationId, digestOf('members-page-other')],
+        );
+        if (reserved.length > 0) break;
+        await new Promise<void>((resolve) => setTimeout(resolve, 30));
+      }
+      return done;
+    });
+    let late: Response;
+    let other: Response | undefined;
+    try {
+      late = await invite(organizationId, {
+        key: 'members-page-late',
+        emails: ['lucie.bernard@exemple.fr'],
+      });
+      other = await pending;
+    } finally {
+      barrier.mockRestore();
+    }
+
+    // The deferred trigger refused the COMMIT: the whole batch rolled back, its invitation and
+    // outbox row included, and the request answers the retryable 409.
+    // The record statement itself succeeded: the 409 is the refusal at COMMIT, not the early one.
+    expect(recorded).toBe(true);
+    expect(late.status).toBe(409);
+    expect(late.body).toMatchObject({ code: 'idempotency.request-in-progress' });
+    expect(other?.status).toBe(200);
+    expect(await effects(organizationId)).toEqual({
+      invitations: 0,
+      emails: 0,
+      events: 0,
+      replays: BUDGET,
+    });
+    const records = await stack.system<{ key_digest: string }>(
+      `select key_digest from invitation_batch_replays
+       where organization_id = $1 and state = 'committed'`,
+      [organizationId],
+    );
+    expect(records.map((record) => record.key_digest)).not.toContain(digestOf('members-page-late'));
+    expect(records.map((record) => record.key_digest)).toContain(digestOf('members-page-other'));
+
+    // Once a record expires and frees a place, the same key runs.
+    await stack.system(
+      `update invitation_batch_replays set expires_at = clock_timestamp() - interval '1 second'
+       where organization_id = $1 and key_digest <> $2 and key_digest <> $3`,
+      [organizationId, digestOf('members-page-other'), digestOf('members-page-late')],
+    );
+    const retried: Response = await invite(organizationId, {
+      key: 'members-page-late',
+      emails: ['lucie.bernard@exemple.fr'],
+    });
+    expect(retried.status).toBe(200);
+    expect(retried.body).toMatchObject({ invitations: [{ outcome: 'invited' }] });
+  });
+
   it('never counts a reservation past its lease, even while a transaction still holds its row', async () => {
     const organizationId: string = await organization();
     await held(organizationId, 'committed', [600, 1_200]);

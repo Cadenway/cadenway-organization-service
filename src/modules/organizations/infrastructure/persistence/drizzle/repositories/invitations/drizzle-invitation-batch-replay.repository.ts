@@ -6,6 +6,7 @@ import type { SQL } from 'drizzle-orm';
 
 import type { InvitationBatchReplayKey } from '../../../../../application/models/invitations/invitation-batch-replay-key.model.js';
 import type { InvitationBatchReplay } from '../../../../../application/models/invitations/invitation-batch-replay.model.js';
+import type { LeaseDeadline } from '../../../../../application/models/invitations/lease-deadline.model.js';
 import type { StoredInvitationBatch } from '../../../../../application/models/invitations/stored-invitation-batch.model.js';
 import type { InvitationBatchReplayRepository } from '../../../../../application/ports/outbound/persistence/invitations/invitation-batch-replay-repository.port.js';
 import {
@@ -162,6 +163,72 @@ const LEASE_WINDOW: SQL = sql`make_interval(secs => ${INVITATION_BATCH_LEASE_MS 
  * @type {SQL}
  */
 const COMMIT_MARGIN: SQL = sql`make_interval(secs => ${INVITATION_BATCH_COMMIT_MARGIN_MS / 1000})`;
+
+/**
+ * Constant LEASE_ENFORCEMENT_SETTING
+ *
+ * @description
+ * The transaction-local setting by which a keyed batch opts its transaction into the deferred
+ * trigger `invitation_batch_replays_record_within_lease` of `0014`.
+ *
+ * @type {string}
+ */
+const LEASE_ENFORCEMENT_SETTING: string = 'cadenway.invitation_batch_lease_enforced';
+
+/**
+ * Interface LeaseTimeouts
+ *
+ * @description
+ * The timeouts a keyed batch bounds its transaction by, in milliseconds, and whether the lease,
+ * rather than the role, sets each.
+ */
+export interface LeaseTimeouts {
+  // #region Properties
+  /** The `statement_timeout` to set. */
+  readonly statementMs: number;
+
+  /** The `idle_in_transaction_session_timeout` to set. */
+  readonly idleMs: number;
+
+  /** Whether the lease is strictly shorter than the role's statement limit. */
+  readonly governsStatements: boolean;
+
+  /** Whether the lease is strictly shorter than the role's idle limits. */
+  readonly governsIdle: boolean;
+  // #endregion
+}
+
+/**
+ * Function leaseTimeoutsOf
+ *
+ * @description
+ * The timeouts of a keyed batch: each the shorter of the time its lease leaves (less the commit
+ * margin) and the role's own limits, a role's `0` meaning none. The idle timeout keeps the role's
+ * statement timeout as a ceiling too, so a stalled batch never idles longer than one of its
+ * statements may run. The lease governs a timeout only when strictly shorter: on a tie the role's
+ * limit is the one that governs, so a cancellation at that shared limit stays the role's.
+ *
+ * @param {number} leftMs - The time the lease leaves, less the margin.
+ * @param {number} statementMs - The role's `statement_timeout`, `0` for none.
+ * @param {number} idleMs - The role's `idle_in_transaction_session_timeout`, `0` for none.
+ * @returns {LeaseTimeouts} The timeouts to set and who governs each.
+ */
+export function leaseTimeoutsOf(
+  leftMs: number,
+  statementMs: number,
+  idleMs: number,
+): LeaseTimeouts {
+  const statementCeiling: number = statementMs === 0 ? Infinity : statementMs;
+  const idleCeiling: number = Math.min(statementCeiling, idleMs === 0 ? Infinity : idleMs);
+  const governsStatements: boolean = leftMs < statementCeiling;
+  const governsIdle: boolean = leftMs < idleCeiling;
+  return {
+    statementMs: Math.floor(governsStatements ? leftMs : statementCeiling),
+    idleMs: Math.floor(governsIdle ? leftMs : idleCeiling),
+    governsStatements,
+    governsIdle,
+  };
+}
 
 /**
  * Function budgetLockKeyOf
@@ -599,39 +666,55 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * @description
    * Reads, without a lock, the lease of `leaseId` as its reservation committed it, and bounds the
    * rest of the batch's transaction by it: `statement_timeout` and
-   * `idle_in_transaction_session_timeout` become the time left before the lease's end less
-   * `INVITATION_BATCH_COMMIT_MARGIN_MS`, never more than the role's own `statement_timeout`. A
+   * `idle_in_transaction_session_timeout` each become the shortest of the time left before the
+   * lease's end less `INVITATION_BATCH_COMMIT_MARGIN_MS` and the session's own limits (`0`, none):
+   * its `statement_timeout` for statements, both its `statement_timeout` and its idle timeout for
+   * pauses (`leaseTimeoutsOf`); it reports whether the lease is strictly the shortest for each. A
    * statement or a pause that would run past it ends the transaction on the server, which rolls
-   * the batch back. (`transaction_timeout`, which PostgreSQL arms when a transaction starts, is not
-   * re-armed by a change inside it, so it cannot carry this deadline.)
+   * the batch back. (`transaction_timeout`, which PostgreSQL arms when a transaction starts, is
+   * not re-armed by a change inside it, so it cannot carry this deadline.) It also sets
+   * `cadenway.invitation_batch_lease_enforced` for the transaction, which opts it into the
+   * deferred trigger of `0014`.
    *
    * @param {InvitationBatchReplayKey} key - The scoped key.
    * @param {string} leaseId - The lease the batch holds.
-   * @returns {Promise<boolean>} `false` when the lease is no longer the batch's, or leaves less
-   * than the margin.
+   * @returns {Promise<LeaseDeadline | null>} Where the lease governs the timeouts, or `null` when
+   * the lease is no longer the batch's, or leaves less than the margin.
    */
-  public async bound(key: InvitationBatchReplayKey, leaseId: string): Promise<boolean> {
-    const result = await this.db.execute<{ left_ms: number | null }>(
-      sql`select least(
-          floor(extract(epoch from (expires_at - ${COMMIT_MARGIN} - ${REPLAY_CLOCK})) * 1000),
-          coalesce(nullif((select setting::bigint from pg_settings where name = 'statement_timeout'), 0),
-                   ${INVITATION_BATCH_LEASE_MS}))::float8 as left_ms
+  public async bound(
+    key: InvitationBatchReplayKey,
+    leaseId: string,
+  ): Promise<LeaseDeadline | null> {
+    const result = await this.db.execute<{
+      left_ms: number;
+      statement_ms: number;
+      idle_ms: number;
+    }>(
+      sql`select
+          floor(extract(epoch from (expires_at - ${COMMIT_MARGIN} - ${REPLAY_CLOCK})) * 1000)::float8
+            as left_ms,
+          (select setting::float8 from pg_settings where name = 'statement_timeout') as statement_ms,
+          (select setting::float8 from pg_settings
+           where name = 'idle_in_transaction_session_timeout') as idle_ms
         from ${invitationBatchReplays}
         where organization_id = ${key.organizationId}::uuid
           and actor_user_id = ${key.actorUserId}::uuid
           and key_digest = ${digestOf(key.key)}
           and state = 'reserved' and lease_id = ${leaseId}::uuid`,
     );
-    const leftMs: number | null = result.rows[0]?.left_ms ?? null;
-    if (leftMs === null || leftMs <= 0) {
-      return false;
+    const row = result.rows[0];
+    if (row === undefined || row.left_ms <= 0) {
+      return null;
     }
-    const timeout: string = String(Math.floor(leftMs));
+    const timeouts: LeaseTimeouts = leaseTimeoutsOf(row.left_ms, row.statement_ms, row.idle_ms);
+    // The flag opts this transaction into the deferred trigger of `0014`, which then refuses a
+    // COMMIT that comes too late; a writer of an earlier release never sets it.
     await this.db.execute(
-      sql`select set_config('statement_timeout', ${timeout}, true),
-        set_config('idle_in_transaction_session_timeout', ${timeout}, true)`,
+      sql`select set_config('statement_timeout', ${String(timeouts.statementMs)}, true),
+        set_config('idle_in_transaction_session_timeout', ${String(timeouts.idleMs)}, true),
+        set_config(${LEASE_ENFORCEMENT_SETTING}, 'on', true)`,
     );
-    return true;
+    return { governsStatements: timeouts.governsStatements, governsIdle: timeouts.governsIdle };
   }
 
   /**
@@ -642,8 +725,10 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * the key itself, then turns the reservation of `leaseId` into the record, replayed for 24 hours
    * from the database's `clock_timestamp()`, last, and only while that clock is still
    * `INVITATION_BATCH_COMMIT_MARGIN_MS` or more before the end of the lease as the reservation
-   * committed it: the batch never commits its record after its visible lease, short of a commit
-   * that itself takes longer than the margin.
+   * committed it. The deferred trigger `invitation_batch_replays_record_within_lease` (`0014`)
+   * checks the same when the transaction commits and aborts a COMMIT that comes too late, so the
+   * batch never commits its record after its visible lease, short of the instant between that
+   * check and the commit becoming visible.
    *
    * @param {InvitationBatchReplayKey} key - The scoped key.
    * @param {string} leaseId - The lease the batch holds.
@@ -657,6 +742,10 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
     replay: InvitationBatchReplay,
   ): Promise<boolean> {
     await this.db.execute(inlinePurgeOf(key.organizationId, key));
+    // An early refusal, in the statement that writes the record: the lease as committed (no
+    // statement of this transaction changes it) must keep the margin. The deferred trigger
+    // `invitation_batch_replays_record_within_lease` checks the same again when the transaction
+    // commits, which is the check a late COMMIT cannot escape.
     const rows: { readonly keyDigest: string }[] = await this.db
       .update(invitationBatchReplays)
       .set({
@@ -671,7 +760,6 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
           keyOf(key),
           eq(invitationBatchReplays.state, 'reserved'),
           eq(invitationBatchReplays.leaseId, leaseId),
-          // The lease as committed: no statement of this transaction changes it.
           sql`${REPLAY_CLOCK} <= ${invitationBatchReplays.expiresAt} - ${COMMIT_MARGIN}`,
         ),
       )

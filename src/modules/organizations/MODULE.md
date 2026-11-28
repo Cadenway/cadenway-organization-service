@@ -176,6 +176,22 @@ built again; another definition under the name stops the migration
 (`tests/invitation-batch-reservation-index-migration.int-spec.ts`). Additive: the previous release
 ignores it, and a rollback keeps it.
 
+`migrations/0014_invitation_batch_record_within_lease.sql` adds the deferred constraint trigger
+`invitation_batch_replays_record_within_lease` (`AFTER UPDATE`, `DEFERRABLE INITIALLY DEFERRED`,
+only for a row turning from `reserved` to `committed`) and its function
+`require_invitation_batch_record_within_lease`: at the COMMIT of the transaction that wrote a
+record, it raises `P0001` with that constraint name when the transaction opted in
+(`cadenway.invitation_batch_lease_enforced` set to `on` for it, which `bound` does) and
+`clock_timestamp()` is past the lease as the reservation committed it (`OLD.expires_at`) less the
+commit margin, which aborts the whole transaction. The margin is the trigger's argument, in
+seconds, and must equal `INVITATION_BATCH_COMMIT_MARGIN_MS`;
+`tests/invitation-batch-record-within-lease-migration.int-spec.ts` reads it back from
+`pg_trigger` and compares, so a change of the constant without a migration fails. Opt-in, because
+the migration runs before the release starts and stays after a rollback: a replica of an earlier
+release never sets the setting, so during a rolling upgrade or after a rollback it commits its
+records as it always did, late ones included, and the trigger checks only the writers that know
+the deadline (the migration test checks both). A rollback keeps the trigger.
+
 `0005_organization_logo` adds the nullable opaque `organizations.logo_id`, an independent
 `logo_generation` and tenant-owned upload reservations. A reservation binds the uploader,
 declaration and generation for up to five minutes. Its optional 24-hour replay record holds a
@@ -296,8 +312,9 @@ deploy the gateway release with Cadenway/cadenway-api-gateway#60, which relays i
 The budget is enforced only while `INVITATION_BATCH_BUDGET_ENFORCED` is `true` (default `false`,
 in `.env.example` and `deploy/compose.yaml`): off, keyed batches take no budget lock, count
 nothing and never answer this code, exactly as before the budget. Enable it only once every
-serving gateway relays the code, since an older gateway turns it into a `503`; disable it before
-rolling the gateway back.
+serving gateway relays the code, since an older gateway turns it into a `503`, and once no
+replica of a release older than the lease deadline serves writes (see Decisions); disable it
+before rolling the gateway, or this service below that release, back.
 
 ### Rollout and rollback of idempotent batches
 
@@ -689,14 +706,37 @@ The Search readers open their snapshots directly with the kit's transaction runn
   and its lease (30 s from then, on the database clock) is the deadline of the batch, never
   renewed. The second transaction first reads that lease as committed, without a lock, and sets
   its `statement_timeout` and `idle_in_transaction_session_timeout` to the time left before the
-  lease's end less a 5 s margin (`INVITATION_BATCH_COMMIT_MARGIN_MS`), never above the role's
-  own `statement_timeout`; with none left it answers the retryable `409`. It then runs the batch
+  lease's end less a 5 s margin (`INVITATION_BATCH_COMMIT_MARGIN_MS`), each never above the
+  session's own limits (the idle timeout never above its `statement_timeout` either, so a stalled
+  batch idles no longer than a statement may run, 10 s with the role's defaults), and reports for
+  each whether the lease or the role governs it (the lease only when strictly shorter: on a tie
+  the role's limit governs, and a cancellation at it stays an internal error), and opts the
+  transaction into the deferred trigger of `0014`; with no time left it answers the retryable
+  `409`. It then runs the batch
   as without a key, deletes at most 10 other expired rows of the organization, never its own, and
   last turns the reservation into its record by its `lease_id`, in a statement that writes it only
-  while `clock_timestamp()` is still the margin or more before the lease's end: otherwise the
+  while `clock_timestamp()` is still the margin or more before the lease's end, an early refusal;
+  the deferred trigger of `0014` checks the same again at COMMIT, so a COMMIT that comes too late
+  (a pause of the service before it, a slow round trip) aborts the whole transaction, and the unit
+  of work reports that server-confirmed rollback as `lease` (`timeoutOf`), which the batch answers
+  with the same `409` (`tests/keyed-invitation-batch-budget.int-spec.ts`): otherwise the
   whole transaction rolls back and the request answers the retryable
   `409 idempotency.request-in-progress`, the answer for a lost lease, so the client may retry the
-  same key, which runs again. The invitations, their ledger entries, their `invitation.issued.v1`
+  same key, which runs again. A statement the server cancels on one of those timeouts while the
+  work runs, before any commit, answers the same `409`, but only where the lease governs that
+  timeout: the unit of work reports which timeout cancelled it (`timeoutOf`: `statement` for a
+  `57014` whose message is PostgreSQL's `canceling statement due to statement timeout`, `idle`
+  for `25P03`) only when the error is the very one the work of the last attempt threw, so the
+  transaction is known to be rolled back; a failure of a retry's setup or of the commit is never
+  attributed to an earlier attempt's work, and the lease's report is cleared before each
+  attempt's `bound`. A timeout the role governs (shorter than the lease allows), an explicit cancel
+  (`pg_cancel_backend`, also `57014`), a failure of the commit and any other database error stay
+  an internal error. Known limit: when the session ends on its idle timeout between two
+  statements, `pg` reports the next statement as a lost connection without the `25P03`, and the
+  kit's transaction runner (`@cadenway/nest-common`) does not keep the original connection error,
+  so that case answers `500`; it needs the runner to preserve the original connection error of a
+  failure before COMMIT (for example as the `cause` of what it throws), a change to raise in
+  cadenway-service-kit. The invitations, their ledger entries, their `invitation.issued.v1`
   outbox rows and the record commit together, and any failure rolls them all back. A batch that
   does not commit, a refusal such as a `429` included, then deletes its reservation in a third
   transaction, best effort, so the key runs again at once; the end of the lease frees it
@@ -874,11 +914,29 @@ Any failure rolls back the business rows and the outbox rows together
   its lease, which no batch can still commit. A row past its lease that another transaction
   still holds (a batch about to roll back, a purge) keeps the per-key step's immediate retryable
   `409`, unchanged, because its row cannot be taken over until that transaction ends.
-- The bound on overshoot is the commit itself: a record is written at least 5 s before the end
-  of its lease, so it can land after the lease only if the commit of the batch's transaction
-  takes longer than that margin, a database stall. An admission that runs in that window does not
-  count the reservation (its lease has ended) and may admit one key more than the budget, one per
-  such stalled commit, until a record expires.
+- The bound on overshoot is the commit itself, kept as a documented residual rather than closed:
+  the record's `UPDATE` is the batch's last statement and runs only while the lease, as
+  committed, has 5 s or more to run; until the commit is visible, every other snapshot still sees
+  the reservation with that lease, so a reservation goes uncounted while its record may still
+  land only if the commit becomes visible after the lease's end. The deferred trigger of `0014`
+  checks the lease, with the margin, inside the COMMIT itself, so a COMMIT that starts late rolls
+  the batch back. What remains is only the instant between that check and the commit becoming
+  visible, a database stall inside the commit longer than the margin. (An earlier revision capped
+  the idle timeout of the transaction at the time the lease left: relative to the last statement,
+  it could still let a COMMIT start after the lease, and the trigger made it redundant.) An
+  admission in that
+  window may admit one key more than the budget, one per such stalled commit, until a record
+  expires. Moving `expires_at` forward in that same `UPDATE` would not help, since no other
+  snapshot sees it before the commit; counting expired reservations whose row is locked would
+  count batches about to roll back and purges too, the ambiguity this design removed; and a
+  commit's duration cannot be bounded from the client (the server does not cancel a commit in
+  its critical section), so any mechanism keeps some such window.
+- Enabling `INVITATION_BATCH_BUDGET_ENFORCED` must also wait until every replica that serves
+  writes runs a release with the lease deadline (this one or later): a release before the budget
+  admits keys without counting them, and the releases between the budget and the deadline renew
+  a reservation's lease and may commit its record past it, which a counting replica would not
+  see as running. During a rolling upgrade, keep the switch off until the last such replica is
+  gone.
 - Abandoned reservations are still deleted by the admission (ten deletes of a budget at most,
   committed with it, a refusal included), only to keep the table small between two ticks of the
   purge job: the count never depends on them.

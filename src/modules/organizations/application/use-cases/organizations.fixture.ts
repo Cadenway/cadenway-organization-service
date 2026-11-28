@@ -29,6 +29,7 @@ import { searchKeyOf } from '../../domain/value-objects/search/search-key.value-
 import type { InvitationBatchReplayKey } from '../models/invitations/invitation-batch-replay-key.model.js';
 import type { InvitationBatchReplay } from '../models/invitations/invitation-batch-replay.model.js';
 import type { InvitationMail } from '../models/invitations/invitation-mail.model.js';
+import type { LeaseDeadline } from '../models/invitations/lease-deadline.model.js';
 import type { ActorInvitationRead } from '../models/invitations/actor-invitation-read.model.js';
 import type { StoredInvitationBatch } from '../models/invitations/stored-invitation-batch.model.js';
 import type { MemberFilters } from '../models/members/member-filters.model.js';
@@ -200,6 +201,15 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
   /** How many next attempts at the admission lock find it held by another admission. */
   public busyReservationLocks: number = 0;
 
+  /** How many next waits for the sender allowance lock the server cancels on a timeout. */
+  public cancelSenderLocks: number = 0;
+
+  /** Whether the lease, rather than the role, sets the timeouts a keyed batch bounds itself by. */
+  public leaseGovernsTimeouts: boolean = true;
+
+  /** The errors of statements the fake database cancelled on a statement timeout. */
+  private readonly cancellations: WeakSet<Error> = new WeakSet<Error>();
+
   /** Runs right before a batch stores its record, as a slow batch reaching its deadline would. */
   public beforeComplete: (() => void) | null = null;
 
@@ -219,6 +229,11 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
         ? null
         : EmailAddress.parse(user.email),
     );
+  }
+
+  /** Which timeout made the fake database cancel a statement before any commit. */
+  public timeoutOf(error: unknown): 'statement' | 'idle' | 'lease' | null {
+    return error instanceof Error && this.cancellations.has(error) ? 'statement' : null;
   }
 
   /** Runs the work on a copy of the data, committed when it resolves. */
@@ -759,13 +774,18 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           this.tables.replays.set(claim, reservation);
           return Promise.resolve(reservation.leaseId);
         },
-        bound: (key: InvitationBatchReplayKey, leaseId: string): Promise<boolean> => {
+        bound: (key: InvitationBatchReplayKey, leaseId: string): Promise<LeaseDeadline | null> => {
           const current: StoredReplay | undefined = tables.replays.get(replayKeyOf(key));
           return Promise.resolve(
             current?.state === 'reserved' &&
               current.leaseId === leaseId &&
               this.databaseNow().getTime() <
-                current.expiresAt.getTime() - INVITATION_BATCH_COMMIT_MARGIN_MS,
+                current.expiresAt.getTime() - INVITATION_BATCH_COMMIT_MARGIN_MS
+              ? {
+                  governsStatements: this.leaseGovernsTimeouts,
+                  governsIdle: this.leaseGovernsTimeouts,
+                }
+              : null,
           );
         },
         complete: (
@@ -837,6 +857,13 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           });
         },
         lockSenderUsage: (senderId: string, windowStart: Date): Promise<InvitationEmailUsage> => {
+          if (this.cancelSenderLocks > 0) {
+            // The server cancels the wait for the lock on a timeout of the transaction.
+            this.cancelSenderLocks -= 1;
+            const cancelled: Error = new Error('canceling statement due to statement timeout');
+            this.cancellations.add(cancelled);
+            return Promise.reject(cancelled);
+          }
           tables.senderEmails = tables.senderEmails.filter(
             (entry) => entry.senderId !== senderId || entry.sentAt > windowStart,
           );

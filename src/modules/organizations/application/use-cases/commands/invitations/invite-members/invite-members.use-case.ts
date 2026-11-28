@@ -16,6 +16,7 @@ import type { KeyedInvitationBatchUsage } from '../../../../../domain/value-obje
 import { toOrganizationRefusal } from '../../../../mappers/refusals/organization-refusal.mapper.js';
 import type { InvitationBatchReplayKey } from '../../../../models/invitations/invitation-batch-replay-key.model.js';
 import type { InvitationMail } from '../../../../models/invitations/invitation-mail.model.js';
+import type { LeaseDeadline } from '../../../../models/invitations/lease-deadline.model.js';
 import type { StoredInvitationBatch } from '../../../../models/invitations/stored-invitation-batch.model.js';
 import { KEYED_INVITATION_BATCH_ADMISSION_WAIT_MS } from '../../../../models/invitations/admission-pacing.model.js';
 import type { AdmissionPacing } from '../../../../models/invitations/admission-pacing.model.js';
@@ -338,12 +339,18 @@ export class InviteMembers {
       return settled;
     }
     const leaseId: string = settled;
+    // Where the deadline of the lease governs the timeouts of the transaction: a statement the
+    // server cancels on such a timeout is the batch reaching its deadline; on a timeout the role
+    // governs, it is an ordinary database error.
+    const deadline: { lease: LeaseDeadline | null } = { lease: null };
     try {
       return await this.unitOfWork.runInRequestOrganization(
         async (store: OrganizationsStore): Promise<InviteMembersOutput> => {
           // The lease is the deadline of the batch, never renewed: the transaction may not outlive
           // it, and the record is stored only before it (`complete`).
-          if (!(await store.invitationBatchReplays.bound(key, leaseId))) {
+          deadline.lease = null;
+          deadline.lease = await store.invitationBatchReplays.bound(key, leaseId);
+          if (deadline.lease === null) {
             throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
           }
           const output: InviteMembersOutput = await InviteMembers.issue(store, input, {
@@ -366,6 +373,16 @@ export class InviteMembers {
       );
     } catch (error) {
       await this.release(key, leaseId);
+      const timeout: 'statement' | 'idle' | 'lease' | null = this.unitOfWork.timeoutOf(error);
+      if (
+        timeout === 'lease' ||
+        (timeout === 'statement' && deadline.lease?.governsStatements === true) ||
+        (timeout === 'idle' && deadline.lease?.governsIdle === true)
+      ) {
+        // The batch reached the deadline of its lease and its transaction rolled back, as when
+        // `complete` refuses the record: nothing is stored, the same key may run again.
+        throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
+      }
       throw error;
     }
   }
