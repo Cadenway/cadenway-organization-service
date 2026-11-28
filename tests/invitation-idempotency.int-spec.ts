@@ -556,66 +556,48 @@ describe('idempotent invitation batches and the invitation state', () => {
       expect(await effects(lyonId)).toMatchObject({ invitations: 2, emails: 100, replays: 1 });
     });
 
-    it('commits a batch that outlives its lease, which neither a purge nor another request takes', async () => {
+    it('rolls back a batch that outlives its lease, so its key runs again and nothing is sent', async () => {
       const slow = 'members-page-batch-slow';
-      // Every lease this batch takes or renews has already run out, as for a batch slower than
-      // the 30 seconds of its lease.
-      await stack.migrator.query(
-        `create function expire_invitation_batch_lease() returns trigger language plpgsql as
-         $$ begin
-           if new.state = 'reserved' then
-             new.expires_at := clock_timestamp() - interval '1 second';
-           end if;
-           return new;
-         end $$`,
-      );
-      await stack.migrator.query(
-        `create trigger expire_invitation_batch_lease before insert or update on invitation_batch_replays
-         for each row execute function expire_invitation_batch_lease()`,
-      );
       let original: Response;
-      let competitor: Response;
-      let retry: Response;
-      let purged: number | null;
+      const lock = await holdSenderLock();
       try {
-        const lock = await holdSenderLock();
         const pending: Promise<Response> = invite(ines, atelierNordId, slow, [
           'sven@ateliernord.fr',
         ]);
-        try {
-          await lock.waiting(1);
-          purged = await purgeStore().purge(500, {
-            deadline: performance.now() + 5_000,
-            signal: new AbortController().signal,
-          });
-          competitor = await invite(ines, atelierNordId, slow, ['tess@ateliernord.fr']);
-          retry = await invite(ines, atelierNordId, slow, ['Sven@AtelierNord.fr']);
-        } finally {
-          await lock.release();
-        }
-        original = await pending;
-      } finally {
-        await stack.migrator.query(
-          'drop trigger expire_invitation_batch_lease on invitation_batch_replays',
+        await lock.waiting(1);
+        // The batch waits on the allowance lock while its lease, as committed, runs out: the
+        // reservation is never renewed, so its end is the deadline of the batch.
+        await stack.system(
+          `update invitation_batch_replays set expires_at = clock_timestamp() + interval '1 second'
+           where organization_id = $1 and actor_user_id = $2 and key_digest = $3`,
+          [atelierNordId, ines.id, digestOf(slow)],
         );
-        await stack.migrator.query('drop function expire_invitation_batch_lease()');
+        await lock.release();
+        original = await pending;
+      } catch (error) {
+        await lock.release().catch(() => undefined);
+        throw error;
       }
 
-      expect(purged).toBe(0);
-      // Past its visible lease, who holds the key is unknown: the answer is the retryable one
-      // whatever the body.
-      expect(competitor.status).toBe(409);
-      expect(competitor.body).toMatchObject({ code: 'idempotency.request-in-progress' });
-      expect(retry.status).toBe(409);
-      expect(retry.body).toMatchObject({ code: 'idempotency.request-in-progress' });
-      expect(original.status).toBe(200);
-      expect((original.body as InvitationBatchResult).invitations[0]).toMatchObject({
+      // The record came too close to the end of the lease: the whole batch rolled back, and the
+      // answer is the retryable one for a batch whose outcome is not stored.
+      expect(original.status).toBe(409);
+      expect(original.body).toMatchObject({ code: 'idempotency.request-in-progress' });
+      expect(
+        await count(
+          `select count(*)::int as count from invitations
+           where organization_id = $1 and email = 'sven@ateliernord.fr'`,
+          atelierNordId,
+        ),
+      ).toBe(0);
+      const retried: Response = await invite(ines, atelierNordId, slow, ['sven@ateliernord.fr']);
+      expect(retried.status).toBe(200);
+      expect((retried.body as InvitationBatchResult).invitations[0]).toMatchObject({
         email: 'sven@ateliernord.fr',
         outcome: 'invited',
       });
       const replayed: Response = await invite(ines, atelierNordId, slow, ['sven@ateliernord.fr']);
-      expect(replayed.status).toBe(200);
-      expect(replayed.body).toEqual(original.body);
+      expect(replayed.body).toEqual(retried.body);
     });
 
     it('answers 409, never 422, to an equivalent retry while a takeover of the expired key is uncommitted', async () => {

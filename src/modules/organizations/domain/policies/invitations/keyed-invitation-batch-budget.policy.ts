@@ -106,20 +106,3 @@ export function assertKeyedInvitationBatchAvailable(
   }
   throw new InvitationKeyedBatchLimitReachedError(new Date(boundary));
 }
-
-/**
- * Function verifiedKeyedInvitationBatchUsage
- *
- * @description
- * The usage without the reservations past their lease (`heldPastLease`): those a batch may still
- * hold, or that a purge or the bound of the reclaim left, so that whether they still run is not
- * verified. A budget full only with them counted depends on them.
- *
- * @param {KeyedInvitationBatchUsage} usage - What the organization holds, read up to the budget.
- * @returns {KeyedInvitationBatchUsage} The usage with only the reservations under a live lease.
- */
-export function verifiedKeyedInvitationBatchUsage(
-  usage: KeyedInvitationBatchUsage,
-): KeyedInvitationBatchUsage {
-  return { ...usage, running: usage.running - usage.heldPastLease, heldPastLease: 0 };
-}

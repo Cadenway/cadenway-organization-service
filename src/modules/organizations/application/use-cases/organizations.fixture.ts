@@ -10,6 +10,7 @@ import { EmailAddress } from '../../domain/value-objects/email/email-address.val
 import type { DirectoryUserState } from '../../domain/value-objects/directory/directory-user-state.value-object.js';
 import { FORMER_MEMBER_NAME } from '../../domain/value-objects/directory/former-member-name.value-object.js';
 import {
+  INVITATION_BATCH_COMMIT_MARGIN_MS,
   INVITATION_BATCH_LEASE_MS,
   invitationBatchReplayExpiresAt,
 } from '../../domain/policies/invitations/invitation-batch-replay.policy.js';
@@ -199,8 +200,8 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
   /** How many next attempts at the admission lock find it held by another admission. */
   public busyReservationLocks: number = 0;
 
-  /** The leases whose batch still holds its row, as a batch running past its lease does. */
-  public readonly heldLeases: Set<string> = new Set<string>();
+  /** Runs right before a batch stores its record, as a slow batch reaching its deadline would. */
+  public beforeComplete: (() => void) | null = null;
 
   /** Leases handed out so far. */
   private leases: number = 0;
@@ -680,7 +681,6 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
               ? null
               : {
                   state: stored.state,
-                  live: true,
                   sameRequest: stored.request === request.canonical,
                   invitations: stored.invitations,
                   actorRole:
@@ -703,74 +703,35 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
         },
         usage: (organizationId: string, budget: number): Promise<KeyedInvitationBatchUsage> => {
           // Reservations are visible as soon as they are written, records once committed. A
-          // reservation past its lease that no batch holds is reclaimed; a held one keeps counting.
+          // reservation past its lease is abandoned: reclaimed, and never counted.
           const now: Date = this.databaseNow();
           for (const [claim, entry] of [...this.tables.replays]) {
             if (
               entry.organizationId === organizationId &&
               entry.state === 'reserved' &&
-              entry.expiresAt.getTime() <= now.getTime() &&
-              !this.heldLeases.has(entry.leaseId ?? '')
+              entry.expiresAt.getTime() <= now.getTime()
             ) {
               this.tables.replays.delete(claim);
               tables.replays.delete(claim);
             }
           }
-          const rows: StoredReplay[] = [...this.tables.replays.values()].filter(
-            (entry: StoredReplay) => entry.organizationId === organizationId,
+          const live: StoredReplay[] = [...this.tables.replays.values()].filter(
+            (entry: StoredReplay) =>
+              entry.organizationId === organizationId && entry.expiresAt.getTime() > now.getTime(),
           );
           const running: number = Math.min(
             budget,
-            rows.filter((entry: StoredReplay) => entry.state === 'reserved').length,
-          );
-          const heldPastLease: number = Math.min(
-            running,
-            rows.filter(
-              (entry: StoredReplay) =>
-                entry.state === 'reserved' && entry.expiresAt.getTime() <= now.getTime(),
-            ).length,
+            live.filter((entry: StoredReplay) => entry.state === 'reserved').length,
           );
           return Promise.resolve({
             running,
-            heldPastLease,
-            newestStoredExpiries: rows
-              .filter(
-                (entry: StoredReplay) =>
-                  entry.state === 'committed' && entry.expiresAt.getTime() > now.getTime(),
-              )
+            newestStoredExpiries: live
+              .filter((entry: StoredReplay) => entry.state === 'committed')
               .map((entry: StoredReplay) => entry.expiresAt)
               .sort((left: Date, right: Date) => right.getTime() - left.getTime())
-              .slice(0, keyedInvitationBatchStoredToRead(budget, running - heldPastLease)),
+              .slice(0, keyedInvitationBatchStoredToRead(budget, running)),
             readAt: now,
           });
-        },
-        isReservationHeld: (key: InvitationBatchReplayKey): Promise<boolean> => {
-          const stored: StoredReplay | undefined = this.tables.replays.get(replayKeyOf(key));
-          return Promise.resolve(
-            stored?.state === 'reserved' && this.heldLeases.has(stored.leaseId ?? ''),
-          );
-        },
-        findStanding: (
-          key: InvitationBatchReplayKey,
-          request: InvitationBatchRequest,
-        ): Promise<StoredInvitationBatch | null> => {
-          const stored: StoredReplay | undefined = this.tables.replays.get(replayKeyOf(key));
-          const live: boolean =
-            stored !== undefined && stored.expiresAt.getTime() > this.databaseNow().getTime();
-          return Promise.resolve(
-            stored === undefined || (!live && stored.state !== 'reserved')
-              ? null
-              : {
-                  state: stored.state,
-                  live,
-                  sameRequest: stored.request === request.canonical,
-                  invitations: stored.invitations,
-                  actorRole:
-                    activeMembers(key.organizationId).find(
-                      (member: MemberState) => member.userId === key.actorUserId.toLowerCase(),
-                    )?.role ?? null,
-                },
-          );
         },
         reserve: (
           key: InvitationBatchReplayKey,
@@ -798,19 +759,14 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           this.tables.replays.set(claim, reservation);
           return Promise.resolve(reservation.leaseId);
         },
-        renew: (key: InvitationBatchReplayKey, leaseId: string): Promise<boolean> => {
-          const claim: string = replayKeyOf(key);
-          const current: StoredReplay | undefined = tables.replays.get(claim);
-          if (current?.state !== 'reserved' || current.leaseId !== leaseId) {
-            return Promise.resolve(false);
-          }
-          const renewed: StoredReplay = {
-            ...current,
-            expiresAt: new Date(this.databaseNow().getTime() + INVITATION_BATCH_LEASE_MS),
-          };
-          tables.replays.set(claim, renewed);
-          this.tables.replays.set(claim, renewed);
-          return Promise.resolve(true);
+        bound: (key: InvitationBatchReplayKey, leaseId: string): Promise<boolean> => {
+          const current: StoredReplay | undefined = tables.replays.get(replayKeyOf(key));
+          return Promise.resolve(
+            current?.state === 'reserved' &&
+              current.leaseId === leaseId &&
+              this.databaseNow().getTime() <
+                current.expiresAt.getTime() - INVITATION_BATCH_COMMIT_MARGIN_MS,
+          );
         },
         complete: (
           key: InvitationBatchReplayKey,
@@ -820,6 +776,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           if (this.failReplayRecords) {
             return Promise.reject(new Error('The replay record could not be written.'));
           }
+          this.beforeComplete?.();
           const now: Date = this.databaseNow();
           const claim: string = replayKeyOf(key);
           const others: string[] = [...tables.replays]
@@ -835,7 +792,11 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
             tables.replays.delete(stored);
           }
           const current: StoredReplay | undefined = tables.replays.get(claim);
-          if (current?.state !== 'reserved' || current.leaseId !== leaseId) {
+          if (
+            current?.state !== 'reserved' ||
+            current.leaseId !== leaseId ||
+            now.getTime() > current.expiresAt.getTime() - INVITATION_BATCH_COMMIT_MARGIN_MS
+          ) {
             return Promise.resolve(false);
           }
           tables.replays.set(claim, {

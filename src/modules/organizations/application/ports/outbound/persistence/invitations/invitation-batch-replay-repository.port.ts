@@ -66,50 +66,18 @@ export interface InvitationBatchReplayRepository {
    *
    * @description
    * What the organization holds of its replay record budget, read up to the budget only: its
-   * reservations that may still commit (under a live lease, or past it while their batch still
-   * runs), then the expiries of its newest records still inside their 24 hours, no more than the
-   * places the reservations leave (`keyedInvitationBatchStoredToRead`). First deletes, in the
-   * transaction, the reservations past their lease that no batch holds any longer, without
-   * waiting, so their holders can no longer commit once the transaction commits, and so they never
-   * count. Index-backed and bounded by a small multiple of the budget whatever the organization
-   * holds.
+   * reservations under a live lease, then the expiries of its newest records still inside their
+   * 24 hours, no more than the places the reservations leave (`keyedInvitationBatchStoredToRead`).
+   * A reservation past its lease never counts: its batch can no longer store its record
+   * (`complete`). First deletes, without waiting, abandoned reservations nobody holds, to keep the
+   * table small. Index-backed and bounded by a small multiple of the budget whatever the
+   * organization holds.
    *
    * @param {string} organizationId - The organization of the transaction.
    * @param {number} budget - The replay record budget.
    * @returns {Promise<KeyedInvitationBatchUsage>} The usage, on the clock of the store.
    */
   usage(organizationId: string, budget: number): Promise<KeyedInvitationBatchUsage>;
-
-  /**
-   * Method findStanding
-   *
-   * @description
-   * As `findLive`, in one statement and one snapshot, but a reservation of the key answers
-   * whatever its lease (`live` tells which). Called after `usage` in the same transaction, a
-   * reservation past its lease is still there only because its batch runs and may still commit.
-   *
-   * @param {InvitationBatchReplayKey} key - The scoped key.
-   * @param {InvitationBatchRequest} request - The batch of the request.
-   * @returns {Promise<StoredInvitationBatch | null>} The live record or the reservation, or `null`.
-   */
-  findStanding(
-    key: InvitationBatchReplayKey,
-    request: InvitationBatchRequest,
-  ): Promise<StoredInvitationBatch | null>;
-
-  /**
-   * Method isReservationHeld
-   *
-   * @description
-   * Whether a transaction holds the row of the key's reservation at this moment, which a batch
-   * does from its first statement until it ends: probed without waiting, and the probe's own row
-   * lock, if it gets one, lasts only until the end of the short transaction that calls it.
-   *
-   * @param {InvitationBatchReplayKey} key - The scoped key.
-   * @returns {Promise<boolean>} `true` when the key has a reservation that another transaction
-   * holds; `false` when it has none, or one that nobody holds (abandoned).
-   */
-  isReservationHeld(key: InvitationBatchReplayKey): Promise<boolean>;
 
   /**
    * Method reserve
@@ -128,31 +96,34 @@ export interface InvitationBatchReplayRepository {
   reserve(key: InvitationBatchReplayKey, request: InvitationBatchRequest): Promise<string | null>;
 
   /**
-   * Method renew
+   * Method bound
    *
    * @description
-   * Renews the lease of `leaseId` and holds its reservation for the rest of the transaction of the
-   * batch, so that neither a takeover nor a purge can take it while the batch runs, however long.
+   * Bounds the transaction of the batch by the lease of `leaseId`, as its reservation committed
+   * it, never renewed: the batch's statements and pauses may not run past the lease's end less
+   * `INVITATION_BATCH_COMMIT_MARGIN_MS`. The first statement of the batch's transaction.
    *
    * @param {InvitationBatchReplayKey} key - The scoped key.
    * @param {string} leaseId - The lease the batch holds.
-   * @returns {Promise<boolean>} `false` when the lease is no longer the batch's.
+   * @returns {Promise<boolean>} `false` when the lease is no longer the batch's, or has no time left
+   * before the margin.
    */
-  renew(key: InvitationBatchReplayKey, leaseId: string): Promise<boolean>;
+  bound(key: InvitationBatchReplayKey, leaseId: string): Promise<boolean>;
 
   /**
    * Method complete
    *
    * @description
    * Turns the reservation of `leaseId` into the record of the batch, replayed for
-   * `INVITATION_BATCH_REPLAY_MS` from now, in the transaction of the batch; first deletes a bounded
-   * number of expired rows of the organization.
+   * `INVITATION_BATCH_REPLAY_MS` from now, in the transaction of the batch, as its last statement,
+   * and only while the lease as committed still has `INVITATION_BATCH_COMMIT_MARGIN_MS` or more to
+   * run; first deletes a bounded number of expired rows of the organization.
    *
    * @param {InvitationBatchReplayKey} key - The scoped key.
    * @param {string} leaseId - The lease the batch holds.
    * @param {InvitationBatchReplay} replay - The batch and its outcome.
-   * @returns {Promise<boolean>} `false` when the lease is no longer the batch's (it ran out and was
-   * taken over).
+   * @returns {Promise<boolean>} `false` when the lease is no longer the batch's, or too close to its
+   * end: the batch must then roll back.
    */
   complete(
     key: InvitationBatchReplayKey,

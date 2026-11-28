@@ -540,57 +540,29 @@ describe('InviteMembers within the replay record budget', () => {
     expect(admitted.invitations[0]?.outcome).toBe('already-member');
   });
 
-  it('keeps counting a batch past its lease while it holds its key, and answers its key 409', async () => {
-    await invite.execute(keyed('members-page-1'));
-    scenario.store.failReplayRecords = true;
-    const running: InviteMembers = new InviteMembers(scenario.store, scenario.clock, BUDGET);
-    vi.spyOn(running as unknown as { release: () => Promise<void> }, 'release').mockResolvedValue();
-    await expect(running.execute(keyed('members-page-2'))).rejects.toThrow();
-    scenario.store.failReplayRecords = false;
-    for (const entry of scenario.store.tables.replays.values()) {
-      if (entry.state === 'reserved' && entry.leaseId !== null) {
-        scenario.store.heldLeases.add(entry.leaseId);
-      }
-    }
-    scenario.clock.advance(31_000);
-    const pauses: number[] = [];
-    const paced: InviteMembers = new InviteMembers(scenario.store, scenario.clock, BUDGET, {
-      waitMs: 1_000,
-      pause: (milliseconds: number): Promise<void> => {
-        pauses.push(milliseconds);
-        return Promise.resolve();
-      },
-      jitter: (): number => 0.5,
-    });
+  it('rolls back a batch that reaches the end of its lease, then runs its key again', async () => {
+    // The batch takes so long that, when it stores its record, its lease has less than the
+    // margin to run: the record is refused, and the whole batch rolls back.
+    scenario.store.beforeComplete = (): void => {
+      scenario.store.beforeComplete = null;
+      scenario.clock.advance(26_000);
+    };
+    const invitations: number = scenario.store.tables.invitations.size;
 
-    // Full only with the batch past its lease counted: the key tries again for the whole bounded
-    // wait, then answers the budget refusal with the expiry of the record, 24 hours after 09:00.
-    await expect(paced.execute(keyed('members-page-3'))).rejects.toMatchObject({
-      refusal: {
-        reason: 'invitation-keyed-batch-limit-reached',
-        nextAvailableAt: new Date('2026-11-09T09:00:00Z'),
-      },
-    });
-    expect(pauses.length).toBeGreaterThan(3);
-    await expect(paced.execute(keyed('members-page-2'))).rejects.toMatchObject({
+    await expect(
+      invite.execute(keyed('members-page-1', ['lucie@exemple.fr'])),
+    ).rejects.toMatchObject({
       refusal: { reason: 'idempotency-request-in-progress' },
     });
+    expect(scenario.store.tables.invitations.size).toBe(invitations);
+    expect(scenario.store.eventsNamed('invitation.issued.v1')).toHaveLength(0);
+    expect(scenario.store.tables.replays.size).toBe(0);
 
-    // The batch ends without storing its record during the wait: the next attempt reclaims its
-    // reservation and admits the key.
-    pauses.length = 0;
-    const ending: InviteMembers = new InviteMembers(scenario.store, scenario.clock, BUDGET, {
-      waitMs: 1_000,
-      pause: (milliseconds: number): Promise<void> => {
-        pauses.push(milliseconds);
-        scenario.store.heldLeases.clear();
-        return Promise.resolve();
-      },
-      jitter: (): number => 0.5,
-    });
-    const admitted: InviteMembersOutput = await ending.execute(keyed('members-page-3'));
-    expect(admitted.invitations[0]?.outcome).toBe('already-member');
-    expect(pauses).toHaveLength(1);
+    const retried: InviteMembersOutput = await invite.execute(
+      keyed('members-page-1', ['lucie@exemple.fr']),
+    );
+    expect(retried.invitations[0]?.outcome).toBe('invited');
+    expect(scenario.store.eventsNamed('invitation.issued.v1')).toHaveLength(1);
   });
 
   it('answers the budget refusal at once when the budget is full without unverified reservations', async () => {
@@ -654,18 +626,12 @@ describe('InviteMembers within the replay record budget', () => {
       jitter: (): number => 0.5,
     });
     const first: InviteMembersOutput = await paced.execute(keyed('members-page-1'));
-    // A batch of another key that crashed, past its lease but still held by its batch.
+    // A batch of another key that crashed, its lease still live.
     scenario.store.failReplayRecords = true;
     const running: InviteMembers = new InviteMembers(scenario.store, scenario.clock, BUDGET);
     vi.spyOn(running as unknown as { release: () => Promise<void> }, 'release').mockResolvedValue();
     await expect(running.execute(keyed('members-page-2'))).rejects.toThrow();
     scenario.store.failReplayRecords = false;
-    for (const entry of scenario.store.tables.replays.values()) {
-      if (entry.state === 'reserved' && entry.leaseId !== null) {
-        scenario.store.heldLeases.add(entry.leaseId);
-      }
-    }
-    scenario.clock.advance(31_000);
     scenario.store.busyReservationLocks = 1_000;
 
     await expect(paced.execute(keyed('members-page-2'))).rejects.toMatchObject({
@@ -674,8 +640,8 @@ describe('InviteMembers within the replay record budget', () => {
     await expect(paced.execute(keyed('members-page-1'))).resolves.toEqual(first);
     expect(pauses).toEqual([]);
 
-    // Its batch is gone: the abandoned reservation decides nothing, the key waits for the lock.
-    scenario.store.heldLeases.clear();
+    // Past its lease the reservation is abandoned: it never answers 409, the key waits for the lock.
+    scenario.clock.advance(31_000);
     await expect(paced.execute(keyed('members-page-2'))).rejects.toBeInstanceOf(
       KeyedInvitationBatchAdmissionBusyError,
     );

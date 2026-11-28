@@ -23,25 +23,12 @@ export interface KeyedInvitationBatchUsage {
   readonly running: number;
 
   /**
-   * Property heldPastLease
-   *
-   * @description
-   * Of `running`, the reservations past their lease at `readAt` that a batch still held when they
-   * were reclaimed: a holder may have rolled back since, so a refusal they decide is read again.
-   *
-   * @type {number}
-   * @readonly
-   */
-  readonly heldPastLease: number;
-
-  /**
    * Property newestStoredExpiries
    *
    * @description
    * The expiries of the newest stored outcomes still inside their 24 hours, at most as many as
-   * the budget minus the reservations under a live lease (`running - heldPastLease`), in any
-   * order, so that both the usage and its verified part (`verifiedKeyedInvitationBatchUsage`) can
-   * be decided. Fewer than that means the organization holds fewer stored outcomes.
+   * the budget minus `running`, in any order. Fewer than that means the organization holds fewer
+   * stored outcomes.
    *
    * @type {readonly Date[]}
    * @readonly

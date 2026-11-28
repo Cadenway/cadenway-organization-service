@@ -15,13 +15,27 @@ export const INVITATION_BATCH_REPLAY_MS: number = 24 * 60 * 60_000;
  * Constant INVITATION_BATCH_LEASE_MS
  *
  * @description
- * How long a reservation of a key holds while its batch runs: 30 seconds, beyond the
- * `statement_timeout` (10 s) and `idle_in_transaction_session_timeout` (30 s) that bound a batch's
- * transaction, so a live batch never loses its key, and a crashed one frees it within that time.
+ * How long a reservation of a key holds while its batch runs: 30 seconds from the reservation, a
+ * deadline the batch never renews. Its transaction is bounded to end before it, less
+ * `INVITATION_BATCH_COMMIT_MARGIN_MS`, and stores its record only within that bound, so a batch
+ * that commits did so under its lease, and a crashed or slow one frees the key once it ends.
  *
  * @type {number}
  */
 export const INVITATION_BATCH_LEASE_MS: number = 30_000;
+
+/**
+ * Constant INVITATION_BATCH_COMMIT_MARGIN_MS
+ *
+ * @description
+ * How long before the end of its lease, as its reservation committed it, a keyed batch must store
+ * its record: 5 seconds, left for the commit of the batch's transaction. A batch that reaches it
+ * rolls back as a whole, so a reservation past its lease is abandoned by construction, and its
+ * place counts no more; only a commit slower than the margin can store a record after its lease.
+ *
+ * @type {number}
+ */
+export const INVITATION_BATCH_COMMIT_MARGIN_MS: number = 5_000;
 
 /**
  * Function invitationBatchReplayExpiresAt

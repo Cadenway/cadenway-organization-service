@@ -22,18 +22,6 @@ export interface StoredInvitationBatch {
   readonly state: 'reserved' | 'committed';
 
   /**
-   * Property live
-   *
-   * @description
-   * Whether its time still runs: always for `findLive`; a reservation past its lease that its
-   * batch still holds answers `findStanding` with `false`.
-   *
-   * @type {boolean}
-   * @readonly
-   */
-  readonly live: boolean;
-
-  /**
    * Property sameRequest
    *
    * @description
