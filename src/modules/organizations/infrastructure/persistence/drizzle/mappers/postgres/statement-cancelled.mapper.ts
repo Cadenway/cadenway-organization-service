@@ -150,7 +150,7 @@ function timeoutOfLink(link: unknown): 'statement' | 'idle' | null | undefined {
  * @param {unknown} error - What a transaction rejected with.
  * @returns {TransactionConnectionLostError | undefined} The loss, or `undefined`.
  */
-function connectionLossOf(error: unknown): TransactionConnectionLostError | undefined {
+export function connectionLossOf(error: unknown): TransactionConnectionLostError | undefined {
   const seen: Set<object> = new Set<object>();
   for (
     let link: unknown = error;

@@ -734,8 +734,14 @@ The Search readers open their snapshots directly with the kit's transaction runn
   an internal error. When the session ends on its idle timeout between two statements, `pg`
   reports the next statement as a lost connection without the `25P03`; the kit's transaction
   runner (`@cadenway/nest-common` 0.15.0) appends a `TransactionConnectionLostError` to the cause
-  chain, which is read as `idle` only in phase `before-commit` with the emitted `25P03`; in phase
-  `commit-sent` the outcome is unknown and stays a `500`. Telling a statement timeout from an
+  chain, which is read as `idle` only in phase `before-commit` with a `25P03` in the chain (the
+  query in flight's own error, or the one the client emitted); in phase `commit-sent` the outcome
+  is unknown and stays a `500`. A session ended after the work resolved (after the record, before
+  COMMIT was sent) is read as `idle` as well, for the attempt whose work resolved last: a retry
+  after it would need a retryable failure of that COMMIT, which a READ COMMITTED transaction (the
+  only isolation this is accepted for) does not raise, the lease trigger taking no lock. The idle
+  tests check that PostgreSQL ended the batch's backend (`pg_stat_activity`), so neither the
+  early refusal of the record nor the trigger answers in their place. Telling a statement timeout from an
   explicit cancel rests on PostgreSQL's English message: the database must report messages in
   English to `organization_app` (`lc_messages` = `C`, which only a superuser sets, as
   `compose.dev.yaml` does and `deploy/compose.yaml` asks of cadenway-ops); under another language

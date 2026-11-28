@@ -20,6 +20,7 @@ import { DrizzleInvitationRepository } from '../../repositories/invitations/driz
 import { DrizzleMemberRepository } from '../../repositories/members/drizzle-member.repository.js';
 import { DrizzleOrganizationRepository } from '../../repositories/organizations/drizzle-organization.repository.js';
 import {
+  connectionLossOf,
   isLeaseRefusal,
   timeoutCancellationOf,
 } from '../../mappers/postgres/statement-cancelled.mapper.js';
@@ -284,12 +285,22 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
     // is known to have come from a statement of the work, and a cancellation of it to have rolled
     // the transaction back. An error of another attempt, of the runner's setup of a retry or of the
     // commit is never it, whatever an earlier attempt threw.
-    const attempt: { workError: unknown } = { workError: undefined };
+    //
+    // Whether the work of the last attempt the runner entered resolved: the rejection that follows
+    // then comes from that attempt's COMMIT step. A retry after it would need that COMMIT to fail
+    // with a retryable `40001` or `40P01`, which a READ COMMITTED transaction (the isolation the
+    // kit opens by default, and the only one this is accepted for) does not raise at COMMIT: its
+    // only deferred check here, the lease trigger, takes no lock.
+    const attempt: { workError: unknown; resolved: boolean } = {
+      workError: undefined,
+      resolved: false,
+    };
     let result: TResult;
     try {
       result = await runner.run(async (transaction: TransactionScope): Promise<TResult> => {
+        attempt.resolved = false;
         try {
-          return await work({
+          const done: TResult = await work({
             organizations: new DrizzleOrganizationRepository(transaction.db),
             members: new DrizzleMemberRepository(transaction.db),
             seatEntitlements: new DrizzleSeatEntitlementRepository(transaction.db),
@@ -301,6 +312,8 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
               appends.count += 1;
             }),
           });
+          attempt.resolved = true;
+          return done;
         } catch (error) {
           attempt.workError = error;
           throw error;
@@ -310,6 +323,16 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
       const timeout: 'statement' | 'idle' | null = timeoutCancellationOf(error);
       if (timeout !== null && error instanceof Error && carries(error, attempt.workError)) {
         this.cancellations.set(error, timeout);
+      } else if (
+        attempt.resolved &&
+        options.isolationLevel === undefined &&
+        error instanceof Error &&
+        connectionLossOf(error)?.phase === 'before-commit' &&
+        timeout === 'idle'
+      ) {
+        // The work resolved, and the server ended its session on its idle timeout before COMMIT
+        // was sent: the transaction is rolled back, as the loss's phase confirms.
+        this.cancellations.set(error, 'idle');
       } else if (error instanceof Error && isLeaseRefusal(error)) {
         // The deferred trigger refused the transaction, at its COMMIT or earlier: the server
         // rolled it back, a confirmed outcome whatever the phase.
