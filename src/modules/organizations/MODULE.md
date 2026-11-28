@@ -690,19 +690,27 @@ The Search readers open their snapshots directly with the kit's transaction runn
   and its lease (30 s from then, on the database clock) is the deadline of the batch, never
   renewed. The second transaction first reads that lease as committed, without a lock, and sets
   its `statement_timeout` and `idle_in_transaction_session_timeout` to the time left before the
-  lease's end less a 5 s margin (`INVITATION_BATCH_COMMIT_MARGIN_MS`), never above the role's
-  own `statement_timeout`; with none left it answers the retryable `409`. It then runs the batch
+  lease's end less a 5 s margin (`INVITATION_BATCH_COMMIT_MARGIN_MS`), each never above the
+  session's own value, and reports for each whether the lease or the role governs it; with no
+  time left it answers the retryable `409`. It then runs the batch
   as without a key, deletes at most 10 other expired rows of the organization, never its own, and
   last turns the reservation into its record by its `lease_id`, in a statement that writes it only
   while `clock_timestamp()` is still the margin or more before the lease's end: otherwise the
   whole transaction rolls back and the request answers the retryable
   `409 idempotency.request-in-progress`, the answer for a lost lease, so the client may retry the
-  same key, which runs again. A statement the server cancels on those timeouts (`57014`, or
-  `25P03` when the session ends idle in its transaction) while the work runs, before any commit,
-  answers the same `409`: the unit of work reports it (`wasCancelled`) only when the error came
-  from the work, so the transaction is known to be rolled back, and only once the batch bounded
-  its transaction; a cancellation elsewhere, a failure of the commit and any other database error
-  stay an internal error. The invitations, their ledger entries, their `invitation.issued.v1`
+  same key, which runs again. A statement the server cancels on one of those timeouts while the
+  work runs, before any commit, answers the same `409`, but only where the lease governs that
+  timeout: the unit of work reports which timeout cancelled it (`timeoutOf`: `statement` for a
+  `57014` whose message is PostgreSQL's `canceling statement due to statement timeout`, `idle`
+  for `25P03`) only when the error came from the work, so the transaction is known to be rolled
+  back. A timeout the role governs (shorter than the lease allows), an explicit cancel
+  (`pg_cancel_backend`, also `57014`), a failure of the commit and any other database error stay
+  an internal error. Known limit: when the session ends on its idle timeout between two
+  statements, `pg` reports the next statement as a lost connection without the `25P03`, and the
+  kit's transaction runner (`@cadenway/nest-common`) does not keep the original connection error,
+  so that case answers `500`; it needs the runner to preserve the original connection error of a
+  failure before COMMIT (for example as the `cause` of what it throws), a change to raise in
+  cadenway-service-kit. The invitations, their ledger entries, their `invitation.issued.v1`
   outbox rows and the record commit together, and any failure rolls them all back. A batch that
   does not commit, a refusal such as a `429` included, then deletes its reservation in a third
   transaction, best effort, so the key runs again at once; the end of the lease frees it

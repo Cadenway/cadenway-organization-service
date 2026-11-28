@@ -1,33 +1,58 @@
 /**
- * Constant CANCELLATIONS
+ * Constant QUERY_CANCELED
  *
  * @description
- * The SQLSTATE codes of a statement the server cancelled on a timeout of its transaction:
- * `57014` (`query_canceled`, a `statement_timeout`) and `25P03`
- * (`idle_in_transaction_session_timeout`, which ends the session).
+ * The SQLSTATE of a cancelled statement (`57014`), which PostgreSQL answers both for a
+ * `statement_timeout` and for an explicit cancel (`pg_cancel_backend`, a client's cancel request).
  *
- * @type {ReadonlySet<string>}
+ * @type {string}
  */
-const CANCELLATIONS: ReadonlySet<string> = new Set<string>(['57014', '25P03']);
+const QUERY_CANCELED: string = '57014';
 
 /**
- * Function isStatementCancelled
+ * Constant STATEMENT_TIMEOUT_MESSAGE
  *
  * @description
- * Whether an error, or one of its causes (Drizzle wraps the error of `pg`), is the server's
- * cancellation of a statement on a timeout of its transaction.
+ * The message PostgreSQL gives a `57014` on a `statement_timeout`, the only field that tells it
+ * from an explicit cancel (`canceling statement due to user request`); `pg` passes it as is.
+ *
+ * @type {string}
+ */
+const STATEMENT_TIMEOUT_MESSAGE: string = 'canceling statement due to statement timeout';
+
+/**
+ * Constant IDLE_IN_TRANSACTION_TIMEOUT
+ *
+ * @description
+ * The SQLSTATE of a session ended on `idle_in_transaction_session_timeout` (`25P03`).
+ *
+ * @type {string}
+ */
+const IDLE_IN_TRANSACTION_TIMEOUT: string = '25P03';
+
+/**
+ * Function timeoutCancellationOf
+ *
+ * @description
+ * Which timeout of its transaction made the server cancel a statement, from an error or one of
+ * its causes (Drizzle wraps the error of `pg`): `statement` for a `statement_timeout`, `idle`
+ * for `idle_in_transaction_session_timeout`; `null` for anything else, an explicit cancel
+ * included.
  *
  * @param {unknown} error - What a statement rejected with.
- * @returns {boolean} `true` for a cancellation.
+ * @returns {'statement' | 'idle' | null} The timeout, or `null`.
  */
-export function isStatementCancelled(error: unknown): boolean {
+export function timeoutCancellationOf(error: unknown): 'statement' | 'idle' | null {
   let current: unknown = error;
   for (let depth: number = 0; depth < 5 && current instanceof Error; depth += 1) {
     const code: unknown = (current as Error & { readonly code?: unknown }).code;
-    if (typeof code === 'string' && CANCELLATIONS.has(code)) {
-      return true;
+    if (code === QUERY_CANCELED) {
+      return current.message.startsWith(STATEMENT_TIMEOUT_MESSAGE) ? 'statement' : null;
+    }
+    if (code === IDLE_IN_TRANSACTION_TIMEOUT) {
+      return 'idle';
     }
     current = current.cause;
   }
-  return false;
+  return null;
 }

@@ -6,6 +6,7 @@ import type { SQL } from 'drizzle-orm';
 
 import type { InvitationBatchReplayKey } from '../../../../../application/models/invitations/invitation-batch-replay-key.model.js';
 import type { InvitationBatchReplay } from '../../../../../application/models/invitations/invitation-batch-replay.model.js';
+import type { LeaseDeadline } from '../../../../../application/models/invitations/lease-deadline.model.js';
 import type { StoredInvitationBatch } from '../../../../../application/models/invitations/stored-invitation-batch.model.js';
 import type { InvitationBatchReplayRepository } from '../../../../../application/ports/outbound/persistence/invitations/invitation-batch-replay-repository.port.js';
 import {
@@ -599,39 +600,55 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * @description
    * Reads, without a lock, the lease of `leaseId` as its reservation committed it, and bounds the
    * rest of the batch's transaction by it: `statement_timeout` and
-   * `idle_in_transaction_session_timeout` become the time left before the lease's end less
-   * `INVITATION_BATCH_COMMIT_MARGIN_MS`, never more than the role's own `statement_timeout`. A
-   * statement or a pause that would run past it ends the transaction on the server, which rolls
-   * the batch back. (`transaction_timeout`, which PostgreSQL arms when a transaction starts, is not
-   * re-armed by a change inside it, so it cannot carry this deadline.)
+   * `idle_in_transaction_session_timeout` each become the shorter of the time left before the
+   * lease's end less `INVITATION_BATCH_COMMIT_MARGIN_MS` and the session's own value (`0`, none,
+   * leaves the lease's), and it reports which of the two governs each. A statement or a pause that
+   * would run past it ends the transaction on the server, which rolls the batch back.
+   * (`transaction_timeout`, which PostgreSQL arms when a transaction starts, is not re-armed by a
+   * change inside it, so it cannot carry this deadline.)
    *
    * @param {InvitationBatchReplayKey} key - The scoped key.
    * @param {string} leaseId - The lease the batch holds.
-   * @returns {Promise<boolean>} `false` when the lease is no longer the batch's, or leaves less
-   * than the margin.
+   * @returns {Promise<LeaseDeadline | null>} Where the lease governs the timeouts, or `null` when
+   * the lease is no longer the batch's, or leaves less than the margin.
    */
-  public async bound(key: InvitationBatchReplayKey, leaseId: string): Promise<boolean> {
-    const result = await this.db.execute<{ left_ms: number | null }>(
-      sql`select least(
-          floor(extract(epoch from (expires_at - ${COMMIT_MARGIN} - ${REPLAY_CLOCK})) * 1000),
-          coalesce(nullif((select setting::bigint from pg_settings where name = 'statement_timeout'), 0),
-                   ${INVITATION_BATCH_LEASE_MS}))::float8 as left_ms
+  public async bound(
+    key: InvitationBatchReplayKey,
+    leaseId: string,
+  ): Promise<LeaseDeadline | null> {
+    const result = await this.db.execute<{
+      left_ms: number;
+      statement_ms: number;
+      idle_ms: number;
+    }>(
+      sql`select
+          floor(extract(epoch from (expires_at - ${COMMIT_MARGIN} - ${REPLAY_CLOCK})) * 1000)::float8
+            as left_ms,
+          (select setting::float8 from pg_settings where name = 'statement_timeout') as statement_ms,
+          (select setting::float8 from pg_settings
+           where name = 'idle_in_transaction_session_timeout') as idle_ms
         from ${invitationBatchReplays}
         where organization_id = ${key.organizationId}::uuid
           and actor_user_id = ${key.actorUserId}::uuid
           and key_digest = ${digestOf(key.key)}
           and state = 'reserved' and lease_id = ${leaseId}::uuid`,
     );
-    const leftMs: number | null = result.rows[0]?.left_ms ?? null;
-    if (leftMs === null || leftMs <= 0) {
-      return false;
+    const row = result.rows[0];
+    if (row === undefined || row.left_ms <= 0) {
+      return null;
     }
-    const timeout: string = String(Math.floor(leftMs));
-    await this.db.execute(
-      sql`select set_config('statement_timeout', ${timeout}, true),
-        set_config('idle_in_transaction_session_timeout', ${timeout}, true)`,
+    // A role's timeout of 0 is none: the lease always governs then.
+    const governsStatements: boolean = row.statement_ms === 0 || row.left_ms <= row.statement_ms;
+    const governsIdle: boolean = row.idle_ms === 0 || row.left_ms <= row.idle_ms;
+    const statementTimeout: string = String(
+      Math.floor(governsStatements ? row.left_ms : row.statement_ms),
     );
-    return true;
+    const idleTimeout: string = String(Math.floor(governsIdle ? row.left_ms : row.idle_ms));
+    await this.db.execute(
+      sql`select set_config('statement_timeout', ${statementTimeout}, true),
+        set_config('idle_in_transaction_session_timeout', ${idleTimeout}, true)`,
+    );
+    return { governsStatements, governsIdle };
   }
 
   /**

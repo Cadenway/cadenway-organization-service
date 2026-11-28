@@ -586,6 +586,58 @@ describe('replay record budget of keyed invitation batches', () => {
     expect(retried.body).toMatchObject({ invitations: [{ outcome: 'invited' }] });
   });
 
+  it('keeps a timeout of the role that is shorter than the lease an internal error, never a 409', async () => {
+    const organizationId: string = await organization();
+    // Barrier: the session's own statement_timeout is 1 s when the batch bounds its transaction,
+    // far below the 25 s its fresh lease allows, so the role governs.
+    const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
+      bound: (...args: unknown[]) => Promise<unknown>;
+    };
+    const bound = prototype.bound;
+    let governed: unknown;
+    const barrier = vi.spyOn(prototype, 'bound').mockImplementation(async function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      const { db } = this as { db: { execute: (query: SQL) => Promise<unknown> } };
+      await db.execute(sql`set local statement_timeout = '1s'`);
+      governed = await bound.apply(this, args);
+      return governed;
+    });
+    const sender: pg.PoolClient = await stack.migrator.connect();
+    let waited: Response;
+    try {
+      await sender.query('begin');
+      await sender.query(
+        `select pg_advisory_xact_lock(hashtextextended('invitation-sender:' || $1::uuid::text, 0))`,
+        [ines.id],
+      );
+      waited = await invite(organizationId, {
+        key: 'members-page-role-timeout',
+        emails: ['lucie.bernard@exemple.fr'],
+      });
+    } finally {
+      barrier.mockRestore();
+      await sender.query('rollback');
+      sender.release();
+    }
+
+    expect(governed).toEqual({ governsStatements: false, governsIdle: true });
+    // The statement timeout of the role cancelled the wait: the database error stays visible.
+    expect(waited.status).toBe(500);
+    expect(await effects(organizationId)).toEqual({
+      invitations: 0,
+      emails: 0,
+      events: 0,
+      replays: 0,
+    });
+    const retried: Response = await invite(organizationId, {
+      key: 'members-page-role-timeout',
+      emails: ['lucie.bernard@exemple.fr'],
+    });
+    expect(retried.status).toBe(200);
+  });
+
   it('never counts a reservation past its lease, even while a transaction still holds its row', async () => {
     const organizationId: string = await organization();
     await held(organizationId, 'committed', [600, 1_200]);

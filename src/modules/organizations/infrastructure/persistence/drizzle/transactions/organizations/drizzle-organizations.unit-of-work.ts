@@ -19,7 +19,7 @@ import { DrizzleInvitationEmailRepository } from '../../repositories/invitations
 import { DrizzleInvitationRepository } from '../../repositories/invitations/drizzle-invitation.repository.js';
 import { DrizzleMemberRepository } from '../../repositories/members/drizzle-member.repository.js';
 import { DrizzleOrganizationRepository } from '../../repositories/organizations/drizzle-organization.repository.js';
-import { isStatementCancelled } from '../../mappers/postgres/statement-cancelled.mapper.js';
+import { timeoutCancellationOf } from '../../mappers/postgres/statement-cancelled.mapper.js';
 
 /**
  * Interface TransactionRunner
@@ -116,13 +116,17 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    * Property cancellations
    *
    * @description
-   * The errors that rejected a unit of work on a statement the server cancelled before any
-   * commit, held weakly so they go with the request that caught them.
+   * The errors that rejected a unit of work on a statement the server cancelled on a timeout of
+   * the transaction before any commit, with that timeout, held weakly so they go with the request
+   * that caught them.
    *
-   * @type {WeakSet<object>}
+   * @type {WeakMap<object, 'statement' | 'idle'>}
    * @readonly
    */
-  private readonly cancellations: WeakSet<object> = new WeakSet<object>();
+  private readonly cancellations: WeakMap<object, 'statement' | 'idle'> = new WeakMap<
+    object,
+    'statement' | 'idle'
+  >();
   // #endregion
 
   // #region Constructor
@@ -153,17 +157,19 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
 
   // #region Methods
   /**
-   * Method wasCancelled
+   * Method timeoutOf
    *
    * @description
-   * Whether `error` rejected a unit of work of this instance on a statement the server cancelled
-   * on a timeout of the transaction, before any commit (`runWith`).
+   * Which timeout of the transaction made the server cancel a statement of a unit of work of this
+   * instance that rejected with `error`, before any commit (`runWith`).
    *
    * @param {unknown} error - What a unit of work rejected with.
-   * @returns {boolean} `true` for such a cancellation.
+   * @returns {'statement' | 'idle' | null} The timeout, or `null`.
    */
-  public wasCancelled(error: unknown): boolean {
-    return typeof error === 'object' && error !== null && this.cancellations.has(error);
+  public timeoutOf(error: unknown): 'statement' | 'idle' | null {
+    return typeof error === 'object' && error !== null
+      ? (this.cancellations.get(error) ?? null)
+      : null;
   }
 
   /**
@@ -234,9 +240,10 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    * @description
    * Runs `work` with the store of one transaction of a runner, then wakes the relay when the work
    * appended events. A statement of the work that the server cancelled on a timeout of the
-   * transaction (`57014`, `25P03`) is remembered for `wasCancelled`: it failed the work
-   * before any commit was asked for, so the transaction is rolled back. A failure of the commit
-   * itself, whose outcome may be unknown, and every other error pass through unchanged.
+   * transaction (`57014` on a `statement_timeout`, `25P03`) is remembered for `timeoutOf`: it
+   * failed the work before any commit was asked for, so the transaction is rolled back. An
+   * explicit cancel, a failure of the commit itself, whose outcome may be unknown, and every other
+   * error pass through unremembered. Every error passes through unchanged.
    *
    * @param {TransactionRunner} runner - The runner.
    * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
@@ -275,8 +282,9 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
         }
       }, options);
     } catch (error) {
-      if (attempt.failedInWork && error instanceof Error && isStatementCancelled(error)) {
-        this.cancellations.add(error);
+      const timeout: 'statement' | 'idle' | null = timeoutCancellationOf(error);
+      if (attempt.failedInWork && error instanceof Error && timeout !== null) {
+        this.cancellations.set(error, timeout);
       }
       throw error;
     }

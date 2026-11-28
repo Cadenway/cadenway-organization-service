@@ -554,6 +554,14 @@ describe('InviteMembers within the replay record budget', () => {
     );
     expect(retried.invitations[0]?.outcome).toBe('invited');
 
+    // On a timeout the role sets, shorter than the lease allows, it is an ordinary database error.
+    scenario.store.leaseGovernsTimeouts = false;
+    scenario.store.cancelSenderLocks = 1;
+    await expect(
+      invite.execute(keyed('members-page-2', ['marc.roux@ateliernord.fr'])),
+    ).rejects.toThrow('canceling statement due to statement timeout');
+    scenario.store.leaseGovernsTimeouts = true;
+
     // Without a key no deadline bounds the batch: the cancellation stays an internal error.
     scenario.store.cancelSenderLocks = 1;
     await expect(

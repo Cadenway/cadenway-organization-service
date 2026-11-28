@@ -2,6 +2,7 @@ import type { InvitationBatchRequest } from '../../../../../domain/value-objects
 import type { KeyedInvitationBatchUsage } from '../../../../../domain/value-objects/invitations/keyed-invitation-batch-usage.value-object.js';
 import type { InvitationBatchReplayKey } from '../../../../models/invitations/invitation-batch-replay-key.model.js';
 import type { InvitationBatchReplay } from '../../../../models/invitations/invitation-batch-replay.model.js';
+import type { LeaseDeadline } from '../../../../models/invitations/lease-deadline.model.js';
 import type { StoredInvitationBatch } from '../../../../models/invitations/stored-invitation-batch.model.js';
 
 /**
@@ -101,14 +102,15 @@ export interface InvitationBatchReplayRepository {
    * @description
    * Bounds the transaction of the batch by the lease of `leaseId`, as its reservation committed
    * it, never renewed: the batch's statements and pauses may not run past the lease's end less
-   * `INVITATION_BATCH_COMMIT_MARGIN_MS`. The first statement of the batch's transaction.
+   * `INVITATION_BATCH_COMMIT_MARGIN_MS`, unless the role's own timeout is shorter, which then governs.
+   * The first statement of the batch's transaction.
    *
    * @param {InvitationBatchReplayKey} key - The scoped key.
    * @param {string} leaseId - The lease the batch holds.
-   * @returns {Promise<boolean>} `false` when the lease is no longer the batch's, or has no time left
-   * before the margin.
+   * @returns {Promise<LeaseDeadline | null>} Where the lease governs the timeouts, or `null` when the
+   * lease is no longer the batch's, or has no time left before the margin.
    */
-  bound(key: InvitationBatchReplayKey, leaseId: string): Promise<boolean>;
+  bound(key: InvitationBatchReplayKey, leaseId: string): Promise<LeaseDeadline | null>;
 
   /**
    * Method complete

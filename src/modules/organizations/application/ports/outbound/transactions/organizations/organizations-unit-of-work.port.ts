@@ -66,18 +66,18 @@ export interface OrganizationsUnitOfWork {
   ): Promise<TResult>;
 
   /**
-   * Method wasCancelled
+   * Method timeoutOf
    *
    * @description
-   * Whether `error` rejected a unit of work because the database cancelled one of its statements
-   * on a timeout of the transaction (`statement_timeout`, or the end of the session on
-   * `idle_in_transaction_session_timeout`) while the work ran, before any commit was asked for:
-   * the transaction is then rolled back. A failure of the commit itself, whose outcome may be
-   * unknown, is never one.
+   * Which timeout of its transaction made the database cancel a statement of a unit of work that
+   * rejected with `error` while the work ran, before any commit was asked for, so the transaction
+   * is rolled back: `statement` (`statement_timeout`) or `idle` (the end of the session on
+   * `idle_in_transaction_session_timeout`). `null` for anything else: an explicit cancel, a
+   * failure of the commit itself, whose outcome may be unknown, or any other error.
    *
    * @param {unknown} error - What a unit of work rejected with.
-   * @returns {boolean} `true` for such a cancellation.
+   * @returns {'statement' | 'idle' | null} The timeout, or `null`.
    */
-  wasCancelled(error: unknown): boolean;
+  timeoutOf(error: unknown): 'statement' | 'idle' | null;
   // #endregion
 }
