@@ -733,19 +733,21 @@ describe('replay record budget of keyed invitation batches', () => {
   });
 
   /**
-   * Runs a keyed batch that pauses between two of its statements, right before it writes its
-   * record, longer than its idle timeout, with a barrier before `bound` to set the scene.
+   * Runs a keyed batch that pauses longer than its idle timeout, before or after it writes its
+   * record, with a barrier before `bound` to set the scene and note the backend of the batch.
    *
    * @param organizationId - The organization.
    * @param key - The key of the batch.
+   * @param pause - Whether the batch pauses right before its record or right after it.
    * @param beforeBound - What the barrier does on the batch's connection before `bound`.
-   * @returns The answer of the batch and what `bound` reported.
+   * @returns The answer of the batch, what `bound` reported and the backend of the batch.
    */
-  async function pausedBetweenStatements(
+  async function pausedPastIdle(
     organizationId: string,
     key: string,
+    pause: 'before-record' | 'after-record',
     beforeBound: (db: { execute: (query: SQL) => Promise<unknown> }) => Promise<void>,
-  ): Promise<{ readonly response: Response; readonly governed: unknown }> {
+  ): Promise<{ readonly response: Response; readonly governed: unknown; readonly pid: number }> {
     const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
       bound: (...args: unknown[]) => Promise<unknown>;
       complete: (...args: unknown[]) => Promise<unknown>;
@@ -753,76 +755,126 @@ describe('replay record budget of keyed invitation batches', () => {
     const bound = prototype.bound;
     const complete = prototype.complete;
     let governed: unknown;
+    let pid = 0;
     const bounding = vi.spyOn(prototype, 'bound').mockImplementationOnce(async function (
       this: unknown,
       ...args: unknown[]
     ) {
-      const { db } = this as { db: { execute: (query: SQL) => Promise<unknown> } };
+      const { db } = this as {
+        db: { execute: (query: SQL) => Promise<{ rows: { pid: number }[] }> };
+      };
+      const backend = await db.execute(sql`select pg_backend_pid() as pid`);
+      pid = backend.rows[0]?.pid ?? 0;
       await beforeBound(db);
       governed = await bound.apply(this, args);
       return governed;
     });
-    // The pause outlives the idle timeout (1.5 s at most here), so the server ends the session.
+    // The pause outlives the idle timeout (1.5 s at most here) but stays well under the lease's
+    // end (6.5 s), so the server ends the session on its idle timeout.
+    const waitPastIdle = (): Promise<void> =>
+      new Promise<void>((resolve) => setTimeout(resolve, 2_500));
     const pausing = vi.spyOn(prototype, 'complete').mockImplementationOnce(async function (
       this: unknown,
       ...args: unknown[]
     ) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 2_500));
-      // The record statement then meets the session the server ended.
-      return complete.apply(this, args);
+      if (pause === 'before-record') {
+        await waitPastIdle();
+        // The record statement then meets the session the server ended.
+        return complete.apply(this, args);
+      }
+      const recorded: unknown = await complete.apply(this, args);
+      expect(recorded).toBe(true);
+      // COMMIT then meets the session the server ended.
+      await waitPastIdle();
+      return recorded;
     });
     try {
       const response: Response = await invite(organizationId, {
         key,
         emails: ['lucie.bernard@exemple.fr'],
       });
-      return { response, governed };
+      return { response, governed, pid };
     } finally {
       bounding.mockRestore();
       pausing.mockRestore();
     }
   }
 
-  it('answers 409 when the idle timeout its lease set ends the session between two statements', async () => {
-    const organizationId: string = await organization();
-    // The committed lease comes within 6.5 s of its end: about 1.5 s left before the margin,
-    // shorter than the role's limits, so the lease governs the idle timeout.
-    const paused = await pausedBetweenStatements(organizationId, 'members-page-idle', async () => {
-      await stack.system(
-        `update invitation_batch_replays
-         set expires_at = clock_timestamp() + interval '6.5 seconds'
-         where organization_id = $1 and key_digest = $2`,
-        [organizationId, digestOf('members-page-idle')],
+  /**
+   * Waits until a backend is gone from `pg_stat_activity`: PostgreSQL ended its session.
+   *
+   * @param pid - The backend.
+   * @returns Whether it is gone within two seconds.
+   */
+  async function backendGone(pid: number): Promise<boolean> {
+    for (let poll = 0; poll < 40; poll += 1) {
+      const rows = await stack.system<{ alive: number }>(
+        'select count(*)::int as alive from pg_stat_activity where pid = $1',
+        [pid],
       );
-    });
+      if ((rows[0]?.alive ?? 1) === 0) return true;
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    }
+    return false;
+  }
 
-    expect(paused.governed).toMatchObject({ governsIdle: true });
-    expect(paused.response.status).toBe(409);
-    expect(paused.response.body).toMatchObject({ code: 'idempotency.request-in-progress' });
-    expect(await effects(organizationId)).toEqual({
-      invitations: 0,
-      emails: 0,
-      events: 0,
-      replays: 0,
+  /**
+   * Brings the committed lease of a key within 6.5 s of its end: about 1.5 s left before the
+   * margin, shorter than the role's limits, so the lease governs the idle timeout.
+   *
+   * @param organizationId - The organization.
+   * @param key - The key.
+   */
+  async function shortenLease(organizationId: string, key: string): Promise<void> {
+    await stack.system(
+      `update invitation_batch_replays
+       set expires_at = clock_timestamp() + interval '6.5 seconds'
+       where organization_id = $1 and key_digest = $2`,
+      [organizationId, digestOf(key)],
+    );
+  }
+
+  for (const pause of ['before-record', 'after-record'] as const) {
+    it(`answers 409 when the idle timeout its lease set ends the session ${pause}`, async () => {
+      const organizationId: string = await organization();
+      const key = `members-page-idle-${pause}`;
+      const paused = await pausedPastIdle(organizationId, key, pause, () =>
+        shortenLease(organizationId, key),
+      );
+
+      // PostgreSQL ended the backend of the batch: neither the early refusal of the record nor
+      // the trigger at COMMIT answered.
+      expect(await backendGone(paused.pid)).toBe(true);
+      expect(paused.governed).toMatchObject({ governsIdle: true });
+      expect(paused.response.status).toBe(409);
+      expect(paused.response.body).toMatchObject({ code: 'idempotency.request-in-progress' });
+      expect(await effects(organizationId)).toEqual({
+        invitations: 0,
+        emails: 0,
+        events: 0,
+        replays: 0,
+      });
+      const retried: Response = await invite(organizationId, {
+        key,
+        emails: ['lucie.bernard@exemple.fr'],
+      });
+      expect(retried.status).toBe(200);
     });
-    const retried: Response = await invite(organizationId, {
-      key: 'members-page-idle',
-      emails: ['lucie.bernard@exemple.fr'],
-    });
-    expect(retried.status).toBe(200);
-  });
+  }
 
   it('keeps an idle timeout of the role that ends the session between two statements a 500', async () => {
     const organizationId: string = await organization();
     // A fresh lease, but the session's own idle timeout is 1 s: the role governs it.
-    const paused = await pausedBetweenStatements(
+    const paused = await pausedPastIdle(
       organizationId,
       'members-page-role-idle',
+      'before-record',
       async (db) => {
         await db.execute(sql`set local idle_in_transaction_session_timeout = '1s'`);
       },
     );
 
+    expect(await backendGone(paused.pid)).toBe(true);
     expect(paused.governed).toMatchObject({ governsIdle: false });
     expect(paused.response.status).toBe(500);
     expect(await effects(organizationId)).toMatchObject({ invitations: 0, replays: 0 });
