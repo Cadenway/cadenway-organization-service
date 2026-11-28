@@ -553,18 +553,63 @@ describe('InviteMembers within the replay record budget', () => {
       }
     }
     scenario.clock.advance(31_000);
-
-    await expect(invite.execute(keyed('members-page-3'))).rejects.toMatchObject({
-      refusal: { reason: 'invitation-keyed-batch-limit-reached' },
+    const pauses: number[] = [];
+    const paced: InviteMembers = new InviteMembers(scenario.store, scenario.clock, BUDGET, {
+      waitMs: 1_000,
+      pause: (milliseconds: number): Promise<void> => {
+        pauses.push(milliseconds);
+        return Promise.resolve();
+      },
+      jitter: (): number => 0.5,
     });
-    await expect(invite.execute(keyed('members-page-2'))).rejects.toMatchObject({
+
+    // Full only with the batch past its lease counted: the key tries again for the whole bounded
+    // wait, then answers the budget refusal with the expiry of the record, 24 hours after 09:00.
+    await expect(paced.execute(keyed('members-page-3'))).rejects.toMatchObject({
+      refusal: {
+        reason: 'invitation-keyed-batch-limit-reached',
+        nextAvailableAt: new Date('2026-11-09T09:00:00Z'),
+      },
+    });
+    expect(pauses.length).toBeGreaterThan(3);
+    await expect(paced.execute(keyed('members-page-2'))).rejects.toMatchObject({
       refusal: { reason: 'idempotency-request-in-progress' },
     });
 
-    // The batch ended without storing its record: its reservation is reclaimed and frees a place.
-    scenario.store.heldLeases.clear();
-    const admitted: InviteMembersOutput = await invite.execute(keyed('members-page-3'));
+    // The batch ends without storing its record during the wait: the next attempt reclaims its
+    // reservation and admits the key.
+    pauses.length = 0;
+    const ending: InviteMembers = new InviteMembers(scenario.store, scenario.clock, BUDGET, {
+      waitMs: 1_000,
+      pause: (milliseconds: number): Promise<void> => {
+        pauses.push(milliseconds);
+        scenario.store.heldLeases.clear();
+        return Promise.resolve();
+      },
+      jitter: (): number => 0.5,
+    });
+    const admitted: InviteMembersOutput = await ending.execute(keyed('members-page-3'));
     expect(admitted.invitations[0]?.outcome).toBe('already-member');
+    expect(pauses).toHaveLength(1);
+  });
+
+  it('answers the budget refusal at once when the budget is full without unverified reservations', async () => {
+    const pauses: number[] = [];
+    const paced: InviteMembers = new InviteMembers(scenario.store, scenario.clock, BUDGET, {
+      waitMs: 1_000,
+      pause: (milliseconds: number): Promise<void> => {
+        pauses.push(milliseconds);
+        return Promise.resolve();
+      },
+      jitter: (): number => 0.5,
+    });
+    await paced.execute(keyed('members-page-1'));
+    await paced.execute(keyed('members-page-2'));
+
+    await expect(paced.execute(keyed('members-page-3'))).rejects.toMatchObject({
+      refusal: { reason: 'invitation-keyed-batch-limit-reached' },
+    });
+    expect(pauses).toEqual([]);
   });
 
   it('tries the admission lock again outside its transaction, then fails within the bound', async () => {
@@ -628,6 +673,13 @@ describe('InviteMembers within the replay record budget', () => {
     });
     await expect(paced.execute(keyed('members-page-1'))).resolves.toEqual(first);
     expect(pauses).toEqual([]);
+
+    // Its batch is gone: the abandoned reservation decides nothing, the key waits for the lock.
+    scenario.store.heldLeases.clear();
+    await expect(paced.execute(keyed('members-page-2'))).rejects.toBeInstanceOf(
+      KeyedInvitationBatchAdmissionBusyError,
+    );
+    expect(pauses.length).toBeGreaterThan(3);
   });
 
   it('frees the place of a stored outcome once its 24 hours are over', async () => {

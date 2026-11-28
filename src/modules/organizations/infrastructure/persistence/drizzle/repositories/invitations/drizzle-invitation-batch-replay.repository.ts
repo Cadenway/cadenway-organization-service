@@ -220,7 +220,7 @@ export function reclaimedReservationsOf(organizationId: string, budget: number, 
  *   for a moment, a purge deleting them, which counts them once more than needed);
  * - the expiries of its newest live records, backward from the newest by
  *   `invitation_batch_replays_organization_expiry_index`, no more than the places the
- *   reservations leave.
+ *   reservations under a live lease leave.
  *
  * Neither part reads more than `budget` index entries plus the reservations among the records,
  * whatever the organization holds. A record counts while its time runs at `cutoff`,
@@ -247,7 +247,7 @@ export function keyedBatchUsageOf(organizationId: string, budget: number, cutoff
         and expires_at > ${cutoff}
         and state = 'committed'
       order by expires_at desc
-      limit greatest(${budget}::int - (select count from running), 0))
+      limit greatest(${budget}::int - (select count - held from running), 0))
     select (select count from running) as running,
       (select held from running) as held,
       floor(extract(epoch from ${cutoff}) * 1000)::float8 as read_at,
@@ -362,6 +362,34 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
   }
 
   /**
+   * Method isReservationHeld
+   *
+   * @description
+   * Probes the row of the key's reservation with `for update skip locked`, in one statement: a
+   * reservation that the statement sees but cannot lock is held by another transaction (its batch
+   * from `renew` on, a takeover, a purge); one it locks is held by nobody, and its lock lasts until
+   * the caller's short transaction ends. A holder that committed meanwhile is read again by the
+   * lock and is no longer a reservation, which answers held, a retryable answer at worst.
+   *
+   * @param {InvitationBatchReplayKey} key - The scoped key.
+   * @returns {Promise<boolean>} Whether another transaction holds it.
+   */
+  public async isReservationHeld(key: InvitationBatchReplayKey): Promise<boolean> {
+    const condition: SQL = sql`organization_id = ${key.organizationId}::uuid
+      and actor_user_id = ${key.actorUserId}::uuid
+      and key_digest = ${digestOf(key.key)}
+      and state = 'reserved'`;
+    const result = await this.db.execute<{ present: boolean; lockable: boolean }>(
+      sql`with lockable as materialized (
+          select 1 from ${invitationBatchReplays} where ${condition} for update skip locked)
+        select exists (select 1 from ${invitationBatchReplays} where ${condition}) as present,
+          exists (select 1 from lockable) as lockable`,
+    );
+    const row = result.rows[0];
+    return row?.present === true && !row.lockable;
+  }
+
+  /**
    * Method findRow
    *
    * @description
@@ -461,7 +489,7 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * delete takes fewer, at most `RECLAIM_ROUNDS` times: once a delete takes fewer, every
    * reservation past its lease left is held by its running batch. Then counts, in one statement
    * and so one snapshot, its remaining reservations up to `budget`, live or held, and reads the
-   * expiries of its newest live records, no more than the places the reservations leave
+   * expiries of its newest live records, no more than the places the reservations under a live lease leave
    * (`keyedBatchUsageOf`). A backlog beyond `RECLAIM_ROUNDS` budgets, which the purge job also
    * drains, leaves abandoned reservations that still count for this read only: the deletes
    * commit with the admission's transaction, which commits a refusal of the budget too, so the

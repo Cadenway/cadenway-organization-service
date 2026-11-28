@@ -10,6 +10,7 @@ import {
   KEYED_INVITATION_BATCH_BUDGET,
   KEYED_INVITATION_BATCH_RUNNING_DELAY_MS,
   keyedInvitationBatchStoredToRead,
+  verifiedKeyedInvitationBatchUsage,
 } from './keyed-invitation-batch-budget.policy.js';
 
 /** The instant of the read: 8 November 2026, 10:30 in Paris. */
@@ -110,20 +111,40 @@ describe('replay record budget of keyed invitation batches', () => {
     }
   });
 
-  it('answers a lease away, not a far expiry, while reservations past their lease are counted', () => {
-    const heldOne: KeyedInvitationBatchUsage = {
+  it('answers the stored expiry for a budget filled by records and running batches together', () => {
+    // One running past its lease and two records: the older record's expiry frees a place, the
+    // contract's short delay being kept for running batches alone.
+    const mixed: KeyedInvitationBatchUsage = {
       ...readUpTo(3, 1, [expiringIn(600), expiringIn(1_200)]),
       heldPastLease: 1,
     };
-    expect(refusalOf(3, heldOne)).toMatchObject({
-      nextAvailableAt: new Date(NOW.getTime() + INVITATION_BATCH_LEASE_MS),
-    });
+    expect(refusalOf(3, mixed)).toMatchObject({ nextAvailableAt: expiringIn(600) });
+  });
 
-    // A stored outcome expiring sooner than the lease still decides.
-    const soon: Date = new Date(NOW.getTime() + 5_000);
-    expect(
-      refusalOf(3, { ...readUpTo(3, 1, [soon, expiringIn(1_200)]), heldPastLease: 1 }),
-    ).toMatchObject({ nextAvailableAt: soon });
+  it('tells a budget full only with reservations past their lease counted from a verified one', () => {
+    const mixed: KeyedInvitationBatchUsage = {
+      ...readUpTo(3, 1, [expiringIn(600), expiringIn(1_200)]),
+      heldPastLease: 1,
+    };
+    expect(isKeyedInvitationBatchAvailable(3, mixed)).toBe(false);
+    expect(isKeyedInvitationBatchAvailable(3, verifiedKeyedInvitationBatchUsage(mixed))).toBe(true);
+
+    const live: KeyedInvitationBatchUsage = {
+      ...readUpTo(3, 2, [expiringIn(600)]),
+      heldPastLease: 1,
+    };
+    // Two running, one of them past its lease, and one record: a place without it.
+    expect(isKeyedInvitationBatchAvailable(3, verifiedKeyedInvitationBatchUsage(live))).toBe(true);
+    // Three records and one past its lease: full even without it.
+    const stored: KeyedInvitationBatchUsage = {
+      running: 1,
+      heldPastLease: 1,
+      newestStoredExpiries: [expiringIn(600), expiringIn(1_200), expiringIn(1_800)],
+      readAt: NOW,
+    };
+    expect(isKeyedInvitationBatchAvailable(3, verifiedKeyedInvitationBatchUsage(stored))).toBe(
+      false,
+    );
   });
 
   it('reads no more stored outcomes than the places the running batches leave', () => {

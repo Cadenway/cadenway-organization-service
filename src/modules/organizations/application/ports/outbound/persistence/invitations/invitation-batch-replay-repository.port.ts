@@ -98,6 +98,20 @@ export interface InvitationBatchReplayRepository {
   ): Promise<StoredInvitationBatch | null>;
 
   /**
+   * Method isReservationHeld
+   *
+   * @description
+   * Whether a transaction holds the row of the key's reservation at this moment, which a batch
+   * does from its first statement until it ends: probed without waiting, and the probe's own row
+   * lock, if it gets one, lasts only until the end of the short transaction that calls it.
+   *
+   * @param {InvitationBatchReplayKey} key - The scoped key.
+   * @returns {Promise<boolean>} `true` when the key has a reservation that another transaction
+   * holds; `false` when it has none, or one that nobody holds (abandoned).
+   */
+  isReservationHeld(key: InvitationBatchReplayKey): Promise<boolean>;
+
+  /**
    * Method reserve
    *
    * @description

@@ -723,12 +723,16 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
             budget,
             rows.filter((entry: StoredReplay) => entry.state === 'reserved').length,
           );
-          return Promise.resolve({
+          const heldPastLease: number = Math.min(
             running,
-            heldPastLease: rows.filter(
+            rows.filter(
               (entry: StoredReplay) =>
                 entry.state === 'reserved' && entry.expiresAt.getTime() <= now.getTime(),
             ).length,
+          );
+          return Promise.resolve({
+            running,
+            heldPastLease,
             newestStoredExpiries: rows
               .filter(
                 (entry: StoredReplay) =>
@@ -736,9 +740,15 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
               )
               .map((entry: StoredReplay) => entry.expiresAt)
               .sort((left: Date, right: Date) => right.getTime() - left.getTime())
-              .slice(0, keyedInvitationBatchStoredToRead(budget, running)),
+              .slice(0, keyedInvitationBatchStoredToRead(budget, running - heldPastLease)),
             readAt: now,
           });
+        },
+        isReservationHeld: (key: InvitationBatchReplayKey): Promise<boolean> => {
+          const stored: StoredReplay | undefined = this.tables.replays.get(replayKeyOf(key));
+          return Promise.resolve(
+            stored?.state === 'reserved' && this.heldLeases.has(stored.leaseId ?? ''),
+          );
         },
         findStanding: (
           key: InvitationBatchReplayKey,

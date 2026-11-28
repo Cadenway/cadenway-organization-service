@@ -5,12 +5,14 @@ import { distinctAddresses } from '../../../../../domain/policies/invitations/in
 import {
   assertKeyedInvitationBatchAvailable,
   isKeyedInvitationBatchAvailable,
+  verifiedKeyedInvitationBatchUsage,
 } from '../../../../../domain/policies/invitations/keyed-invitation-batch-budget.policy.js';
 import {
   assertInvitationBatchAvailable,
   invitationEmailWindowStart,
 } from '../../../../../domain/policies/invitations/invitation-email-allowance.policy.js';
 import { InvitationBatchKeyReusedError } from '../../../../../domain/errors/invitations/invitation-batch-key-reused.error.js';
+import { InvitationKeyedBatchLimitReachedError } from '../../../../../domain/errors/invitations/invitation-keyed-batch-limit-reached.error.js';
 import { assertManagesOrganization } from '../../../../../domain/policies/members/member-permissions.policy.js';
 import type { EmailAddress } from '../../../../../domain/value-objects/email/email-address.value-object.js';
 import { InvitationBatchRequest } from '../../../../../domain/value-objects/invitations/invitation-batch-request.value-object.js';
@@ -71,7 +73,24 @@ type Reservation =
   | InviteMembersOutput
   | string
   | { readonly refusal: OrganizationRefusal }
-  | { readonly busy: true };
+  | { readonly busy: true; readonly limited?: OrganizationRefusal };
+
+/**
+ * Type Admission
+ *
+ * @description
+ * What the admission of a key settles: the answer of a row of the key, `null` once a place is
+ * left, `busy` while another admission holds the lock, or `uncertain` with the refusal to answer
+ * when the budget is full only with reservations past their lease counted, whose batch may not run
+ * any more: the request tries again, and answers that refusal if the bounded wait runs out.
+ *
+ * @type {InviteMembersOutput | null | 'busy' | { readonly uncertain: InvitationKeyedBatchLimitReachedError }}
+ */
+type Admission =
+  | InviteMembersOutput
+  | null
+  | 'busy'
+  | { readonly uncertain: InvitationKeyedBatchLimitReachedError };
 
 /**
  * Constant SYSTEM_PACING
@@ -386,6 +405,11 @@ export class InviteMembers {
       }
       const pause: number = admissionPauseOf(attempt, this.pacing.jitter());
       if (waited + pause > this.pacing.waitMs) {
+        if (settled.limited !== undefined) {
+          // Still full with reservations past their lease counted: the budget refusal, with the
+          // expiry of the stored outcomes, is the best answer the wait leaves.
+          return { refusal: settled.limited };
+        }
         throw new KeyedInvitationBatchAdmissionBusyError(batch.key.organizationId, attempt);
       }
       waited += pause;
@@ -475,7 +499,7 @@ export class InviteMembers {
       return settled;
     }
     await store.invitationBatchReplays.lockOrganization(batch.key.organizationId);
-    let budgeted: InviteMembersOutput | null | 'busy';
+    let budgeted: Admission;
     try {
       budgeted = budget === null ? null : await InviteMembers.admit(store, batch, budget);
     } catch (error) {
@@ -489,6 +513,10 @@ export class InviteMembers {
     }
     if (budgeted === 'busy') {
       return { busy: true };
+    }
+    if (budgeted !== null && 'uncertain' in budgeted) {
+      const limited: unknown = toOrganizationRefusal(budgeted.uncertain);
+      return limited instanceof OrganizationRefusal ? { busy: true, limited } : { busy: true };
     }
     if (budgeted !== null) {
       return budgeted;
@@ -539,11 +567,10 @@ export class InviteMembers {
     store: OrganizationsStore,
     batch: KeyedBatch,
     budget: number,
-  ): Promise<InviteMembersOutput | null | 'busy'> {
+  ): Promise<Admission> {
     if (!(await store.invitationBatchReplays.tryLockBudget(batch.key.organizationId))) {
       // A key that already has a row needs no place: answer it rather than wait for the lock.
-      const standing: StoredInvitationBatch | null =
-        await store.invitationBatchReplays.findStanding(batch.key, batch.request);
+      const standing: StoredInvitationBatch | null = await InviteMembers.standing(store, batch);
       return standing === null ? 'busy' : InviteMembers.answer(standing);
     }
     let usage: KeyedInvitationBatchUsage = await store.invitationBatchReplays.usage(
@@ -561,13 +588,51 @@ export class InviteMembers {
     } catch (error) {
       // One read, one snapshot: a batch of the key that commits meanwhile is either still a
       // reservation here or already its record, never neither.
-      const standing: StoredInvitationBatch | null =
-        await store.invitationBatchReplays.findStanding(batch.key, batch.request);
+      const standing: StoredInvitationBatch | null = await InviteMembers.standing(store, batch);
       if (standing !== null) {
         return InviteMembers.answer(standing);
       }
+      if (
+        error instanceof InvitationKeyedBatchLimitReachedError &&
+        usage.heldPastLease > 0 &&
+        isKeyedInvitationBatchAvailable(budget, verifiedKeyedInvitationBatchUsage(usage))
+      ) {
+        // Full only with reservations past their lease counted, whose batch may have ended (a
+        // purge deleting it, a backlog beyond the reclaim): not a verified refusal yet.
+        return { uncertain: error };
+      }
       throw error;
     }
+  }
+
+  /**
+   * Method standing
+   *
+   * @description
+   * The row of the key that answers for it (`findStanding`), unless it is a reservation past its
+   * lease that no transaction holds any longer: an abandoned reservation decides nothing, and the
+   * key keeps trying its admission, which reclaims it.
+   *
+   * @param {OrganizationsStore} store - The store of the transaction.
+   * @param {KeyedBatch} batch - The scoped key and the canonical batch.
+   * @returns {Promise<StoredInvitationBatch | null>} The row that answers, or `null`.
+   */
+  private static async standing(
+    store: OrganizationsStore,
+    batch: KeyedBatch,
+  ): Promise<StoredInvitationBatch | null> {
+    const standing: StoredInvitationBatch | null = await store.invitationBatchReplays.findStanding(
+      batch.key,
+      batch.request,
+    );
+    if (
+      standing?.state === 'reserved' &&
+      !standing.live &&
+      !(await store.invitationBatchReplays.isReservationHeld(batch.key))
+    ) {
+      return null;
+    }
+    return standing;
   }
 
   /**

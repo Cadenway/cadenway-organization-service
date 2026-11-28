@@ -468,13 +468,15 @@ describe('replay record budget of keyed invitation batches', () => {
     await held(organizationId, 'committed', [600, 1_200]);
     const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-running');
     try {
+      const started: number = performance.now();
       const refused: Response = await invite(organizationId, { key: 'members-page-new' });
-      // One running past its lease and two stored fill the three places: the late batch may free
-      // its place in moments, so the answer is a lease away, not the older record's 10 minutes.
-      const next: Date = limited(refused);
-      expect(next.getTime() - Date.now()).toBeGreaterThan(25_000);
-      expect(next.getTime() - Date.now()).toBeLessThanOrEqual(30_000);
-      expect(Number(refused.headers['retry-after'])).toBeLessThanOrEqual(30);
+      // One running past its lease and two stored fill the three places, only with the late batch
+      // counted: the key tries again for the bounded wait, then answers the stored expiry that
+      // frees a place (the older record, 10 minutes away), never the 30 s kept for running only.
+      expect(performance.now() - started).toBeGreaterThan(300);
+      expect(limited(refused).toISOString()).toBe(await storedExpiry(organizationId, 1));
+      expect(Number(refused.headers['retry-after'])).toBeGreaterThan(590);
+      expect(Number(refused.headers['retry-after'])).toBeLessThanOrEqual(600);
 
       // Its own key, the same batch or another, answers the retryable 409, never the 429.
       const same: Response = await invite(organizationId, { key: 'members-page-running' });
@@ -578,6 +580,72 @@ describe('replay record budget of keyed invitation batches', () => {
     expect(rolledBack).toBe(true);
     expect(admitted.status).toBe(200);
     expect(await effects(organizationId)).toMatchObject({ replays: BUDGET });
+  });
+
+  it('admits a key whose budget was full only with a reservation a purge was deleting', async () => {
+    const organizationId: string = await organization();
+    await held(organizationId, 'committed', [600, 1_200]);
+    await held(organizationId, 'reserved', [-5]);
+    // A purge deleting the expired reservation: it holds the row until it commits.
+    const purge: pg.PoolClient = await stack.migrator.connect();
+    await purge.query('begin');
+    await purge.query(`select set_config('app.system_access', 'on', true)`);
+    await purge.query(
+      `delete from invitation_batch_replays
+       where organization_id = $1 and state = 'reserved'`,
+      [organizationId],
+    );
+    let admitted: Response;
+    let elapsed: number;
+    try {
+      const committing: Promise<void> = new Promise<void>((resolve, reject) => {
+        setTimeout(() => {
+          purge.query('commit').then(() => {
+            resolve();
+          }, reject);
+        }, 250);
+      });
+      const started: number = performance.now();
+      [admitted] = await Promise.all([
+        invite(organizationId, { key: 'members-page-new' }),
+        committing,
+      ]);
+      elapsed = performance.now() - started;
+    } finally {
+      purge.release();
+    }
+
+    // Not a 429: the place freed while the key tried again within its bounded wait.
+    expect(admitted.status).toBe(200);
+    expect(elapsed).toBeLessThan(1_500);
+    expect(await effects(organizationId)).toMatchObject({ replays: BUDGET });
+  });
+
+  it('keeps waiting for the budget lock behind an abandoned reservation of its own key', async () => {
+    const organizationId: string = await organization();
+    // The key's reservation was abandoned: past its lease, held by nobody.
+    const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-left');
+    await holder.query('rollback');
+    holder.release();
+    const stalled: pg.PoolClient = await stack.migrator.connect();
+    let retry: Response;
+    try {
+      await stalled.query('begin');
+      await stalled.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        budgetLockKeyOf(organizationId),
+      ]);
+      retry = await invite(organizationId, { key: 'members-page-left' });
+    } finally {
+      await stalled.query('rollback');
+      stalled.release();
+    }
+
+    // No 409 for a batch that no longer runs: the key waited for the lock, which stayed taken.
+    expect(retry.status).toBe(500);
+
+    // Once the lock frees, the admission reclaims the abandoned reservation and runs the key.
+    const admitted: Response = await invite(organizationId, { key: 'members-page-left' });
+    expect(admitted.status).toBe(200);
   });
 
   it('answers a key whose batch still holds it with 409 at once while the budget lock is taken', async () => {

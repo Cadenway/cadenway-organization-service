@@ -39,8 +39,9 @@ export interface KeyedInvitationBatchUsage {
    *
    * @description
    * The expiries of the newest stored outcomes still inside their 24 hours, at most as many as
-   * the budget minus `running`, in any order. Fewer than that means the organization holds fewer
-   * stored outcomes.
+   * the budget minus the reservations under a live lease (`running - heldPastLease`), in any
+   * order, so that both the usage and its verified part (`verifiedKeyedInvitationBatchUsage`) can
+   * be decided. Fewer than that means the organization holds fewer stored outcomes.
    *
    * @type {readonly Date[]}
    * @readonly
