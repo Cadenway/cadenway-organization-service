@@ -658,6 +658,7 @@ describe('replay record budget of keyed invitation batches', () => {
     };
     const complete = prototype.complete;
     let pending: Promise<Response> | undefined;
+    let recorded: unknown;
     const barrier = vi.spyOn(prototype, 'complete').mockImplementationOnce(async function (
       this: unknown,
       ...args: unknown[]
@@ -669,6 +670,7 @@ describe('replay record budget of keyed invitation batches', () => {
         [organizationId, digestOf('members-page-late')],
       );
       const done: unknown = await complete.apply(this, args);
+      recorded = done;
       await new Promise<void>((resolve) => setTimeout(resolve, 6_000));
       // Past the lease, the other key is admitted (its batch then waits for the allowance lock
       // of the organization); only then does the late batch send its COMMIT.
@@ -697,6 +699,8 @@ describe('replay record budget of keyed invitation batches', () => {
 
     // The deferred trigger refused the COMMIT: the whole batch rolled back, its invitation and
     // outbox row included, and the request answers the retryable 409.
+    // The record statement itself succeeded: the 409 is the refusal at COMMIT, not the early one.
+    expect(recorded).toBe(true);
     expect(late.status).toBe(409);
     expect(late.body).toMatchObject({ code: 'idempotency.request-in-progress' });
     expect(other?.status).toBe(200);
