@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
 import type { InvitationBatchReplayKey } from '../../../../../application/models/invitations/invitation-batch-replay-key.model.js';
@@ -13,6 +13,7 @@ import {
   INVITATION_BATCH_REPLAY_MS,
 } from '../../../../../domain/policies/invitations/invitation-batch-replay.policy.js';
 import type { InvitationBatchRequest } from '../../../../../domain/value-objects/invitations/invitation-batch-request.value-object.js';
+import type { KeyedInvitationBatchUsage } from '../../../../../domain/value-objects/invitations/keyed-invitation-batch-usage.value-object.js';
 import { isLockTimeout } from '../../mappers/postgres/lock-timeout.mapper.js';
 import { invitationBatchReplays } from '../../schemas/invitations/invitation-batch-replay.schema.js';
 import { members } from '../../schemas/members/member.schema.js';
@@ -152,6 +153,110 @@ const RESERVATION_LOCK_TIMEOUT: string = '100ms';
 const LEASE_WINDOW: SQL = sql`make_interval(secs => ${INVITATION_BATCH_LEASE_MS / 1000})`;
 
 /**
+ * Function budgetLockKeyOf
+ *
+ * @description
+ * The text whose 64-bit hash keys the transaction advisory lock that serializes the admissions of
+ * keyed batches of an organization.
+ *
+ * @param {string} organizationId - The organization.
+ * @returns {string} The key of its lock.
+ */
+export function budgetLockKeyOf(organizationId: string): string {
+  return `invitation-batch-budget:${organizationId.toLowerCase()}`;
+}
+
+/**
+ * Constant RECLAIM_ROUNDS
+ *
+ * @description
+ * How many deletes of at most a budget of abandoned reservations an admission runs before it
+ * counts: enough to drain every reservation a crash or a timeout leaves between two ticks of the
+ * purge job, while the work under the organization's admission lock stays within ten budgets.
+ *
+ * @type {number}
+ */
+const RECLAIM_ROUNDS: number = 10;
+
+/**
+ * Function reclaimedReservationsOf
+ *
+ * @description
+ * The delete an admission runs before it counts: at most `budget` reservations of the
+ * organization whose lease ran out and that no transaction holds, by
+ * `invitation_batch_replays_reservation_index`, locked with `for update skip locked`, so it never
+ * waits. A reservation that a batch still runs holds its row lock from the batch's first
+ * statement (`renew`, an `update`, then `complete`, both in the batch's transaction) until that
+ * transaction ends, so it is skipped and keeps counting, its renewal possibly invisible to this
+ * snapshot. A row it can lock belongs to a holder that crashed, gave up or has not started its
+ * batch yet: deleting it in the admission's transaction makes that holder's later `renew` find no
+ * lease and roll its batch back, so the place it frees can never be filled twice. A row whose
+ * holder committed or rolled back meanwhile is read again by the lock: a record is no longer a
+ * reservation and stays, an aborted reservation goes.
+ *
+ * @param {string} organizationId - The organization.
+ * @param {number} budget - The replay record budget, which bounds the delete.
+ * @param {SQL} cutoff - The instant a lease is judged at, the one its count uses.
+ * @returns {SQL} The statement.
+ */
+export function reclaimedReservationsOf(organizationId: string, budget: number, cutoff: SQL): SQL {
+  return boundedPurgeOf(
+    sql`organization_id = ${organizationId}::uuid and state = 'reserved'
+      and expires_at <= ${cutoff}`,
+    budget,
+  );
+}
+
+/**
+ * Function keyedBatchUsageOf
+ *
+ * @description
+ * The read of the replay record budget of an organization once `reclaimedReservationsOf` ran in
+ * the same transaction, one statement and so one snapshot:
+ *
+ * - its reservations, whatever their lease, counted up to `budget` by
+ *   `invitation_batch_replays_reservation_index`, which holds no record: those under a live lease,
+ *   and those past it that the reclaim had to skip because a running batch still holds them (or,
+ *   for a moment, a purge deleting them, which counts them once more than needed);
+ * - the expiries of its newest live records, backward from the newest by
+ *   `invitation_batch_replays_organization_expiry_index`, no more than the places the
+ *   reservations leave.
+ *
+ * Neither part reads more than `budget` index entries plus the reservations among the records,
+ * whatever the organization holds. A record counts while its time runs at `cutoff`,
+ * the instant of the read; expiries come back in whole milliseconds, rounded up, so a place is
+ * never announced before it frees up.
+ *
+ * @param {string} organizationId - The organization.
+ * @param {number} budget - The replay record budget.
+ * @param {SQL} cutoff - The instant of the read, the one its reclaim used.
+ * @returns {SQL} The statement, answering `running`, `held` (of them, past their lease at
+ * `cutoff`), `read_at` and `stored` (epoch milliseconds).
+ */
+export function keyedBatchUsageOf(organizationId: string, budget: number, cutoff: SQL): SQL {
+  return sql`with running as materialized (
+      select count(*)::int as count,
+        (count(*) filter (where expires_at <= ${cutoff}))::int as held
+      from (
+        select expires_at from ${invitationBatchReplays}
+        where organization_id = ${organizationId}::uuid and state = 'reserved'
+        limit ${budget}::int) as reservations),
+    stored as materialized (
+      select expires_at from ${invitationBatchReplays}
+      where organization_id = ${organizationId}::uuid
+        and expires_at > ${cutoff}
+        and state = 'committed'
+      order by expires_at desc
+      limit greatest(${budget}::int - (select count from running), 0))
+    select (select count from running) as running,
+      (select held from running) as held,
+      floor(extract(epoch from ${cutoff}) * 1000)::float8 as read_at,
+      coalesce(
+        (select json_agg(ceil(extract(epoch from expires_at) * 1000)::float8) from stored),
+        '[]'::json) as stored`;
+}
+
+/**
  * Function keyOf
  *
  * @description
@@ -223,15 +328,62 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * @param {InvitationBatchRequest} request - The batch of the request.
    * @returns {Promise<StoredInvitationBatch | null>} The reservation or record, or `null`.
    */
-  public async findLive(
+  public findLive(
     key: InvitationBatchReplayKey,
     request: InvitationBatchRequest,
+  ): Promise<StoredInvitationBatch | null> {
+    return this.findRow(key, request, gt(invitationBatchReplays.expiresAt, REPLAY_CLOCK));
+  }
+
+  /**
+   * Method findStanding
+   *
+   * @description
+   * Loads, in one statement as `findLive` does, the live record of the key or its reservation
+   * whatever its lease: after `usage` reclaimed the reservations no batch holds, a reservation
+   * past its lease is still there only because its batch runs.
+   *
+   * @param {InvitationBatchReplayKey} key - The scoped key.
+   * @param {InvitationBatchRequest} request - The batch of the request.
+   * @returns {Promise<StoredInvitationBatch | null>} The record or reservation, or `null`.
+   */
+  public findStanding(
+    key: InvitationBatchReplayKey,
+    request: InvitationBatchRequest,
+  ): Promise<StoredInvitationBatch | null> {
+    return this.findRow(
+      key,
+      request,
+      or(
+        gt(invitationBatchReplays.expiresAt, REPLAY_CLOCK),
+        eq(invitationBatchReplays.state, 'reserved'),
+      ),
+    );
+  }
+
+  /**
+   * Method findRow
+   *
+   * @description
+   * The row of the key that `condition` keeps, with the actor's active membership in the same
+   * statement and without a lock, and whether its time still runs on `clock_timestamp()`.
+   *
+   * @param {InvitationBatchReplayKey} key - The scoped key.
+   * @param {InvitationBatchRequest} request - The batch of the request.
+   * @param {SQL | undefined} condition - Which row of the key answers.
+   * @returns {Promise<StoredInvitationBatch | null>} The row, or `null`.
+   */
+  private async findRow(
+    key: InvitationBatchReplayKey,
+    request: InvitationBatchRequest,
+    condition: SQL | undefined,
   ): Promise<StoredInvitationBatch | null> {
     const rows = await this.db
       .select({
         state: invitationBatchReplays.state,
         requestDigest: invitationBatchReplays.requestDigest,
         outcome: invitationBatchReplays.outcome,
+        live: sql<boolean>`${invitationBatchReplays.expiresAt} > ${REPLAY_CLOCK}`,
         actorRole: members.role,
       })
       .from(invitationBatchReplays)
@@ -243,13 +395,14 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
           isNull(members.removedAt),
         ),
       )
-      .where(and(keyOf(key), gt(invitationBatchReplays.expiresAt, REPLAY_CLOCK)))
+      .where(and(keyOf(key), condition))
       .limit(1);
     const row = rows[0];
     return row === undefined
       ? null
       : {
           state: row.state,
+          live: row.live,
           sameRequest: row.requestDigest === digestOf(request.canonical),
           invitations: row.outcome ?? [],
           actorRole: row.actorRole,
@@ -257,13 +410,140 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
   }
 
   /**
+   * Method lockOrganization
+   *
+   * @description
+   * Takes a `for key share` lock on the organization, the lock the foreign key of an insert needs,
+   * under the normal lock timeout of the role, so that a long change of the organization is waited
+   * for, not mistaken for a held key.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @returns {Promise<void>} Resolves once the lock is held.
+   */
+  public async lockOrganization(organizationId: string): Promise<void> {
+    // The foreign key of an insert takes this lock too: taken here, under the normal lock timeout
+    // of the role, a long change of the organization makes the reservation wait for it rather than
+    // time out in the claim and answer a false 409.
+    await this.db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .for('key share');
+  }
+
+  /**
+   * Method tryLockBudget
+   *
+   * @description
+   * Tries, without waiting, the transaction advisory lock on the reservations of the organization
+   * (`pg_try_advisory_xact_lock`), which serializes the check of its replay record budget and the
+   * reservation of a key per organization. Only the short reservation transactions take it, never
+   * a running batch; a request that finds it taken gives its pooled connection back rather than
+   * wait for a holder that may be stalled.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @returns {Promise<boolean>} `true` once it is held, `false` when another admission of the
+   * organization holds it.
+   */
+  public async tryLockBudget(organizationId: string): Promise<boolean> {
+    const lock = await this.db.execute<{ acquired: boolean }>(
+      sql`select pg_try_advisory_xact_lock(hashtextextended(${budgetLockKeyOf(organizationId)}, 0)) as acquired`,
+    );
+    return lock.rows[0]?.acquired === true;
+  }
+
+  /**
+   * Method usage
+   *
+   * @description
+   * First deletes the reservations of the organization whose lease ran out and that no
+   * transaction holds (`reclaimedReservationsOf`), without waiting, `budget` at a time until a
+   * delete takes fewer, at most `RECLAIM_ROUNDS` times: once a delete takes fewer, every
+   * reservation past its lease left is held by its running batch. Then counts, in one statement
+   * and so one snapshot, its remaining reservations up to `budget`, live or held, and reads the
+   * expiries of its newest live records, no more than the places the reservations leave
+   * (`keyedBatchUsageOf`). A backlog beyond `RECLAIM_ROUNDS` budgets, which the purge job also
+   * drains, leaves abandoned reservations that still count for this read only: the deletes
+   * commit with the admission's transaction, which commits a refusal of the budget too, so the
+   * next one goes on from there.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @param {number} budget - The replay record budget.
+   * @returns {Promise<KeyedInvitationBatchUsage>} The usage.
+   */
+  public async usage(organizationId: string, budget: number): Promise<KeyedInvitationBatchUsage> {
+    // One instant for the reclaim and the count, read once on the database clock and passed back
+    // in full precision, so a lease that runs out between the statements is judged alike by both.
+    const instant = await this.db.execute<{ cutoff: string }>(
+      sql`select statement_timestamp()::text as cutoff`,
+    );
+    const cutoff: SQL = sql`${instant.rows[0]?.cutoff ?? 'now'}::timestamptz`;
+    await this.reclaim(organizationId, budget, cutoff);
+    return this.count(organizationId, budget, cutoff);
+  }
+
+  /**
+   * Method reclaim
+   *
+   * @description
+   * Deletes the abandoned reservations of the organization at `cutoff`, `budget` at a time until a
+   * delete takes fewer, at most `RECLAIM_ROUNDS` times.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @param {number} budget - The replay record budget.
+   * @param {SQL} cutoff - The instant of the read.
+   * @returns {Promise<void>} Resolves once done.
+   */
+  private async reclaim(organizationId: string, budget: number, cutoff: SQL): Promise<void> {
+    for (let round = 0; round < RECLAIM_ROUNDS; round += 1) {
+      const reclaimed = await this.db.execute(
+        reclaimedReservationsOf(organizationId, budget, cutoff),
+      );
+      if ((reclaimed.rowCount ?? 0) < budget) {
+        return;
+      }
+    }
+  }
+
+  /**
+   * Method count
+   *
+   * @description
+   * Counts the remaining reservations of the organization, and those of them past their lease at
+   * `cutoff`, which the reclaim left because a batch held them, then reads its newest live records
+   * at `cutoff` (`keyedBatchUsageOf`).
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @param {number} budget - The replay record budget.
+   * @param {SQL} cutoff - The instant of the read.
+   * @returns {Promise<KeyedInvitationBatchUsage>} The usage.
+   */
+  private async count(
+    organizationId: string,
+    budget: number,
+    cutoff: SQL,
+  ): Promise<KeyedInvitationBatchUsage> {
+    const result = await this.db.execute<{
+      running: number;
+      held: number;
+      read_at: number;
+      stored: number[];
+    }>(keyedBatchUsageOf(organizationId, budget, cutoff));
+    const row = result.rows[0];
+    return {
+      running: row?.running ?? 0,
+      heldPastLease: row?.held ?? 0,
+      newestStoredExpiries: (row?.stored ?? []).map((epochMs: number) => new Date(epochMs)),
+      readAt: new Date(row?.read_at ?? 0),
+    };
+  }
+
+  /**
    * Method reserve
    *
    * @description
-   * Reserves the key without ever waiting on a batch in flight. It first takes a `for key share`
-   * lock on the organization, the lock the foreign key of an insert needs, under the normal lock
-   * timeout of the role, so that a long change of the organization is waited for, not mistaken for a
-   * held key. The claim then runs in a savepoint under
+   * Reserves the key without ever waiting on a batch in flight, once `lockOrganization` (and, with the budget, `tryLockBudget`) holds the
+   * organization and its reservations. The claim runs in a savepoint under
    * a `lock_timeout` of `RESERVATION_LOCK_TIMEOUT`: a wait that reaches it rolls the savepoint back
    * and answers `null`. A transaction advisory lock on the key, held only by the short reservation
    * transactions, serializes the requests that reserve one key: the second waits for the first to
@@ -280,14 +560,6 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
     key: InvitationBatchReplayKey,
     request: InvitationBatchRequest,
   ): Promise<string | null> {
-    // The foreign key of an insert takes this lock too: taken here, under the normal lock timeout
-    // of the role, a long change of the organization makes the reservation wait for it rather than
-    // time out in the claim below and answer a false 409.
-    await this.db
-      .select({ id: organizations.id })
-      .from(organizations)
-      .where(eq(organizations.id, key.organizationId))
-      .for('key share');
     await this.db.execute(
       sql`select set_config('lock_timeout', ${RESERVATION_LOCK_TIMEOUT}, true)`,
     );
