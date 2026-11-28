@@ -79,9 +79,8 @@ export function isKeyedInvitationBatchAvailable(
  * expiry of the (count - budget + 1)-th oldest stored outcome, which is the (budget - running)-th
  * newest, so the newest `budget - running` outcomes decide it whatever the count. When running
  * batches alone fill the budget, it is `KEYED_INVITATION_BATCH_RUNNING_DELAY_MS` after the read,
- * the "short service-defined delay" of the contract; so it is, when sooner than that expiry, while
- * the count includes reservations past their lease (`heldPastLease`), whose place may free up as
- * soon as their batch or a purge ends.
+ * the "short service-defined delay" the contract keeps for that case only; a budget filled by
+ * stored outcomes and running batches together answers the stored expiry.
  *
  * @param {number} budget - The replay record budget, `1` or more.
  * @param {KeyedInvitationBatchUsage} usage - What the organization holds, read up to the budget.
@@ -92,11 +91,10 @@ export function assertKeyedInvitationBatchAvailable(
   usage: KeyedInvitationBatchUsage,
 ): void {
   const needed: number = keyedInvitationBatchStoredToRead(budget, usage.running);
-  const runningSoon: Date = new Date(
-    usage.readAt.getTime() + KEYED_INVITATION_BATCH_RUNNING_DELAY_MS,
-  );
   if (needed === 0) {
-    throw new InvitationKeyedBatchLimitReachedError(runningSoon);
+    throw new InvitationKeyedBatchLimitReachedError(
+      new Date(usage.readAt.getTime() + KEYED_INVITATION_BATCH_RUNNING_DELAY_MS),
+    );
   }
   const newestFirst: number[] = usage.newestStoredExpiries
     .map((expiry: Date) => expiry.getTime())
@@ -106,10 +104,5 @@ export function assertKeyedInvitationBatchAvailable(
     // Fewer stored outcomes than the places the running batches leave: one is free.
     return;
   }
-  // A reservation past its lease that is still counted (its batch running late, or a purge
-  // deleting it) may free its place in moments: announce the short delay rather than an expiry
-  // up to 24 hours away, whichever comes first.
-  throw new InvitationKeyedBatchLimitReachedError(
-    usage.heldPastLease > 0 && runningSoon.getTime() < boundary ? runningSoon : new Date(boundary),
-  );
+  throw new InvitationKeyedBatchLimitReachedError(new Date(boundary));
 }

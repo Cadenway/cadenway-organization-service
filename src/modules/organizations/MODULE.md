@@ -578,25 +578,23 @@ retry. Storage uses the authoritative abandonment fact to reclaim the associated
   succeed.
 - Replay record budget (`inviteMembersKeyedInternal`, "Replay record budget"): an organization
   holds at most `KEYED_INVITATION_BATCH_BUDGET` (1,000) keyed batches at once, across its users
-  and both invitation routes: its records still inside their 24 hours plus its reservations that
-  may still commit. A reservation counts from the moment it is taken until its batch stores its
-  record (it then counts as that record) or can no longer commit: deleted by its batch, or past
-  its lease with no transaction holding its row, when the admission of another key deletes it so
-  its batch can no longer renew it. The budget is checked only for a key without a live row,
-  after the authorization, the organization and the replay lookup, and before the daily
-  allowances, so replays, `409` and `422` answer as before; when the budget is full, a key whose
-  batch still runs past its lease answers the retryable `409 idempotency.request-in-progress`,
-  whatever the body, rather than the `429`. A key that would take the organization past the
-  budget answers
+  and both invitation routes: its records still inside their 24 hours plus its reservations under
+  a live lease. A reservation counts from the moment it is taken until its batch stores its
+  record (it then counts as that record) or its lease ends: a batch stores its record only while
+  its lease, as its reservation committed it, still has 5 s to run (see Transactions), so a
+  reservation past its lease is abandoned and never counts, whoever still holds its row. The
+  budget is checked only for a key without a live row, after the authorization, the organization
+  and the replay lookup, and before the daily allowances, so replays, `409` and `422` answer as
+  before. A key that would take the organization past the budget answers
   `429 invitation.keyed-batch-limit-reached`: nothing is created, sent, emitted or stored, and the
   key is not reserved. `details.nextAvailableAt` is the expiry of the (count - budget + 1)-th
   oldest record, read as the (budget - running)-th newest, in whole milliseconds rounded up; when
-  reservations alone fill the budget, the lease (30 s) after the read, on the database clock, and
-  so it is too, when sooner, while the count includes reservations past their lease (a batch
-  running late or a purge deleting it, whose place may free up in moments): the contract's "short
-  service-defined delay" when running requests fill places, rather than an expiry up to 24 hours
-  away. A batch without the key never counts nor answers that code. All of this holds while
-  `INVITATION_BATCH_BUDGET_ENFORCED` is on (see API).
+  reservations alone fill the budget, the lease (30 s) after the read, on the database clock, the
+  contract's "short service-defined delay", which it keeps for running requests alone: a budget
+  filled by stored outcomes and running batches together answers the stored expiry. A batch
+  without the key
+  never counts nor answers that code. All of this holds while `INVITATION_BATCH_BUDGET_ENFORCED`
+  is on (see API).
 - `GET /internal/v1/invitations/{invitationId}` reads an invitation of the organization in any
   state, for the owner and the admins: `pending` or `expired` by its expiry while unanswered, then
   `accepted`, `refused` or `revoked` as stored. `answeredAt` is set for an acceptance or a refusal,
@@ -681,57 +679,56 @@ The Search readers open their snapshots directly with the kit's transaction runn
   only by reservations, serializes the requests that reserve one key (the second waits for the
   first's short reservation to commit, then settles as above); a row whose time ran out and that no
   transaction holds is taken over atomically (`for update skip locked`); a plain read keeps a row
-  that is live or held by its batch's transaction; only a key without any row gets an
+  that is live or held by another transaction; only a key without any row gets an
   `insert … on conflict do nothing`. A wait that reaches the timeout rolls the savepoint back.
   When the key is not free, the request settles from a live row as above if one is committed by
-  then; otherwise (another reservation in progress, a batch running past its lease, a takeover or
-  a purge holding the expired row) it answers the retryable `409` whatever the body. The
-  reservation step never waits
-  on a batch, only on another reservation and never beyond 100 ms. The first batch that reserves a
-  key is the only one that runs. The reservation commits. The second transaction first renews the lease and
-  locks the reservation for its whole duration, so that past its lease neither a takeover nor a
-  purge (both `skip locked`) can take it, then runs the batch as without a key and turns the
-  reservation into its record by its `lease_id`, then deletes at most 10 other expired rows of the
-  organization, never its own: the invitations, their ledger entries, their `invitation.issued.v1`
-  outbox rows and the record commit together, and any failure rolls them all back. A batch that does
-  not commit, a refusal such as a `429` included, then deletes its reservation in a third
-  transaction, best effort, so the key runs again at once; the 30-second lease frees it otherwise
-  (a crash: the server ends a dead holder's transaction within its `idle_in_transaction_session_timeout`,
-  and its reservation is then free once the lease runs out). No step waits on a lock held by a
-  batch in flight.
+  then; otherwise (another reservation in progress, a batch about to roll back past its lease, a
+  takeover or a purge holding the expired row) it answers the retryable `409` whatever the body.
+  The reservation step never waits on a batch, only on another reservation and never beyond
+  100 ms. The first batch that reserves a key is the only one that runs. The reservation commits,
+  and its lease (30 s from then, on the database clock) is the deadline of the batch, never
+  renewed. The second transaction first reads that lease as committed, without a lock, and sets
+  its `statement_timeout` and `idle_in_transaction_session_timeout` to the time left before the
+  lease's end less a 5 s margin (`INVITATION_BATCH_COMMIT_MARGIN_MS`), never above the role's
+  own `statement_timeout`; with none left it answers the retryable `409`. It then runs the batch
+  as without a key, deletes at most 10 other expired rows of the organization, never its own, and
+  last turns the reservation into its record by its `lease_id`, in a statement that writes it only
+  while `clock_timestamp()` is still the margin or more before the lease's end: otherwise the
+  whole transaction rolls back and the request answers the retryable
+  `409 idempotency.request-in-progress`, the answer for a lost lease, so the client may retry the
+  same key, which runs again. The invitations, their ledger entries, their `invitation.issued.v1`
+  outbox rows and the record commit together, and any failure rolls them all back. A batch that
+  does not commit, a refusal such as a `429` included, then deletes its reservation in a third
+  transaction, best effort, so the key runs again at once; the end of the lease frees it
+  otherwise. No step waits on a lock held by a batch in flight.
 - The replay record budget is checked in the first transaction of a keyed batch, as one step with
   the reservation. Once the replay lookup found no live row, the transaction takes the
   `for key share` lock on the organization, then a transaction advisory lock on the reservations
-  of the organization, tried without waiting (`pg_try_advisory_xact_lock`). It
-  deletes the organization's reservations past their lease that it can lock with
+  of the organization, tried without waiting (`pg_try_advisory_xact_lock`). It deletes, as
+  cleanup, the organization's abandoned reservations, past their lease, that it can lock with
   `for update skip locked` (`invitation_batch_replays_reservation_index`), never waiting, a budget
-  at a time until a delete takes fewer, at most ten times: a batch holds its reservation's row
-  from its first statement (`renew` and `complete` are updates of that row in the batch's
-  transaction), so the rows it locks belong to holders that crashed, gave up or have not renewed
-  yet, whose `renew` then finds no lease once the admission commits, and once a delete takes
-  fewer, every reservation past its lease left is held. Then it counts in one statement, read up
-  to the budget, the remaining reservations, live or held, by the same partial index, and the
-  expiries of its newest records, backward by
-  `invitation_batch_replays_organization_expiry_index`. The reclaim and the count judge every
-  lease and expiry at one instant, read once on the database clock at the start of the step and
-  passed to both statements. When the count found the budget full with reservations past their
-  lease among it, a holder may have rolled back between the reclaim and the count, so the step
-  (reclaim and count) runs once more and its second result decides. Only then, within the budget, the 100 ms
-  `lock_timeout` and the per-key lock of the reservation follow. A full budget reads the key's row
-  once more, in one statement under the lock (`findStanding`): its live record answers as a replay
-  does (`200`, `403`, `404` or `422`), its reservation, live or held past its lease, the `409`
-  (by its fingerprint while live, whatever the body once past its lease), nothing the `429`. A
-  refusal of the admission is answered once the transaction commits, so the abandoned
-  reservations it deleted stay deleted. The organization lock is held only by these
-  short reservation transactions, never by a batch, the renewal, the record or the release. A
+  at a time until a delete takes fewer, at most ten times; a row another transaction holds (a
+  batch about to roll back, a purge) is skipped. Then it counts in one statement, read up to the
+  budget, its reservations under a live lease by the same partial index, and the expiries of its
+  newest records, backward by `invitation_batch_replays_organization_expiry_index`; a reservation
+  past its lease never counts. The cleanup and the count judge every lease and expiry at one
+  instant, read once on the database clock at the start of the step and passed to both
+  statements. Only then, within the budget, the 100 ms `lock_timeout` and the per-key lock of the
+  reservation follow. A full budget reads the key's live row once more, in one statement under
+  the lock (`findLive`): its record answers as a replay does (`200`, `403`, `404` or `422`), its
+  reservation by its fingerprint (`409` or `422`), nothing the `429`. A refusal of the admission
+  is answered once the transaction commits, so the abandoned reservations it deleted stay
+  deleted. The organization lock is held only by these
+  short reservation transactions, never by a batch, its record or its release. A
   request that finds it taken ends its transaction at once, so its pooled connection goes back,
   and tries again outside any transaction after a jittered pause (from 12.5 ms, doubling, capped
   at 200 ms), while its planned pauses add up to at most about 1 s
   (`KEYED_INVITATION_BATCH_ADMISSION_WAIT_MS`); then it fails with the service's internal error,
   which the kit logs once, on the completion line of the 500, with the organization id and the
-  attempts in its message and fields. Before it waits, each attempt reads the requested key
-  without a lock (`findStanding`): its record answers as a replay does, its reservation the `409`,
-  so only a key without any row waits. With `INVITATION_BATCH_BUDGET_ENFORCED` off, the
+  attempts in its message and fields. Before it waits, each attempt reads the requested key's
+  live row without a lock (`findLive`): its record answers as a replay does, its live
+  reservation by its fingerprint; a reservation past its lease decides nothing, so the key waits,
+  and the admission that follows reclaims it. With `INVITATION_BATCH_BUDGET_ENFORCED` off, the
   transaction takes the `for key share` lock and goes straight to the per-key reservation, as
   before the budget: no budget lock, no reclaim, no count. Concurrent new keys of one
   organization thus queue for milliseconds without holding connections, and a stalled holder
@@ -784,9 +781,9 @@ Any failure rolls back the business rows and the outbox rows together
   `422`. A reservation is decided on the key alone, at once and before any effect, so the first
   batch that reserves a key is the only one that runs, and every other one learns at once: `409`
   for the same batch, `422` for another. The lease (30 s) covers a crash between the reservation
-  and the batch; the batch renews it and locks its reservation from the first statement of its
-  transaction, so a batch slower than its lease still commits, while a dead one's lock goes with its
-  connection; a failed batch deletes its reservation itself, so the key runs again at once. Nothing
+  and the batch, and is the batch's deadline: the batch never renews it, is bounded by it and
+  stores its record only before it (see the Decision on deadlines below); a failed batch deletes
+  its reservation itself, so the key runs again at once. Nothing
   waits on a batch in flight: a bounded wait (tried in an earlier revision) let the retries of one
   slow batch each hold one of the five pooled connections, starving the readiness probe and other
   tenants, so a retry that lands while the batch it repeats is still running answers the retryable
@@ -854,21 +851,37 @@ Any failure rolls back the business rows and the outbox rows together
   abandoned reservation costs nothing until the purge job deletes it, as before the budget, and
   skipping it keeps the switched-off path exactly the one of the previous release, with no new
   lock nor delete under load.
-- While the budget lock is taken, the requested key is read before the request waits for it: a
-  key that already has a row needs no place, so its record or its reservation answers at once
-  (`409` for a reservation, live or past its lease, as everywhere else) rather than after a wait
-  of a second that could end in a `500` for a batch that is in fact running or recorded.
-- A running batch counts until it can no longer commit, not until its visible lease runs out:
-  other readers see a reservation's lease as its reservation committed it until its batch
-  commits, so a batch slower than its lease would otherwise stop counting while it can still
-  store its record, and two keys could fill one place (an earlier revision of this change). The
-  row lock tells the two apart without waiting: a reservation past its lease that `for update skip
-locked` cannot lock is held by its batch and counts; one it can lock has no running batch, and
-  the admission deletes it, so its holder, whose first statement is `renew`, finds no lease and
-  rolls back rather than commit later. Running batches alone filling the budget answer
-  `nextAvailableAt` a lease (30 s) away, a short delay within the life of a running batch. A
-  purge deleting an expired reservation also holds its row, which then counts until the purge
-  commits: a moment of a false `429`, never an overshoot.
+- While the budget lock is taken, the requested key's live row is read before the request waits
+  for it: a key that already has a live row needs no place, so its record or its running
+  reservation answers at once rather than after a wait of a second that could end in a `500`
+  for a batch that is in fact running or recorded.
+- A keyed batch can never store its record after its lease, so a reservation past its lease is
+  abandoned by construction: it never counts, and its fingerprint never decides an answer. Earlier revisions renewed the
+  lease from the batch's first statement and let a slow batch commit past it, which left every
+  reader guessing whether a reservation past its lease was still running: they counted held
+  rows, probed row locks, read the budget twice and retried an uncertain refusal, and each guess
+  left a corner (a purge holding a row, a snapshot between two reads, a lock probe racing a
+  commit) where an answer was false. Now the lease committed with the reservation is the
+  deadline: the batch's transaction is bounded by it (`statement_timeout` and
+  `idle_in_transaction_session_timeout` set to the time left less the 5 s margin, since
+  `transaction_timeout`, armed when a transaction starts, is not re-armed by a change inside it,
+  checked on PostgreSQL 18.6), and its record is written, last, only while `clock_timestamp()`
+  is still the margin before the lease's end; past it, the whole batch rolls back, nothing is sent
+  or emitted (the outbox rows are in the same transaction), and the request answers the
+  retryable `409 idempotency.request-in-progress`, the answer the service already gave for a
+  lost lease, so the client retries the same key, which runs again. Renewal is gone: no reader
+  needs the batch to hold its row any more, and a takeover or a purge may only touch a row past
+  its lease, which no batch can still commit. A row past its lease that another transaction
+  still holds (a batch about to roll back, a purge) keeps the per-key step's immediate retryable
+  `409`, unchanged, because its row cannot be taken over until that transaction ends.
+- The bound on overshoot is the commit itself: a record is written at least 5 s before the end
+  of its lease, so it can land after the lease only if the commit of the batch's transaction
+  takes longer than that margin, a database stall. An admission that runs in that window does not
+  count the reservation (its lease has ended) and may admit one key more than the budget, one per
+  such stalled commit, until a record expires.
+- Abandoned reservations are still deleted by the admission (ten deletes of a budget at most,
+  committed with it, a refusal included), only to keep the table small between two ticks of the
+  purge job: the count never depends on them.
 - The reservations have their own partial index, `invitation_batch_replays_reservation_index`
   (`organization_id`, `expires_at`, `where state = 'reserved'`, `0013`), so the admission, under
   the organization lock, reads only reservations: on the `(organization_id, expires_at)` index,
@@ -876,16 +889,6 @@ locked` cannot lock is held by its batch and counts; one it can lock has no runn
   (`tests/keyed-invitation-batch-budget.int-spec.ts` checks the plans on such a mix). It is built
   concurrently after the migration transaction, as the outbox lease expiry index is, rather than
   by a plain `create index` in the migration, which would block the table's writes for the build.
-- An abandoned reservation never counts, however many there are: the admission deletes them
-  before it counts, and commits that cleanup even when it refuses the key, so a refusal never
-  undoes it and a later admission does not delete them again. Ten deletes of a budget each bound
-  the work under the organization lock; a backlog beyond that (ten budgets left between two ticks
-  of the purge job, which drains them too) counts for that read only, a false `429` at worst,
-  and the next admission goes on from there. Counting held reservations without deleting the
-  abandoned ones would have to visit every abandoned row at each admission.
-- At a full budget the key is read once, in one statement and one snapshot, rather than as a
-  live row then as a reservation: a batch of the key that commits between two reads would have
-  been neither, and its retry would have answered `429` instead of its replay.
 - The budget is enforced only by releases that know it: during a rollout or a rollback, a previous
   release admits new keys without counting them; their records count from then on, and an
   organization may hold more than the budget until they expire, as the contract allows. The

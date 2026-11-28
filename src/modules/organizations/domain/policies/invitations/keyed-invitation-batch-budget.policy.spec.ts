@@ -45,7 +45,6 @@ function readUpTo(
   const counted: number = Math.min(running, budget);
   return {
     running: counted,
-    heldPastLease: 0,
     newestStoredExpiries: [...stored]
       .sort((left: Date, right: Date) => right.getTime() - left.getTime())
       .slice(0, keyedInvitationBatchStoredToRead(budget, counted)),
@@ -110,20 +109,12 @@ describe('replay record budget of keyed invitation batches', () => {
     }
   });
 
-  it('answers a lease away, not a far expiry, while reservations past their lease are counted', () => {
-    const heldOne: KeyedInvitationBatchUsage = {
-      ...readUpTo(3, 1, [expiringIn(600), expiringIn(1_200)]),
-      heldPastLease: 1,
-    };
-    expect(refusalOf(3, heldOne)).toMatchObject({
-      nextAvailableAt: new Date(NOW.getTime() + INVITATION_BATCH_LEASE_MS),
-    });
-
-    // A stored outcome expiring sooner than the lease still decides.
-    const soon: Date = new Date(NOW.getTime() + 5_000);
-    expect(
-      refusalOf(3, { ...readUpTo(3, 1, [soon, expiringIn(1_200)]), heldPastLease: 1 }),
-    ).toMatchObject({ nextAvailableAt: soon });
+  it('answers the stored expiry for a budget filled by records and running batches together', () => {
+    // One running and two records: the older record's expiry frees a place, the contract's short
+    // delay being kept for running batches alone.
+    const mixed: KeyedInvitationBatchUsage = readUpTo(3, 1, [expiringIn(600), expiringIn(1_200)]);
+    expect(refusalOf(3, mixed)).toMatchObject({ nextAvailableAt: expiringIn(600) });
+    expect(isKeyedInvitationBatchAvailable(3, mixed)).toBe(false);
   });
 
   it('reads no more stored outcomes than the places the running batches leave', () => {

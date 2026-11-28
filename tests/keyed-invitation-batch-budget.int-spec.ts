@@ -232,9 +232,10 @@ describe('replay record budget of keyed invitation batches', () => {
   }
 
   /**
-   * Leaves a batch of Inès (her address-of-a-member batch) running past its lease: its reservation
-   * was committed with a lease that ran out, and its transaction renewed it, which nobody else sees,
-   * and still holds the row, as `renew` does from the first statement of a batch.
+   * Leaves a batch of Inès (her address-of-a-member batch) past its lease while a transaction
+   * still holds its row, as a batch about to roll back, or a takeover, would: its reservation was
+   * committed with a lease that ran out, and an open transaction updates the row, which nobody
+   * else sees.
    *
    * @param organizationId - The organization.
    * @param key - The key of the batch.
@@ -463,148 +464,164 @@ describe('replay record budget of keyed invitation batches', () => {
     expect(limited(refused).toISOString()).toBe(await storedExpiry(organizationId, 4));
   });
 
-  it('keeps counting a batch running past its lease until it commits its record', async () => {
+  it('rolls back a batch that would store its record past its lease, then runs its key again', async () => {
     const organizationId: string = await organization();
-    await held(organizationId, 'committed', [600, 1_200]);
-    const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-running');
+    // Barrier: right before the batch stores its record, its lease, as committed, comes within
+    // a second of its end, as for a batch that took most of its 30 seconds.
+    const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
+      complete: (...args: unknown[]) => Promise<unknown>;
+    };
+    const complete = prototype.complete;
+    let shortened = false;
+    const barrier = vi.spyOn(prototype, 'complete').mockImplementation(async function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      if (!shortened) {
+        shortened = true;
+        await stack.system(
+          `update invitation_batch_replays
+             set expires_at = clock_timestamp() + interval '1 second'
+             where organization_id = $1 and key_digest = $2`,
+          [organizationId, digestOf('members-page-late')],
+        );
+      }
+      return complete.apply(this, args);
+    });
+    let late: Response;
     try {
-      const refused: Response = await invite(organizationId, { key: 'members-page-new' });
-      // One running past its lease and two stored fill the three places: the late batch may free
-      // its place in moments, so the answer is a lease away, not the older record's 10 minutes.
-      const next: Date = limited(refused);
-      expect(next.getTime() - Date.now()).toBeGreaterThan(25_000);
-      expect(next.getTime() - Date.now()).toBeLessThanOrEqual(30_000);
-      expect(Number(refused.headers['retry-after'])).toBeLessThanOrEqual(30);
-
-      // Its own key, the same batch or another, answers the retryable 409, never the 429.
-      const same: Response = await invite(organizationId, { key: 'members-page-running' });
-      const other: Response = await invite(organizationId, {
-        key: 'members-page-running',
+      late = await invite(organizationId, {
+        key: 'members-page-late',
         emails: ['lucie.bernard@exemple.fr'],
       });
-      for (const response of [same, other]) {
-        expect(response.status).toBe(409);
-        expect(response.body).toMatchObject({ code: 'idempotency.request-in-progress' });
-      }
-
-      // The batch stores its record and commits: it now counts as that record.
-      await holder.query(
-        `update invitation_batch_replays
-         set state = 'committed', lease_id = null, outcome = '[]'::jsonb,
-             expires_at = clock_timestamp() + interval '24 hours'
-         where organization_id = $1 and key_digest = $2`,
-        [organizationId, digestOf('members-page-running')],
-      );
-      await holder.query('commit');
-    } finally {
-      holder.release();
-    }
-    const stillFull: Response = await invite(organizationId, { key: 'members-page-new' });
-    expect(limited(stillFull).toISOString()).toBe(await storedExpiry(organizationId, 1));
-    expect(await effects(organizationId)).toMatchObject({ replays: BUDGET });
-  });
-
-  it('replays a batch that commits after its retry missed the replay and counted it as running', async () => {
-    const organizationId: string = await organization();
-    await held(organizationId, 'committed', [600, 1_200]);
-    const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-running');
-    // Barrier: the batch commits its record right after the retry's first count, which found it
-    // running past its lease and the budget full, before the retry reads its key again.
-    const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
-      usage: (...args: unknown[]) => Promise<unknown>;
-    };
-    const usage = prototype.usage;
-    let committed = false;
-    const barrier = vi.spyOn(prototype, 'usage').mockImplementation(async function (
-      this: unknown,
-      ...args: unknown[]
-    ) {
-      const counted = await usage.apply(this, args);
-      if (!committed) {
-        committed = true;
-        expect(counted).toMatchObject({ running: 1, heldPastLease: 1 });
-        await holder.query(
-          `update invitation_batch_replays
-             set state = 'committed', lease_id = null, outcome = '[]'::jsonb,
-                 expires_at = clock_timestamp() + interval '24 hours'
-             where organization_id = $1 and key_digest = $2`,
-          [organizationId, digestOf('members-page-running')],
-        );
-        await holder.query('commit');
-      }
-      return counted;
-    });
-    let retry: Response;
-    try {
-      retry = await invite(organizationId, { key: 'members-page-running' });
     } finally {
       barrier.mockRestore();
-      holder.release();
     }
 
-    expect(committed).toBe(true);
-    expect(retry.status).toBe(200);
-    expect(retry.body).toEqual({ invitations: [] });
+    // Nothing of the batch committed, its outbox row included, and the key is free again.
+    expect(shortened).toBe(true);
+    expect(late.status).toBe(409);
+    expect(late.body).toMatchObject({ code: 'idempotency.request-in-progress' });
+    expect(await effects(organizationId)).toEqual({
+      invitations: 0,
+      emails: 0,
+      events: 0,
+      replays: 0,
+    });
+
+    const retried: Response = await invite(organizationId, {
+      key: 'members-page-late',
+      emails: ['lucie.bernard@exemple.fr'],
+    });
+    expect(retried.status).toBe(200);
+    expect(retried.body).toMatchObject({ invitations: [{ outcome: 'invited' }] });
+    expect(await effects(organizationId)).toEqual({
+      invitations: 1,
+      emails: 1,
+      events: 1,
+      replays: 1,
+    });
   });
 
-  it('reads the budget again when a batch held past its lease rolls back during the count', async () => {
+  it('never counts a reservation past its lease, even while a transaction still holds its row', async () => {
     const organizationId: string = await organization();
     await held(organizationId, 'committed', [600, 1_200]);
-    const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-running');
-    // Barrier: the batch rolls back after the reclaim skipped its row and before the count.
-    const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
-      count: (...args: unknown[]) => Promise<unknown>;
-    };
-    const count = prototype.count;
-    let rolledBack = false;
-    const barrier = vi.spyOn(prototype, 'count').mockImplementation(async function (
-      this: unknown,
-      ...args: unknown[]
-    ) {
-      if (!rolledBack) {
-        rolledBack = true;
-        await holder.query('rollback');
-      }
-      return count.apply(this, args);
-    });
+    // A batch about to roll back past its lease holds its row; a purge holds another.
+    const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-late');
+    await held(organizationId, 'reserved', [-5]);
+    const purge: pg.PoolClient = await stack.migrator.connect();
     let admitted: Response;
+    let elapsed: number;
     try {
+      await purge.query('begin');
+      await purge.query(`select set_config('app.system_access', 'on', true)`);
+      await purge.query(
+        `delete from invitation_batch_replays
+         where organization_id = $1 and state = 'reserved' and key_digest <> $2`,
+        [organizationId, digestOf('members-page-late')],
+      );
+      const started: number = performance.now();
       admitted = await invite(organizationId, { key: 'members-page-new' });
+      elapsed = performance.now() - started;
     } finally {
-      barrier.mockRestore();
+      await purge.query('rollback');
+      purge.release();
+      await holder.query('rollback');
       holder.release();
     }
 
-    expect(rolledBack).toBe(true);
+    // Two records and a free place: admitted at once, with no wait.
     expect(admitted.status).toBe(200);
-    expect(await effects(organizationId)).toMatchObject({ replays: BUDGET });
+    expect(elapsed).toBeLessThan(500);
   });
 
-  it('answers a key whose batch still holds it with 409 at once while the budget lock is taken', async () => {
+  it('keeps waiting for the budget lock behind an abandoned reservation of its own key', async () => {
     const organizationId: string = await organization();
-    const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-running');
+    // The key's reservation was abandoned: past its lease, held by nobody.
+    const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-left');
+    await holder.query('rollback');
+    holder.release();
     const stalled: pg.PoolClient = await stack.migrator.connect();
     let retry: Response;
-    let elapsed: number;
+    try {
+      await stalled.query('begin');
+      await stalled.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        budgetLockKeyOf(organizationId),
+      ]);
+      retry = await invite(organizationId, { key: 'members-page-left' });
+    } finally {
+      await stalled.query('rollback');
+      stalled.release();
+    }
+
+    // No 409 for a batch that no longer runs: the key waited for the lock, which stayed taken.
+    expect(retry.status).toBe(500);
+
+    // Once the lock frees, the admission reclaims the abandoned reservation and runs the key.
+    const admitted: Response = await invite(organizationId, { key: 'members-page-left' });
+    expect(admitted.status).toBe(200);
+  });
+
+  it('answers 409 only for a live lease while the budget lock is taken, never for an expired one', async () => {
+    const organizationId: string = await organization();
+    // A batch running under its live lease, and one about to roll back past its lease.
+    await held(organizationId, 'reserved', [30]);
+    await stack.system(
+      `update invitation_batch_replays set key_digest = $2, request_digest = $3
+       where organization_id = $1 and state = 'reserved'`,
+      [
+        organizationId,
+        digestOf('members-page-running'),
+        digestOf(InvitationBatchRequest.of(distinctAddresses([hugo.email]), 'member').canonical),
+      ],
+    );
+    const late: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-late');
+    const stalled: pg.PoolClient = await stack.migrator.connect();
+    let running: Response;
+    let runningElapsed: number;
+    let expired: Response;
     try {
       await stalled.query('begin');
       await stalled.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
         budgetLockKeyOf(organizationId),
       ]);
       const started: number = performance.now();
-      retry = await invite(organizationId, { key: 'members-page-running' });
-      elapsed = performance.now() - started;
+      running = await invite(organizationId, { key: 'members-page-running' });
+      runningElapsed = performance.now() - started;
+      expired = await invite(organizationId, { key: 'members-page-late' });
     } finally {
       await stalled.query('rollback');
       stalled.release();
-      await holder.query('rollback');
-      holder.release();
+      await late.query('rollback');
+      late.release();
     }
 
-    expect(retry.status).toBe(409);
-    expect(retry.body).toMatchObject({ code: 'idempotency.request-in-progress' });
-    // Answered from the key's row, without the bounded wait for the lock.
-    expect(elapsed).toBeLessThan(500);
+    expect(running.status).toBe(409);
+    expect(running.body).toMatchObject({ code: 'idempotency.request-in-progress' });
+    // Answered from the key's live row, without the bounded wait for the lock.
+    expect(runningElapsed).toBeLessThan(500);
+    // Past its lease the row decides nothing: the key waited for the lock, which stayed taken.
+    expect(expired.status).toBe(500);
   });
 
   it('gives its connection back while another admission holds the lock, and fails within the bound', async () => {
@@ -694,30 +711,6 @@ describe('replay record budget of keyed invitation batches', () => {
 
     expect(limited(refused).toISOString()).toBe(await storedExpiry(refusedIn, 1));
     expect(await abandonedRows(refusedIn)).toBe(0);
-  });
-
-  it('frees the place of a batch running past its lease once it ends without its record', async () => {
-    const organizationId: string = await organization();
-    await held(organizationId, 'committed', [600, 1_200]);
-    const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-running');
-    try {
-      limited(await invite(organizationId, { key: 'members-page-new' }));
-      await holder.query('rollback');
-    } finally {
-      holder.release();
-    }
-
-    const admitted: Response = await invite(organizationId, { key: 'members-page-new' });
-
-    expect(admitted.status).toBe(200);
-    // The reservation that ended is deleted with the admission, the new one took its place.
-    const reservations = await stack.system<{ key_digest: string }>(
-      `select key_digest from invitation_batch_replays where organization_id = $1
-       and key_digest in ($2, $3)`,
-      [organizationId, digestOf('members-page-running'), digestOf('members-page-new')],
-    );
-    expect(reservations).toEqual([{ key_digest: digestOf('members-page-new') }]);
-    expect(await effects(organizationId)).toMatchObject({ replays: BUDGET });
   });
 
   it('counts the reservations by their own index, whatever records expire meanwhile', async () => {

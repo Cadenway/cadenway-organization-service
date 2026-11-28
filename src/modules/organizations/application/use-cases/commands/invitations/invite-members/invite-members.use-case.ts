@@ -2,10 +2,7 @@ import { Invitation } from '../../../../../domain/aggregates/invitation/invitati
 import type { Member } from '../../../../../domain/aggregates/member/member.aggregate.js';
 import type { Organization } from '../../../../../domain/aggregates/organization/organization.aggregate.js';
 import { distinctAddresses } from '../../../../../domain/policies/invitations/invitation-batch.policy.js';
-import {
-  assertKeyedInvitationBatchAvailable,
-  isKeyedInvitationBatchAvailable,
-} from '../../../../../domain/policies/invitations/keyed-invitation-batch-budget.policy.js';
+import { assertKeyedInvitationBatchAvailable } from '../../../../../domain/policies/invitations/keyed-invitation-batch-budget.policy.js';
 import {
   assertInvitationBatchAvailable,
   invitationEmailWindowStart,
@@ -72,6 +69,17 @@ type Reservation =
   | string
   | { readonly refusal: OrganizationRefusal }
   | { readonly busy: true };
+
+/**
+ * Type Admission
+ *
+ * @description
+ * What the admission of a key settles: the answer of a live row of the key, `null` once a place
+ * is left, or `busy` while another admission holds the lock.
+ *
+ * @type {InviteMembersOutput | null | 'busy'}
+ */
+type Admission = InviteMembersOutput | null | 'busy';
 
 /**
  * Constant SYSTEM_PACING
@@ -167,7 +175,11 @@ interface PlannedAddress {
  * it. The batch then runs as without a key and turns the reservation into its record last, in the
  * same transaction: the invitations, their ledger entries, their `invitation.issued.v1` and the
  * record commit together, and a refusal (a 429 included) or a failure records nothing and deletes
- * the reservation.
+ * the reservation. The lease of the reservation is the deadline of the batch, never renewed: its
+ * transaction is bounded by it, and the record is stored only while the lease still has
+ * `INVITATION_BATCH_COMMIT_MARGIN_MS` to run, otherwise the whole batch rolls back and answers
+ * `idempotency-request-in-progress`, so the key runs again on a retry. A reservation past its
+ * lease is thus abandoned, and never counts.
  *
  * A key without a live row is reserved only while the organization holds fewer keyed batches than
  * its replay record budget, its live records plus its reservations under a live lease: the check
@@ -329,8 +341,9 @@ export class InviteMembers {
     try {
       return await this.unitOfWork.runInRequestOrganization(
         async (store: OrganizationsStore): Promise<InviteMembersOutput> => {
-          // Hold the reservation for the whole batch: past its lease, nobody may take it over.
-          if (!(await store.invitationBatchReplays.renew(key, leaseId))) {
+          // The lease is the deadline of the batch, never renewed: the transaction may not outlive
+          // it, and the record is stored only before it (`complete`).
+          if (!(await store.invitationBatchReplays.bound(key, leaseId))) {
             throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
           }
           const output: InviteMembersOutput = await InviteMembers.issue(store, input, {
@@ -344,7 +357,8 @@ export class InviteMembers {
               invitations: output.invitations,
             }))
           ) {
-            // The lease ran out and another request took the key over: this batch rolls back.
+            // The lease is too close to its end, or was taken over: the whole batch rolls back,
+            // invitations and outbox rows included, and the key may run again.
             throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
           }
           return output;
@@ -475,7 +489,7 @@ export class InviteMembers {
       return settled;
     }
     await store.invitationBatchReplays.lockOrganization(batch.key.organizationId);
-    let budgeted: InviteMembersOutput | null | 'busy';
+    let budgeted: Admission;
     try {
       budgeted = budget === null ? null : await InviteMembers.admit(store, batch, budget);
     } catch (error) {
@@ -504,9 +518,9 @@ export class InviteMembers {
     if (meanwhile !== null) {
       return meanwhile;
     }
-    // The key is held without a live row: another request reserves it, a batch runs past its lease,
-    // a takeover or a purge holds its expired row. Who holds it, and with which batch, is unknown,
-    // so the answer is the retryable one whatever the body, never a terminal 422.
+    // The key is held without a live row: another request reserves it, a batch about to roll back
+    // past its lease, a takeover or a purge holds its expired row. Who holds it, and with which
+    // batch, is unknown, so the answer is the retryable one whatever the body, never a terminal 422.
     throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
   }
 
@@ -516,21 +530,20 @@ export class InviteMembers {
    * @description
    * Checks the replay record budget of the organization for a key without a live row, as one step
    * with its reservation: the reservations of the organization are serialized from here to the
-   * commit of the reservation, so concurrent new keys never take it past the budget. When no place
-   * is left, a row of the key committed by a request that reserved it before this one took the
-   * lock still answers as before (a replay, `409` or `422`), and a batch of the key still running
-   * past its lease answers the retryable `idempotency-request-in-progress`, whatever the body, as
-   * when the budget is not full (an expired reservation never decides a terminal answer);
-   * otherwise the batch answers `invitation-keyed-batch-limit-reached` and the key is not reserved.
-   * Nothing here waits on a batch. When another admission of the organization holds the lock, the
-   * key is read first, without a lock (`findStanding`): its record or its reservation answers at
-   * once as above, and only a key without any row waits for the lock (`busy`).
+   * commit of the reservation, so concurrent new keys never take it past the budget. Only
+   * reservations under a live lease count: one past its lease is abandoned, since its batch can no
+   * longer store its record. When no place is left, a live row of the key, read again in one
+   * statement (a request that went first may have reserved or recorded it), answers as before (a
+   * replay, `409` or `422`); otherwise the batch answers `invitation-keyed-batch-limit-reached`
+   * and the key is not reserved. When another admission of the organization holds the lock, the
+   * key's live row answers the same way at once, and a key without one waits for the lock
+   * (`busy`). Nothing here waits on a batch.
    *
    * @param {OrganizationsStore} store - The store of the transaction.
    * @param {KeyedBatch} batch - The scoped key and the canonical batch.
    * @param {number} budget - The replay record budget of the organization.
-   * @returns {Promise<InviteMembersOutput | null | 'busy'>} The stored outcome of the key, `null` once a
-   * place is left for it, or `busy` when another admission of the organization holds its lock.
+   * @returns {Promise<Admission>} The stored outcome of the key, `null` once a place is left for
+   * it, or `busy` when another admission of the organization holds its lock.
    * @throws {InvitationKeyedBatchLimitReachedError} When the organization holds `budget` keyed
    * batches.
    * @throws {OrganizationRefusal} `idempotency-request-in-progress` while a batch of the key runs.
@@ -539,32 +552,24 @@ export class InviteMembers {
     store: OrganizationsStore,
     batch: KeyedBatch,
     budget: number,
-  ): Promise<InviteMembersOutput | null | 'busy'> {
+  ): Promise<Admission> {
     if (!(await store.invitationBatchReplays.tryLockBudget(batch.key.organizationId))) {
-      // A key that already has a row needs no place: answer it rather than wait for the lock.
-      const standing: StoredInvitationBatch | null =
-        await store.invitationBatchReplays.findStanding(batch.key, batch.request);
-      return standing === null ? 'busy' : InviteMembers.answer(standing);
+      // A key that already has a live row needs no place: answer it rather than wait for the lock.
+      return (await InviteMembers.settle(store, batch)) ?? 'busy';
     }
-    let usage: KeyedInvitationBatchUsage = await store.invitationBatchReplays.usage(
+    const usage: KeyedInvitationBatchUsage = await store.invitationBatchReplays.usage(
       batch.key.organizationId,
       budget,
     );
-    if (usage.heldPastLease > 0 && !isKeyedInvitationBatchAvailable(budget, usage)) {
-      // A batch held past its lease may have rolled back between the reclaim and the count: read
-      // once more before refusing.
-      usage = await store.invitationBatchReplays.usage(batch.key.organizationId, budget);
-    }
     try {
       assertKeyedInvitationBatchAvailable(budget, usage);
       return null;
     } catch (error) {
-      // One read, one snapshot: a batch of the key that commits meanwhile is either still a
+      // One read, one snapshot: a batch of the key that commits meanwhile is either still a live
       // reservation here or already its record, never neither.
-      const standing: StoredInvitationBatch | null =
-        await store.invitationBatchReplays.findStanding(batch.key, batch.request);
-      if (standing !== null) {
-        return InviteMembers.answer(standing);
+      const meanwhile: InviteMembersOutput | null = await InviteMembers.settle(store, batch);
+      if (meanwhile !== null) {
+        return meanwhile;
       }
       throw error;
     }
@@ -618,11 +623,6 @@ export class InviteMembers {
       throw new OrganizationRefusal({ reason: 'organization-not-found' });
     }
     assertManagesOrganization(stored.actorRole);
-    if (stored.state === 'reserved' && !stored.live) {
-      // Past its lease, its batch still holds the key and may still commit: whatever the body,
-      // the answer is the retryable one, never a terminal 422.
-      throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
-    }
     if (!stored.sameRequest) {
       throw new InvitationBatchKeyReusedError();
     }
