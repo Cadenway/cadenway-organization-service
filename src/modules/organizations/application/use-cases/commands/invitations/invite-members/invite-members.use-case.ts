@@ -338,14 +338,19 @@ export class InviteMembers {
       return settled;
     }
     const leaseId: string = settled;
+    // Whether the deadline of the lease bounds the transaction: from then on, a statement the
+    // server cancels on those timeouts is the batch reaching its deadline.
+    const deadline: { bounded: boolean } = { bounded: false };
     try {
       return await this.unitOfWork.runInRequestOrganization(
         async (store: OrganizationsStore): Promise<InviteMembersOutput> => {
+          deadline.bounded = false;
           // The lease is the deadline of the batch, never renewed: the transaction may not outlive
           // it, and the record is stored only before it (`complete`).
           if (!(await store.invitationBatchReplays.bound(key, leaseId))) {
             throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
           }
+          deadline.bounded = true;
           const output: InviteMembersOutput = await InviteMembers.issue(store, input, {
             organization: await InviteMembers.authorize(store, input),
             addresses,
@@ -366,6 +371,11 @@ export class InviteMembers {
       );
     } catch (error) {
       await this.release(key, leaseId);
+      if (deadline.bounded && this.unitOfWork.wasCancelled(error)) {
+        // The batch reached the deadline of its lease and its transaction rolled back, as when
+        // `complete` refuses the record: nothing is stored, the same key may run again.
+        throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
+      }
       throw error;
     }
   }

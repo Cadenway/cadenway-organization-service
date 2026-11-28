@@ -523,6 +523,69 @@ describe('replay record budget of keyed invitation batches', () => {
     });
   });
 
+  it('answers 409 when the deadline of its lease cancels a statement of the batch, then runs its key again', async () => {
+    const organizationId: string = await organization();
+    // Barrier: before the batch bounds its transaction, its lease, as committed, comes within
+    // 6.5 s of its end, so the batch may run for about 1.5 s before the margin.
+    const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
+      bound: (...args: unknown[]) => Promise<unknown>;
+    };
+    const bound = prototype.bound;
+    const barrier = vi.spyOn(prototype, 'bound').mockImplementation(async function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      await stack.system(
+        `update invitation_batch_replays
+           set expires_at = clock_timestamp() + interval '6.5 seconds'
+           where organization_id = $1 and key_digest = $2`,
+        [organizationId, digestOf('members-page-waiting')],
+      );
+      return bound.apply(this, args);
+    });
+    // The sender allowance lock stays taken, so the batch waits on it past its deadline.
+    const sender: pg.PoolClient = await stack.migrator.connect();
+    let waited: Response;
+    let elapsed: number;
+    try {
+      await sender.query('begin');
+      await sender.query(
+        `select pg_advisory_xact_lock(hashtextextended('invitation-sender:' || $1::uuid::text, 0))`,
+        [ines.id],
+      );
+      const started: number = performance.now();
+      waited = await invite(organizationId, {
+        key: 'members-page-waiting',
+        emails: ['lucie.bernard@exemple.fr'],
+      });
+      elapsed = performance.now() - started;
+    } finally {
+      barrier.mockRestore();
+      await sender.query('rollback');
+      sender.release();
+    }
+
+    // The server cancelled the wait on the deadline the batch set: a retryable 409, not a 500,
+    // within about the time the lease left, and nothing of the batch is stored.
+    expect(waited.status).toBe(409);
+    expect(waited.body).toMatchObject({ code: 'idempotency.request-in-progress' });
+    expect(elapsed).toBeGreaterThan(1_000);
+    expect(elapsed).toBeLessThan(4_000);
+    expect(await effects(organizationId)).toEqual({
+      invitations: 0,
+      emails: 0,
+      events: 0,
+      replays: 0,
+    });
+
+    const retried: Response = await invite(organizationId, {
+      key: 'members-page-waiting',
+      emails: ['lucie.bernard@exemple.fr'],
+    });
+    expect(retried.status).toBe(200);
+    expect(retried.body).toMatchObject({ invitations: [{ outcome: 'invited' }] });
+  });
+
   it('never counts a reservation past its lease, even while a transaction still holds its row', async () => {
     const organizationId: string = await organization();
     await held(organizationId, 'committed', [600, 1_200]);

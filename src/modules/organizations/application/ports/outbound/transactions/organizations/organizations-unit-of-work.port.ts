@@ -64,5 +64,20 @@ export interface OrganizationsUnitOfWork {
     work: (store: OrganizationsStore) => Promise<TResult>,
     options?: UnitOfWorkOptions,
   ): Promise<TResult>;
+
+  /**
+   * Method wasCancelled
+   *
+   * @description
+   * Whether `error` rejected a unit of work because the database cancelled one of its statements
+   * on a timeout of the transaction (`statement_timeout`, or the end of the session on
+   * `idle_in_transaction_session_timeout`) while the work ran, before any commit was asked for:
+   * the transaction is then rolled back. A failure of the commit itself, whose outcome may be
+   * unknown, is never one.
+   *
+   * @param {unknown} error - What a unit of work rejected with.
+   * @returns {boolean} `true` for such a cancellation.
+   */
+  wasCancelled(error: unknown): boolean;
   // #endregion
 }

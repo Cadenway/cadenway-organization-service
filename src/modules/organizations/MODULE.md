@@ -296,8 +296,9 @@ deploy the gateway release with Cadenway/cadenway-api-gateway#60, which relays i
 The budget is enforced only while `INVITATION_BATCH_BUDGET_ENFORCED` is `true` (default `false`,
 in `.env.example` and `deploy/compose.yaml`): off, keyed batches take no budget lock, count
 nothing and never answer this code, exactly as before the budget. Enable it only once every
-serving gateway relays the code, since an older gateway turns it into a `503`; disable it before
-rolling the gateway back.
+serving gateway relays the code, since an older gateway turns it into a `503`, and once no
+replica of a release older than the lease deadline serves writes (see Decisions); disable it
+before rolling the gateway, or this service below that release, back.
 
 ### Rollout and rollback of idempotent batches
 
@@ -696,7 +697,12 @@ The Search readers open their snapshots directly with the kit's transaction runn
   while `clock_timestamp()` is still the margin or more before the lease's end: otherwise the
   whole transaction rolls back and the request answers the retryable
   `409 idempotency.request-in-progress`, the answer for a lost lease, so the client may retry the
-  same key, which runs again. The invitations, their ledger entries, their `invitation.issued.v1`
+  same key, which runs again. A statement the server cancels on those timeouts (`57014`, or
+  `25P03` when the session ends idle in its transaction) while the work runs, before any commit,
+  answers the same `409`: the unit of work reports it (`wasCancelled`) only when the error came
+  from the work, so the transaction is known to be rolled back, and only once the batch bounded
+  its transaction; a cancellation elsewhere, a failure of the commit and any other database error
+  stay an internal error. The invitations, their ledger entries, their `invitation.issued.v1`
   outbox rows and the record commit together, and any failure rolls them all back. A batch that
   does not commit, a refusal such as a `429` included, then deletes its reservation in a third
   transaction, best effort, so the key runs again at once; the end of the lease frees it
@@ -874,11 +880,24 @@ Any failure rolls back the business rows and the outbox rows together
   its lease, which no batch can still commit. A row past its lease that another transaction
   still holds (a batch about to roll back, a purge) keeps the per-key step's immediate retryable
   `409`, unchanged, because its row cannot be taken over until that transaction ends.
-- The bound on overshoot is the commit itself: a record is written at least 5 s before the end
-  of its lease, so it can land after the lease only if the commit of the batch's transaction
-  takes longer than that margin, a database stall. An admission that runs in that window does not
-  count the reservation (its lease has ended) and may admit one key more than the budget, one per
-  such stalled commit, until a record expires.
+- The bound on overshoot is the commit itself, kept as a documented residual rather than closed:
+  the record's `UPDATE` is the batch's last statement and runs only while the lease, as
+  committed, has 5 s or more to run; until the commit is visible, every other snapshot still sees
+  the reservation with that lease, so a reservation goes uncounted while its record may still
+  land only if the time from that statement to the commit becoming visible (the service's
+  round trip and the server's commit) exceeds the margin, a database stall. An admission in that
+  window may admit one key more than the budget, one per such stalled commit, until a record
+  expires. Moving `expires_at` forward in that same `UPDATE` would not help, since no other
+  snapshot sees it before the commit; counting expired reservations whose row is locked would
+  count batches about to roll back and purges too, the ambiguity this design removed; and a
+  commit's duration cannot be bounded from the client (the server does not cancel a commit in
+  its critical section), so any mechanism keeps some such window.
+- Enabling `INVITATION_BATCH_BUDGET_ENFORCED` must also wait until every replica that serves
+  writes runs a release with the lease deadline (this one or later): a release before the budget
+  admits keys without counting them, and the releases between the budget and the deadline renew
+  a reservation's lease and may commit its record past it, which a counting replica would not
+  see as running. During a rolling upgrade, keep the switch off until the last such replica is
+  gone.
 - Abandoned reservations are still deleted by the admission (ten deletes of a budget at most,
   committed with it, a refusal included), only to keep the table small between two ticks of the
   purge job: the count never depends on them.

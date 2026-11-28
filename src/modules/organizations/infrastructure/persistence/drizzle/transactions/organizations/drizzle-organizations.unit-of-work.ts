@@ -19,6 +19,7 @@ import { DrizzleInvitationEmailRepository } from '../../repositories/invitations
 import { DrizzleInvitationRepository } from '../../repositories/invitations/drizzle-invitation.repository.js';
 import { DrizzleMemberRepository } from '../../repositories/members/drizzle-member.repository.js';
 import { DrizzleOrganizationRepository } from '../../repositories/organizations/drizzle-organization.repository.js';
+import { isStatementCancelled } from '../../mappers/postgres/statement-cancelled.mapper.js';
 
 /**
  * Interface TransactionRunner
@@ -110,6 +111,18 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    * @readonly
    */
   private readonly relay: OutboxRelay;
+
+  /**
+   * Property cancellations
+   *
+   * @description
+   * The errors that rejected a unit of work on a statement the server cancelled before any
+   * commit, held weakly so they go with the request that caught them.
+   *
+   * @type {WeakSet<object>}
+   * @readonly
+   */
+  private readonly cancellations: WeakSet<object> = new WeakSet<object>();
   // #endregion
 
   // #region Constructor
@@ -139,6 +152,20 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
   // #endregion
 
   // #region Methods
+  /**
+   * Method wasCancelled
+   *
+   * @description
+   * Whether `error` rejected a unit of work of this instance on a statement the server cancelled
+   * on a timeout of the transaction, before any commit (`runWith`).
+   *
+   * @param {unknown} error - What a unit of work rejected with.
+   * @returns {boolean} `true` for such a cancellation.
+   */
+  public wasCancelled(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && this.cancellations.has(error);
+  }
+
   /**
    * Method runInRequestOrganization
    *
@@ -206,7 +233,10 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    *
    * @description
    * Runs `work` with the store of one transaction of a runner, then wakes the relay when the work
-   * appended events.
+   * appended events. A statement of the work that the server cancelled on a timeout of the
+   * transaction (`57014`, `25P03`) is remembered for `wasCancelled`: it failed the work
+   * before any commit was asked for, so the transaction is rolled back. A failure of the commit
+   * itself, whose outcome may be unknown, and every other error pass through unchanged.
    *
    * @param {TransactionRunner} runner - The runner.
    * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
@@ -219,22 +249,37 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
     options: UnitOfWorkOptions,
   ): Promise<TResult> {
     const appends: { count: number } = { count: 0 };
-    const result: TResult = await runner.run(
-      (transaction: TransactionScope): Promise<TResult> =>
-        work({
-          organizations: new DrizzleOrganizationRepository(transaction.db),
-          members: new DrizzleMemberRepository(transaction.db),
-          seatEntitlements: new DrizzleSeatEntitlementRepository(transaction.db),
-          invitations: new DrizzleInvitationRepository(transaction.db),
-          invitationEmails: new DrizzleInvitationEmailRepository(transaction.db),
-          invitationBatchReplays: new DrizzleInvitationBatchReplayRepository(transaction.db),
-          directory: new DrizzleDirectoryRepository(transaction.db),
-          events: new OutboxOrganizationEvents(transaction, this.outbox, (): void => {
-            appends.count += 1;
-          }),
-        }),
-      options,
-    );
+    // Whether the last attempt failed inside the work, before any commit was asked for: only then
+    // is a cancellation of the server known to have rolled the transaction back.
+    const attempt: { failedInWork: boolean } = { failedInWork: false };
+    let result: TResult;
+    try {
+      result = await runner.run(async (transaction: TransactionScope): Promise<TResult> => {
+        attempt.failedInWork = false;
+        try {
+          return await work({
+            organizations: new DrizzleOrganizationRepository(transaction.db),
+            members: new DrizzleMemberRepository(transaction.db),
+            seatEntitlements: new DrizzleSeatEntitlementRepository(transaction.db),
+            invitations: new DrizzleInvitationRepository(transaction.db),
+            invitationEmails: new DrizzleInvitationEmailRepository(transaction.db),
+            invitationBatchReplays: new DrizzleInvitationBatchReplayRepository(transaction.db),
+            directory: new DrizzleDirectoryRepository(transaction.db),
+            events: new OutboxOrganizationEvents(transaction, this.outbox, (): void => {
+              appends.count += 1;
+            }),
+          });
+        } catch (error) {
+          attempt.failedInWork = true;
+          throw error;
+        }
+      }, options);
+    } catch (error) {
+      if (attempt.failedInWork && error instanceof Error && isStatementCancelled(error)) {
+        this.cancellations.add(error);
+      }
+      throw error;
+    }
     if (appends.count > 0) {
       this.relay.wake();
     }

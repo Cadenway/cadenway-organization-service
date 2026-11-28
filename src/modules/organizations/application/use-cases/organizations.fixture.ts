@@ -200,6 +200,12 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
   /** How many next attempts at the admission lock find it held by another admission. */
   public busyReservationLocks: number = 0;
 
+  /** How many next waits for the sender allowance lock the server cancels on a timeout. */
+  public cancelSenderLocks: number = 0;
+
+  /** The errors of statements the fake database cancelled. */
+  private readonly cancellations: WeakSet<Error> = new WeakSet<Error>();
+
   /** Runs right before a batch stores its record, as a slow batch reaching its deadline would. */
   public beforeComplete: (() => void) | null = null;
 
@@ -219,6 +225,11 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
         ? null
         : EmailAddress.parse(user.email),
     );
+  }
+
+  /** Whether an error is a statement the fake database cancelled before any commit. */
+  public wasCancelled(error: unknown): boolean {
+    return error instanceof Error && this.cancellations.has(error);
   }
 
   /** Runs the work on a copy of the data, committed when it resolves. */
@@ -837,6 +848,13 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           });
         },
         lockSenderUsage: (senderId: string, windowStart: Date): Promise<InvitationEmailUsage> => {
+          if (this.cancelSenderLocks > 0) {
+            // The server cancels the wait for the lock on a timeout of the transaction.
+            this.cancelSenderLocks -= 1;
+            const cancelled: Error = new Error('canceling statement due to statement timeout');
+            this.cancellations.add(cancelled);
+            return Promise.reject(cancelled);
+          }
           tables.senderEmails = tables.senderEmails.filter(
             (entry) => entry.senderId !== senderId || entry.sentAt > windowStart,
           );
