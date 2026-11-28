@@ -595,13 +595,21 @@ describe('replay record budget of keyed invitation batches', () => {
     };
     const bound = prototype.bound;
     let governed: unknown;
+    let settings: Record<string, string> | undefined;
     const barrier = vi.spyOn(prototype, 'bound').mockImplementation(async function (
       this: unknown,
       ...args: unknown[]
     ) {
-      const { db } = this as { db: { execute: (query: SQL) => Promise<unknown> } };
+      const { db } = this as {
+        db: { execute: (query: SQL) => Promise<{ rows: Record<string, string>[] }> };
+      };
       await db.execute(sql`set local statement_timeout = '1s'`);
       governed = await bound.apply(this, args);
+      const read = await db.execute(
+        sql`select current_setting('statement_timeout') as statement,
+          current_setting('idle_in_transaction_session_timeout') as idle`,
+      );
+      settings = read.rows[0];
       return governed;
     });
     const sender: pg.PoolClient = await stack.migrator.connect();
@@ -622,7 +630,9 @@ describe('replay record budget of keyed invitation batches', () => {
       sender.release();
     }
 
-    expect(governed).toEqual({ governsStatements: false, governsIdle: true });
+    // The role's shorter statement timeout is kept, and caps the idle timeout as well.
+    expect(governed).toEqual({ governsStatements: false, governsIdle: false });
+    expect(settings).toEqual({ statement: '1s', idle: '1s' });
     // The statement timeout of the role cancelled the wait: the database error stays visible.
     expect(waited.status).toBe(500);
     expect(await effects(organizationId)).toEqual({
@@ -636,6 +646,66 @@ describe('replay record budget of keyed invitation batches', () => {
       emails: ['lucie.bernard@exemple.fr'],
     });
     expect(retried.status).toBe(200);
+  });
+
+  it('ends a batch that pauses before COMMIT past its lease, so it never commits over budget', async () => {
+    const organizationId: string = await organization();
+    await held(organizationId, 'committed', [600, 1_200]);
+    // Barrier: the record is written 5.5 s before the end of the lease, within the margin, then
+    // the service pauses before COMMIT past the lease's end, while another key seeks the last place.
+    const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
+      complete: (...args: unknown[]) => Promise<unknown>;
+    };
+    const complete = prototype.complete;
+    let pending: Promise<Response> | undefined;
+    const barrier = vi.spyOn(prototype, 'complete').mockImplementationOnce(async function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      await stack.system(
+        `update invitation_batch_replays
+           set expires_at = clock_timestamp() + interval '5.5 seconds'
+           where organization_id = $1 and key_digest = $2`,
+        [organizationId, digestOf('members-page-paused')],
+      );
+      const done: unknown = await complete.apply(this, args);
+      await new Promise<void>((resolve) => setTimeout(resolve, 6_000));
+      // Past the lease, the other key is admitted (its batch then waits for the allowance lock
+      // of the organization); only then would the paused batch send its COMMIT.
+      pending = invite(organizationId, { key: 'members-page-other' });
+      for (let poll = 0; poll < 100; poll += 1) {
+        const reserved = await stack.system(
+          `select 1 from invitation_batch_replays where organization_id = $1 and key_digest = $2`,
+          [organizationId, digestOf('members-page-other')],
+        );
+        if (reserved.length > 0) break;
+        await new Promise<void>((resolve) => setTimeout(resolve, 30));
+      }
+      return done;
+    });
+    let paused: Response;
+    let other: Response | undefined;
+    try {
+      paused = await invite(organizationId, { key: 'members-page-paused' });
+      other = await pending;
+    } finally {
+      barrier.mockRestore();
+    }
+
+    // The session of the paused batch ended on the idle timeout its record set, at the end of
+    // its lease: its COMMIT failed, nothing of it is stored, and the other key took the place.
+    expect(other?.status).toBe(200);
+    expect(paused.status).toBeGreaterThanOrEqual(500);
+    const records = await stack.system<{ key_digest: string }>(
+      `select key_digest from invitation_batch_replays
+       where organization_id = $1 and state = 'committed'`,
+      [organizationId],
+    );
+    expect(records).toHaveLength(BUDGET);
+    expect(records.map((record) => record.key_digest)).not.toContain(
+      digestOf('members-page-paused'),
+    );
+    expect(records.map((record) => record.key_digest)).toContain(digestOf('members-page-other'));
   });
 
   it('never counts a reservation past its lease, even while a transaction still holds its row', async () => {

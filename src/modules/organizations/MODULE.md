@@ -691,19 +691,26 @@ The Search readers open their snapshots directly with the kit's transaction runn
   renewed. The second transaction first reads that lease as committed, without a lock, and sets
   its `statement_timeout` and `idle_in_transaction_session_timeout` to the time left before the
   lease's end less a 5 s margin (`INVITATION_BATCH_COMMIT_MARGIN_MS`), each never above the
-  session's own value, and reports for each whether the lease or the role governs it; with no
-  time left it answers the retryable `409`. It then runs the batch
+  session's own limits (the idle timeout never above its `statement_timeout` either, so a stalled
+  batch idles no longer than a statement may run, 10 s with the role's defaults), and reports for
+  each whether the lease or the role governs it; with no time left it answers the retryable
+  `409`. It then runs the batch
   as without a key, deletes at most 10 other expired rows of the organization, never its own, and
   last turns the reservation into its record by its `lease_id`, in a statement that writes it only
-  while `clock_timestamp()` is still the margin or more before the lease's end: otherwise the
+  while `clock_timestamp()` is still the margin or more before the lease's end, and which, in the
+  same statement, caps the idle timeout of the rest of the transaction at the time the lease
+  leaves, so a pause before COMMIT past the lease's end ends the session and rolls the batch back
+  rather than commit it late (`tests/keyed-invitation-batch-budget.int-spec.ts`): otherwise the
   whole transaction rolls back and the request answers the retryable
   `409 idempotency.request-in-progress`, the answer for a lost lease, so the client may retry the
   same key, which runs again. A statement the server cancels on one of those timeouts while the
   work runs, before any commit, answers the same `409`, but only where the lease governs that
   timeout: the unit of work reports which timeout cancelled it (`timeoutOf`: `statement` for a
   `57014` whose message is PostgreSQL's `canceling statement due to statement timeout`, `idle`
-  for `25P03`) only when the error came from the work, so the transaction is known to be rolled
-  back. A timeout the role governs (shorter than the lease allows), an explicit cancel
+  for `25P03`) only when the error is the very one the work of the last attempt threw, so the
+  transaction is known to be rolled back; a failure of a retry's setup or of the commit is never
+  attributed to an earlier attempt's work, and the lease's report is cleared before each
+  attempt's `bound`. A timeout the role governs (shorter than the lease allows), an explicit cancel
   (`pg_cancel_backend`, also `57014`), a failure of the commit and any other database error stay
   an internal error. Known limit: when the session ends on its idle timeout between two
   statements, `pg` reports the next statement as a lost connection without the `25P03`, and the
@@ -892,8 +899,11 @@ Any failure rolls back the business rows and the outbox rows together
   the record's `UPDATE` is the batch's last statement and runs only while the lease, as
   committed, has 5 s or more to run; until the commit is visible, every other snapshot still sees
   the reservation with that lease, so a reservation goes uncounted while its record may still
-  land only if the time from that statement to the commit becoming visible (the service's
-  round trip and the server's commit) exceeds the margin, a database stall. An admission in that
+  land only if the commit becomes visible after the lease's end. The same statement caps the idle
+  timeout at the time the lease leaves, so a COMMIT that the service sends late never reaches the
+  server: its session ends first and the batch rolls back. What remains is a COMMIT that reaches
+  the server before the lease's end but that the server makes visible after it, a database
+  stall. An admission in that
   window may admit one key more than the budget, one per such stalled commit, until a record
   expires. Moving `expires_at` forward in that same `UPDATE` would not help, since no other
   snapshot sees it before the commit; counting expired reservations whose row is locked would

@@ -600,9 +600,10 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * @description
    * Reads, without a lock, the lease of `leaseId` as its reservation committed it, and bounds the
    * rest of the batch's transaction by it: `statement_timeout` and
-   * `idle_in_transaction_session_timeout` each become the shorter of the time left before the
-   * lease's end less `INVITATION_BATCH_COMMIT_MARGIN_MS` and the session's own value (`0`, none,
-   * leaves the lease's), and it reports which of the two governs each. A statement or a pause that
+   * `idle_in_transaction_session_timeout` each become the shortest of the time left before the
+   * lease's end less `INVITATION_BATCH_COMMIT_MARGIN_MS` and the session's own limits (`0`, none):
+   * its `statement_timeout` for statements, both its `statement_timeout` and its idle timeout for
+   * pauses; it reports whether the lease is that shortest for each. A statement or a pause that
    * would run past it ends the transaction on the server, which rolls the batch back.
    * (`transaction_timeout`, which PostgreSQL arms when a transaction starts, is not re-armed by a
    * change inside it, so it cannot carry this deadline.)
@@ -637,13 +638,19 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
     if (row === undefined || row.left_ms <= 0) {
       return null;
     }
-    // A role's timeout of 0 is none: the lease always governs then.
-    const governsStatements: boolean = row.statement_ms === 0 || row.left_ms <= row.statement_ms;
-    const governsIdle: boolean = row.idle_ms === 0 || row.left_ms <= row.idle_ms;
-    const statementTimeout: string = String(
-      Math.floor(governsStatements ? row.left_ms : row.statement_ms),
+    // A role's timeout of 0 is none. The idle timeout keeps the role's statement timeout as a
+    // ceiling too, so a stalled batch never idles longer than one of its statements may run.
+    const statementCeiling: number = row.statement_ms === 0 ? Infinity : row.statement_ms;
+    const idleCeiling: number = Math.min(
+      statementCeiling,
+      row.idle_ms === 0 ? Infinity : row.idle_ms,
     );
-    const idleTimeout: string = String(Math.floor(governsIdle ? row.left_ms : row.idle_ms));
+    const governsStatements: boolean = row.left_ms <= statementCeiling;
+    const governsIdle: boolean = row.left_ms <= idleCeiling;
+    const statementTimeout: string = String(
+      Math.floor(governsStatements ? row.left_ms : statementCeiling),
+    );
+    const idleTimeout: string = String(Math.floor(governsIdle ? row.left_ms : idleCeiling));
     await this.db.execute(
       sql`select set_config('statement_timeout', ${statementTimeout}, true),
         set_config('idle_in_transaction_session_timeout', ${idleTimeout}, true)`,
@@ -659,8 +666,10 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * the key itself, then turns the reservation of `leaseId` into the record, replayed for 24 hours
    * from the database's `clock_timestamp()`, last, and only while that clock is still
    * `INVITATION_BATCH_COMMIT_MARGIN_MS` or more before the end of the lease as the reservation
-   * committed it: the batch never commits its record after its visible lease, short of a commit
-   * that itself takes longer than the margin.
+   * committed it; in the same statement, the idle timeout of the rest of the transaction becomes
+   * at most the time the lease leaves, so the session ends, rolling the batch back, if COMMIT
+   * does not arrive before the lease's end. The batch never commits its record after its
+   * visible lease, short of a commit that the server itself takes longer to process.
    *
    * @param {InvitationBatchReplayKey} key - The scoped key.
    * @param {string} leaseId - The lease the batch holds.
@@ -674,26 +683,41 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
     replay: InvitationBatchReplay,
   ): Promise<boolean> {
     await this.db.execute(inlinePurgeOf(key.organizationId, key));
-    const rows: { readonly keyDigest: string }[] = await this.db
-      .update(invitationBatchReplays)
-      .set({
-        state: 'committed',
-        leaseId: null,
-        requestDigest: digestOf(replay.request.canonical),
-        outcome: replay.invitations,
-        expiresAt: sql`${REPLAY_CLOCK} + ${REPLAY_WINDOW}`,
-      })
-      .where(
-        and(
-          keyOf(key),
-          eq(invitationBatchReplays.state, 'reserved'),
-          eq(invitationBatchReplays.leaseId, leaseId),
-          // The lease as committed: no statement of this transaction changes it.
-          sql`${REPLAY_CLOCK} <= ${invitationBatchReplays.expiresAt} - ${COMMIT_MARGIN}`,
-        ),
-      )
-      .returning({ keyDigest: invitationBatchReplays.keyDigest });
-    return rows.length === 1;
+    // One statement: read the lease as committed (no statement of this transaction changes it),
+    // write the record only while the lease keeps the margin, and then cap the idle timeout of
+    // the rest of the transaction at the time the lease leaves, so a pause before COMMIT ends
+    // the session, and rolls the batch back, before the lease ends.
+    const result = await this.db.execute<{ done: number }>(
+      sql`with lease as materialized (
+          select expires_at from ${invitationBatchReplays}
+          where organization_id = ${key.organizationId}::uuid
+            and actor_user_id = ${key.actorUserId}::uuid
+            and key_digest = ${digestOf(key.key)}
+            and state = 'reserved' and lease_id = ${leaseId}::uuid
+            and ${REPLAY_CLOCK} <= expires_at - ${COMMIT_MARGIN}),
+        done as (
+          update ${invitationBatchReplays} as replay
+          set state = 'committed', lease_id = null,
+              request_digest = ${digestOf(replay.request.canonical)},
+              outcome = ${JSON.stringify(replay.invitations)}::jsonb,
+              expires_at = ${REPLAY_CLOCK} + ${REPLAY_WINDOW}
+          from lease
+          where replay.organization_id = ${key.organizationId}::uuid
+            and replay.actor_user_id = ${key.actorUserId}::uuid
+            and replay.key_digest = ${digestOf(key.key)}
+            and replay.state = 'reserved' and replay.lease_id = ${leaseId}::uuid
+          returning 1)
+        select (select count(*)::int from done) as done,
+          case when exists (select 1 from done) then set_config(
+            'idle_in_transaction_session_timeout',
+            greatest(1, least(
+              floor(extract(epoch from ((select expires_at from lease) - ${REPLAY_CLOCK})) * 1000),
+              coalesce(nullif((select setting::float8 from pg_settings
+                               where name = 'idle_in_transaction_session_timeout'), 0),
+                       'infinity'::float8)))::bigint::text,
+            true) end as idle`,
+    );
+    return (result.rows[0]?.done ?? 0) === 1;
   }
 
   /**
