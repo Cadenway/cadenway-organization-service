@@ -49,6 +49,25 @@ export function keyedInvitationBatchStoredToRead(budget: number, running: number
 }
 
 /**
+ * Function isKeyedInvitationBatchAvailable
+ *
+ * @description
+ * Whether a keyed batch with a new key has a place left (`assertKeyedInvitationBatchAvailable`
+ * refuses it otherwise).
+ *
+ * @param {number} budget - The replay record budget, `1` or more.
+ * @param {KeyedInvitationBatchUsage} usage - What the organization holds, read up to the budget.
+ * @returns {boolean} `true` when the organization holds fewer than `budget` keyed batches.
+ */
+export function isKeyedInvitationBatchAvailable(
+  budget: number,
+  usage: KeyedInvitationBatchUsage,
+): boolean {
+  const needed: number = keyedInvitationBatchStoredToRead(budget, usage.running);
+  return needed > 0 && usage.newestStoredExpiries.length < needed;
+}
+
+/**
  * Function assertKeyedInvitationBatchAvailable
  *
  * @description

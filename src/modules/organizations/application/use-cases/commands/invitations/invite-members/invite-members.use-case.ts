@@ -4,6 +4,7 @@ import type { Organization } from '../../../../../domain/aggregates/organization
 import { distinctAddresses } from '../../../../../domain/policies/invitations/invitation-batch.policy.js';
 import {
   assertKeyedInvitationBatchAvailable,
+  isKeyedInvitationBatchAvailable,
   KEYED_INVITATION_BATCH_BUDGET,
 } from '../../../../../domain/policies/invitations/keyed-invitation-batch-budget.policy.js';
 import {
@@ -438,10 +439,15 @@ export class InviteMembers {
     budget: number,
   ): Promise<InviteMembersOutput | null> {
     await store.invitationBatchReplays.lockReservations(batch.key.organizationId);
-    const usage: KeyedInvitationBatchUsage = await store.invitationBatchReplays.usage(
+    let usage: KeyedInvitationBatchUsage = await store.invitationBatchReplays.usage(
       batch.key.organizationId,
       budget,
     );
+    if (usage.heldPastLease > 0 && !isKeyedInvitationBatchAvailable(budget, usage)) {
+      // A batch held past its lease may have rolled back between the reclaim and the count: read
+      // once more before refusing.
+      usage = await store.invitationBatchReplays.usage(batch.key.organizationId, budget);
+    }
     try {
       assertKeyedInvitationBatchAvailable(budget, usage);
       return null;

@@ -6,6 +6,7 @@ import type { KeyedInvitationBatchUsage } from '../../value-objects/invitations/
 import { INVITATION_BATCH_LEASE_MS } from './invitation-batch-replay.policy.js';
 import {
   assertKeyedInvitationBatchAvailable,
+  isKeyedInvitationBatchAvailable,
   KEYED_INVITATION_BATCH_BUDGET,
   KEYED_INVITATION_BATCH_RUNNING_DELAY_MS,
   keyedInvitationBatchStoredToRead,
@@ -44,6 +45,7 @@ function readUpTo(
   const counted: number = Math.min(running, budget);
   return {
     running: counted,
+    heldPastLease: 0,
     newestStoredExpiries: [...stored]
       .sort((left: Date, right: Date) => right.getTime() - left.getTime())
       .slice(0, keyedInvitationBatchStoredToRead(budget, counted)),
@@ -122,7 +124,9 @@ describe('replay record budget of keyed invitation batches', () => {
     'admits only below the budget, and otherwise answers the (count - budget + 1)-th oldest expiry',
     (budget: number, running: number, minutes: number[]) => {
       const stored: Date[] = minutes.map(expiringIn);
-      const refusal: unknown = refusalOf(budget, readUpTo(budget, running, stored));
+      const usage: KeyedInvitationBatchUsage = readUpTo(budget, running, stored);
+      const refusal: unknown = refusalOf(budget, usage);
+      expect(isKeyedInvitationBatchAvailable(budget, usage)).toBe(refusal === null);
       const count: number = running + stored.length;
 
       if (count < budget) {

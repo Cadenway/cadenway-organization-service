@@ -693,7 +693,11 @@ The Search readers open their snapshots directly with the kit's transaction runn
   fewer, every reservation past its lease left is held. Then it counts in one statement, read up
   to the budget, the remaining reservations, live or held, by the same partial index, and the
   expiries of its newest records, backward by
-  `invitation_batch_replays_organization_expiry_index`; only then, within the budget, the 100 ms
+  `invitation_batch_replays_organization_expiry_index`. The reclaim and the count judge every
+  lease and expiry at one instant, read once on the database clock at the start of the step and
+  passed to both statements. When the count found the budget full with reservations past their
+  lease among it, a holder may have rolled back between the reclaim and the count, so the step
+  (reclaim and count) runs once more and its second result decides. Only then, within the budget, the 100 ms
   `lock_timeout` and the per-key lock of the reservation follow. A full budget reads the key's row
   once more, in one statement under the lock (`findStanding`): its live record answers as a replay
   does (`200`, `403`, `404` or `422`), its reservation, live or held past its lease, the `409`

@@ -23,6 +23,18 @@ export interface KeyedInvitationBatchUsage {
   readonly running: number;
 
   /**
+   * Property heldPastLease
+   *
+   * @description
+   * Of `running`, the reservations past their lease at `readAt` that a batch still held when they
+   * were reclaimed: a holder may have rolled back since, so a refusal they decide is read again.
+   *
+   * @type {number}
+   * @readonly
+   */
+  readonly heldPastLease: number;
+
+  /**
    * Property newestStoredExpiries
    *
    * @description

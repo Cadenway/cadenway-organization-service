@@ -717,6 +717,10 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           );
           return Promise.resolve({
             running,
+            heldPastLease: rows.filter(
+              (entry: StoredReplay) =>
+                entry.state === 'reserved' && entry.expiresAt.getTime() <= now.getTime(),
+            ).length,
             newestStoredExpiries: rows
               .filter(
                 (entry: StoredReplay) =>

@@ -14,6 +14,7 @@ import { PURGE_INVITATION_BATCH_REPLAYS_QUEUE } from '../src/config/job-queues.j
 import { distinctAddresses } from '../src/modules/organizations/domain/policies/invitations/invitation-batch.policy.js';
 import { InvitationBatchRequest } from '../src/modules/organizations/domain/value-objects/invitations/invitation-batch-request.value-object.js';
 import {
+  DrizzleInvitationBatchReplayRepository,
   keyedBatchUsageOf,
   reclaimedReservationsOf,
 } from '../src/modules/organizations/infrastructure/persistence/drizzle/repositories/invitations/drizzle-invitation-batch-replay.repository.js';
@@ -496,45 +497,80 @@ describe('replay record budget of keyed invitation batches', () => {
     expect(await effects(organizationId)).toMatchObject({ replays: BUDGET });
   });
 
-  it('answers a retry of a batch that commits during the full-budget check with its replay or 409, never 429', async () => {
-    for (let round = 0; round < 5; round += 1) {
-      const organizationId: string = await organization();
-      await held(organizationId, 'committed', [600, 1_200]);
-      const holder: pg.PoolClient = await runningPastItsLease(
-        organizationId,
-        'members-page-running',
-      );
-      let retry: Response;
-      try {
-        const committing: Promise<void> = (async (): Promise<void> => {
-          await holder.query(
-            `update invitation_batch_replays
+  it('replays a batch that commits after its retry missed the replay and counted it as running', async () => {
+    const organizationId: string = await organization();
+    await held(organizationId, 'committed', [600, 1_200]);
+    const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-running');
+    // Barrier: the batch commits its record right after the retry's first count, which found it
+    // running past its lease and the budget full, before the retry reads its key again.
+    const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
+      usage: (...args: unknown[]) => Promise<unknown>;
+    };
+    const usage = prototype.usage;
+    let committed = false;
+    const barrier = vi.spyOn(prototype, 'usage').mockImplementation(async function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      const counted = await usage.apply(this, args);
+      if (!committed) {
+        committed = true;
+        expect(counted).toMatchObject({ running: 1, heldPastLease: 1 });
+        await holder.query(
+          `update invitation_batch_replays
              set state = 'committed', lease_id = null, outcome = '[]'::jsonb,
                  expires_at = clock_timestamp() + interval '24 hours'
              where organization_id = $1 and key_digest = $2`,
-            [organizationId, digestOf('members-page-running')],
-          );
-          await holder.query('commit');
-        })();
-        [retry] = await Promise.all([
-          invite(organizationId, { key: 'members-page-running' }),
-          committing,
-        ]);
-      } finally {
-        holder.release();
+          [organizationId, digestOf('members-page-running')],
+        );
+        await holder.query('commit');
       }
-
-      if (retry.status === 200) {
-        expect(retry.body).toEqual({ invitations: [] });
-      } else {
-        expect(retry.status).toBe(409);
-        expect(retry.body).toMatchObject({ code: 'idempotency.request-in-progress' });
-      }
-      // Once it committed, the retry replays it.
-      const replayed: Response = await invite(organizationId, { key: 'members-page-running' });
-      expect(replayed.status).toBe(200);
-      expect(replayed.body).toEqual({ invitations: [] });
+      return counted;
+    });
+    let retry: Response;
+    try {
+      retry = await invite(organizationId, { key: 'members-page-running' });
+    } finally {
+      barrier.mockRestore();
+      holder.release();
     }
+
+    expect(committed).toBe(true);
+    expect(retry.status).toBe(200);
+    expect(retry.body).toEqual({ invitations: [] });
+  });
+
+  it('reads the budget again when a batch held past its lease rolls back during the count', async () => {
+    const organizationId: string = await organization();
+    await held(organizationId, 'committed', [600, 1_200]);
+    const holder: pg.PoolClient = await runningPastItsLease(organizationId, 'members-page-running');
+    // Barrier: the batch rolls back after the reclaim skipped its row and before the count.
+    const prototype = DrizzleInvitationBatchReplayRepository.prototype as unknown as {
+      count: (...args: unknown[]) => Promise<unknown>;
+    };
+    const count = prototype.count;
+    let rolledBack = false;
+    const barrier = vi.spyOn(prototype, 'count').mockImplementation(async function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      if (!rolledBack) {
+        rolledBack = true;
+        await holder.query('rollback');
+      }
+      return count.apply(this, args);
+    });
+    let admitted: Response;
+    try {
+      admitted = await invite(organizationId, { key: 'members-page-new' });
+    } finally {
+      barrier.mockRestore();
+      holder.release();
+    }
+
+    expect(rolledBack).toBe(true);
+    expect(admitted.status).toBe(200);
+    expect(await effects(organizationId)).toMatchObject({ replays: BUDGET });
   });
 
   it('never counts abandoned reservations, however many past one budget, and keeps their cleanup', async () => {
@@ -622,14 +658,15 @@ describe('replay record budget of keyed invitation batches', () => {
     await held(organizationId, 'reserved', [30, -5]);
     await stack.system('analyze invitation_batch_replays');
 
-    const reclaim = await indexScansOf(reclaimedReservationsOf(organizationId, BUDGET));
-    const usage = await indexScansOf(keyedBatchUsageOf(organizationId, BUDGET));
+    const cutoff: SQL = sql`${new Date().toISOString()}::timestamptz`;
+    const reclaim = await indexScansOf(reclaimedReservationsOf(organizationId, BUDGET, cutoff));
+    const usage = await indexScansOf(keyedBatchUsageOf(organizationId, BUDGET, cutoff));
 
     expect(reclaim).toContainEqual(
       expect.objectContaining({
         index: 'invitation_batch_replays_reservation_index',
         condition: expect.stringMatching(
-          /organization_id = .*expires_at <= statement_timestamp\(\)/u,
+          /organization_id = .*expires_at <= .*timestamp with time zone/u,
         ) as string,
       }),
     );
@@ -643,7 +680,7 @@ describe('replay record budget of keyed invitation batches', () => {
       expect.objectContaining({
         index: 'invitation_batch_replays_organization_expiry_index',
         condition: expect.stringMatching(
-          /organization_id = .*expires_at > statement_timestamp\(\)/u,
+          /organization_id = .*expires_at > .*timestamp with time zone/u,
         ) as string,
         direction: 'Backward',
       }),

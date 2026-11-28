@@ -182,12 +182,13 @@ const RECLAIM_ROUNDS: number = 10;
  *
  * @param {string} organizationId - The organization.
  * @param {number} budget - The replay record budget, which bounds the delete.
+ * @param {SQL} cutoff - The instant a lease is judged at, the one its count uses.
  * @returns {SQL} The statement.
  */
-export function reclaimedReservationsOf(organizationId: string, budget: number): SQL {
+export function reclaimedReservationsOf(organizationId: string, budget: number, cutoff: SQL): SQL {
   return boundedPurgeOf(
     sql`organization_id = ${organizationId}::uuid and state = 'reserved'
-      and expires_at <= ${PURGE_CUTOFF}`,
+      and expires_at <= ${cutoff}`,
     budget,
   );
 }
@@ -208,29 +209,34 @@ export function reclaimedReservationsOf(organizationId: string, budget: number):
  *   reservations leave.
  *
  * Neither part reads more than `budget` index entries plus the reservations among the records,
- * whatever the organization holds. A record counts while its time runs at `statement_timestamp()`,
+ * whatever the organization holds. A record counts while its time runs at `cutoff`,
  * the instant of the read; expiries come back in whole milliseconds, rounded up, so a place is
  * never announced before it frees up.
  *
  * @param {string} organizationId - The organization.
  * @param {number} budget - The replay record budget.
- * @returns {SQL} The statement, answering `running`, `read_at` and `stored` (epoch milliseconds).
+ * @param {SQL} cutoff - The instant of the read, the one its reclaim used.
+ * @returns {SQL} The statement, answering `running`, `held` (of them, past their lease at
+ * `cutoff`), `read_at` and `stored` (epoch milliseconds).
  */
-export function keyedBatchUsageOf(organizationId: string, budget: number): SQL {
+export function keyedBatchUsageOf(organizationId: string, budget: number, cutoff: SQL): SQL {
   return sql`with running as materialized (
-      select count(*)::int as count from (
-        select 1 from ${invitationBatchReplays}
+      select count(*)::int as count,
+        (count(*) filter (where expires_at <= ${cutoff}))::int as held
+      from (
+        select expires_at from ${invitationBatchReplays}
         where organization_id = ${organizationId}::uuid and state = 'reserved'
-        limit ${budget}::int) as held),
+        limit ${budget}::int) as reservations),
     stored as materialized (
       select expires_at from ${invitationBatchReplays}
       where organization_id = ${organizationId}::uuid
-        and expires_at > ${PURGE_CUTOFF}
+        and expires_at > ${cutoff}
         and state = 'committed'
       order by expires_at desc
       limit greatest(${budget}::int - (select count from running), 0))
     select (select count from running) as running,
-      floor(extract(epoch from ${PURGE_CUTOFF}) * 1000)::float8 as read_at,
+      (select held from running) as held,
+      floor(extract(epoch from ${cutoff}) * 1000)::float8 as read_at,
       coalesce(
         (select json_agg(ceil(extract(epoch from expires_at) * 1000)::float8) from stored),
         '[]'::json) as stored`;
@@ -437,20 +443,67 @@ export class DrizzleInvitationBatchReplayRepository implements InvitationBatchRe
    * @returns {Promise<KeyedInvitationBatchUsage>} The usage.
    */
   public async usage(organizationId: string, budget: number): Promise<KeyedInvitationBatchUsage> {
+    // One instant for the reclaim and the count, read once on the database clock and passed back
+    // in full precision, so a lease that runs out between the statements is judged alike by both.
+    const instant = await this.db.execute<{ cutoff: string }>(
+      sql`select statement_timestamp()::text as cutoff`,
+    );
+    const cutoff: SQL = sql`${instant.rows[0]?.cutoff ?? 'now'}::timestamptz`;
+    await this.reclaim(organizationId, budget, cutoff);
+    return this.count(organizationId, budget, cutoff);
+  }
+
+  /**
+   * Method reclaim
+   *
+   * @description
+   * Deletes the abandoned reservations of the organization at `cutoff`, `budget` at a time until a
+   * delete takes fewer, at most `RECLAIM_ROUNDS` times.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @param {number} budget - The replay record budget.
+   * @param {SQL} cutoff - The instant of the read.
+   * @returns {Promise<void>} Resolves once done.
+   */
+  private async reclaim(organizationId: string, budget: number, cutoff: SQL): Promise<void> {
     for (let round = 0; round < RECLAIM_ROUNDS; round += 1) {
-      const reclaimed = await this.db.execute(reclaimedReservationsOf(organizationId, budget));
+      const reclaimed = await this.db.execute(
+        reclaimedReservationsOf(organizationId, budget, cutoff),
+      );
       if ((reclaimed.rowCount ?? 0) < budget) {
-        break;
+        return;
       }
     }
+  }
+
+  /**
+   * Method count
+   *
+   * @description
+   * Counts the remaining reservations of the organization, and those of them past their lease at
+   * `cutoff`, which the reclaim left because a batch held them, then reads its newest live records
+   * at `cutoff` (`keyedBatchUsageOf`).
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @param {number} budget - The replay record budget.
+   * @param {SQL} cutoff - The instant of the read.
+   * @returns {Promise<KeyedInvitationBatchUsage>} The usage.
+   */
+  private async count(
+    organizationId: string,
+    budget: number,
+    cutoff: SQL,
+  ): Promise<KeyedInvitationBatchUsage> {
     const result = await this.db.execute<{
       running: number;
+      held: number;
       read_at: number;
       stored: number[];
-    }>(keyedBatchUsageOf(organizationId, budget));
+    }>(keyedBatchUsageOf(organizationId, budget, cutoff));
     const row = result.rows[0];
     return {
       running: row?.running ?? 0,
+      heldPastLease: row?.held ?? 0,
       newestStoredExpiries: (row?.stored ?? []).map((epochMs: number) => new Date(epochMs)),
       readAt: new Date(row?.read_at ?? 0),
     };
