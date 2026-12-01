@@ -1,3 +1,5 @@
+import { pipeline } from 'node:stream/promises';
+
 import type { AuditEntryPage } from '@cadenway/contracts/types/internal/organization-service';
 import { InternalAccess, ProblemException } from '@cadenway/nest-common';
 import { Controller, Get, Query, Res } from '@nestjs/common';
@@ -12,7 +14,7 @@ import { ListAuditLog } from '../../../../application/use-cases/queries/audit/li
 import { ExportAuditLogQuery } from '../../dto/input/audit/export-audit-log-query.dto.js';
 import { ListAuditLogQuery } from '../../dto/input/audit/list-audit-log-query.dto.js';
 import { answerRefusals } from '../../errors/organizations/organization-refusal.problem.js';
-import { toAuditCsv, toAuditCsvDisposition } from '../../mappers/audit/audit-csv.mapper.js';
+import { toAuditCsvDisposition, toAuditCsvStream } from '../../mappers/audit/audit-csv.mapper.js';
 import { toAuditEntryResponse } from '../../mappers/audit/audit-entry-response.mapper.js';
 import { toActorUserId, toOrganizationId } from '../../mappers/context/request-context.mapper.js';
 import { toNextCursor, toPagePosition } from '../../mappers/pagination/cursor.mapper.js';
@@ -179,10 +181,11 @@ export class AuditLogController {
   }
 
   /**
-   * `exportAuditLogInternal`: the whole CSV file, sent at once once every entry is read, so a
-   * refusal (`422 audit-log.export-row-limit-reached` above 10,000 entries) comes before any byte.
-   * The handler writes the body with `end`, so neither the kit's `EtagInterceptor` nor the `ETag`
-   * and freshness check of Express `send` make the file conditional.
+   * `exportAuditLogInternal`: the CSV file, streamed once every entry is read, so a refusal
+   * (`422 audit-log.export-row-limit-reached` above 10,000 entries) comes before any byte. The rows
+   * are encoded as the response drains (`pipeline`, with its backpressure), and the handler writes
+   * the body itself, so neither the kit's `EtagInterceptor` nor the `ETag` and freshness check of
+   * Express `send` make the file conditional. A client that goes away ends the stream.
    *
    * @param {ExportAuditLogQuery} query - The validated query.
    * @param {Response} response - The response, written here.
@@ -204,8 +207,8 @@ export class AuditLogController {
       .status(200)
       .setHeader('Content-Type', 'text/csv; charset=utf-8')
       .setHeader('Content-Disposition', toAuditCsvDisposition(output.slug, output.exportedAt))
-      .setHeader('Cache-Control', 'private, no-store')
-      .end(toAuditCsv(output.entries), 'utf8');
+      .setHeader('Cache-Control', 'private, no-store');
+    await pipeline(toAuditCsvStream(output.entries), response);
   }
   // #endregion
 }

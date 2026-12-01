@@ -1,5 +1,5 @@
 {
-  "id": "0d388de2-9bc7-469c-94b2-502ccc093093",
+  "id": "7b8cbb57-810f-4da2-b43e-65d5eae6f9b5",
   "prevId": "5d4a7415-ef0e-4908-aee7-f5eb61d117fc",
   "version": "7",
   "dialect": "postgresql",
@@ -355,6 +355,12 @@
         },
         "purge_after_organization_id": {
           "name": "purge_after_organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "forget_after_user_id": {
+          "name": "forget_after_user_id",
           "type": "uuid",
           "primaryKey": false,
           "notNull": false

@@ -41,15 +41,16 @@ export const recordBillingFactProvider: FactoryProvider<RecordBillingFact> = {
 
 /**
  * Builds the purge of the audit log on the system runner of the kit, with the signed client of
- * Billing when `BILLING_SERVICE_URL` and the signing key are configured; without it, every
- * organization keeps the longest retention.
+ * Billing when `BILLING_SERVICE_URL` and the signing key are configured; without it, Billing vetoes
+ * every shorter retention, so entries younger than 730 days are kept.
  */
 export const purgeExpiredAuditEntriesProvider: FactoryProvider<PurgeExpiredAuditEntries> = {
   provide: PurgeExpiredAuditEntries,
-  inject: [SystemTransactionRunner, CONFIG],
+  inject: [SystemTransactionRunner, CONFIG, CLOCK],
   useFactory: async (
     system: SystemTransactionRunner,
     config: AppConfig,
+    clock: Clock,
   ): Promise<PurgeExpiredAuditEntries> => {
     const baseUrl: string | undefined = config.BILLING_SERVICE_URL;
     const privateJwk = config.ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK;
@@ -68,6 +69,7 @@ export const purgeExpiredAuditEntriesProvider: FactoryProvider<PurgeExpiredAudit
     return new PurgeExpiredAuditEntries(
       new DrizzleExpiredAuditEntries(system),
       new HttpBillingEntitlements(client),
+      clock,
     );
   },
 };

@@ -30,6 +30,7 @@ CREATE TABLE "audit_log_states" (
 	"id" smallint PRIMARY KEY DEFAULT 1 NOT NULL,
 	"started_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"purge_after_organization_id" uuid,
+	"forget_after_user_id" uuid,
 	CONSTRAINT "audit_log_states_single_row_check" CHECK ("audit_log_states"."id" = 1)
 );
 --> statement-breakpoint

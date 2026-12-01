@@ -2,11 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { AUDIT_ACTIONS, categoryOf } from '../../value-objects/audit/audit-action.value-object.js';
 import { AUDIT_CATEGORIES } from '../../value-objects/audit/audit-category.value-object.js';
-import {
-  auditRetentionDaysOf,
-  auditRetentionStart,
-  visibleAuditRetentionDays,
-} from './audit-retention.policy.js';
+import { auditRetentionDaysOf, auditRetentionStart } from './audit-retention.policy.js';
 
 describe('audit retention', () => {
   it('keeps 730 days on enterprise and 90 days on any other plan, an unknown one included', () => {
@@ -21,12 +17,6 @@ describe('audit retention', () => {
 
     expect(auditRetentionStart(90, now)).toEqual(new Date('2026-08-10T09:00:00Z'));
     expect(auditRetentionStart(730, now)).toEqual(new Date('2024-11-08T09:00:00Z'));
-  });
-
-  it('shows the longest retention without a projected plan, so nothing the purge keeps is hidden', () => {
-    expect(visibleAuditRetentionDays(null)).toBe(730);
-    expect(visibleAuditRetentionDays('free')).toBe(90);
-    expect(visibleAuditRetentionDays('enterprise')).toBe(730);
   });
 });
 

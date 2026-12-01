@@ -14,8 +14,9 @@ export const ENTERPRISE_AUDIT_RETENTION_DAYS: number = 730;
 export const ENTERPRISE_PLAN: string = 'enterprise';
 
 /**
- * The retention of the log of an organization on its current plan, the latest entitlement applied
- * from `subscription.changed.v1` (`openapi/internal/organization-service.yaml`, "Audit log"). A
+ * The retention of the log of an organization on its applied plan, the latest entitlement applied
+ * from `subscription.changed.v1` (`openapi/internal/organization-service.yaml`, "Audit log"), the
+ * legacy Free baseline while none is. A
  * change of plan applies to the entries already kept; any plan but `enterprise`, an unknown later
  * one included, keeps 90 days.
  *
@@ -24,22 +25,6 @@ export const ENTERPRISE_PLAN: string = 'enterprise';
  */
 export function auditRetentionDaysOf(plan: string): number {
   return plan === ENTERPRISE_PLAN ? ENTERPRISE_AUDIT_RETENTION_DAYS : STANDARD_AUDIT_RETENTION_DAYS;
-}
-
-/**
- * The retention the list and the export answer for an organization (`retentionDays`) and bound
- * their entries by, from the plan the local Billing projection holds, for display only: the purge
- * asks Billing itself. Without a projected plan, the longest retention, so the log never hides an
- * entry the purge may still keep. A downgrade not projected yet may show fewer entries than the
- * purge keeps, never more.
- *
- * @param {string | null} projectedPlan - The plan of the projection, or `null` without one.
- * @returns {number} The retention in days.
- */
-export function visibleAuditRetentionDays(projectedPlan: string | null): number {
-  return projectedPlan === null
-    ? ENTERPRISE_AUDIT_RETENTION_DAYS
-    : auditRetentionDaysOf(projectedPlan);
 }
 
 /**

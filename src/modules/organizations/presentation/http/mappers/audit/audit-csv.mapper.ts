@@ -1,4 +1,6 @@
-import { stringify } from 'csv-stringify/sync';
+import { Readable } from 'node:stream';
+
+import { stringify } from 'csv-stringify';
 
 import type { AuditEntryView } from '../../../../application/projections/audit/audit-entry-view.projection.js';
 
@@ -171,31 +173,42 @@ function authorOf(entry: AuditEntryView): string {
 }
 
 /**
- * The CSV file of an export (`exportAuditLogInternal`): UTF-8 with a byte order mark, so that a
- * spreadsheet reads the accents, semicolon-delimited, every field quoted with embedded quotes
- * doubled, CRLF line ends, the header row first even without entries. "Date" is the recorded UTC
- * instant with `Z`, its fractional seconds included when it has some. A field starting with `=`,
- * `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`, so a spreadsheet shows it as
- * text rather than running it as a formula.
+ * The rows of an export, the header row first, each built only when the stream asks for it.
  *
  * @param {readonly AuditEntryView[]} entries - The entries, in the order of the list.
- * @returns {string} The file.
+ * @yields {string[]} One row at a time.
  */
-export function toAuditCsv(entries: readonly AuditEntryView[]): string {
-  const rows: string[][] = [
-    [...HEADERS],
-    ...entries.map((entry: AuditEntryView): string[] => {
-      const [action, target] = describe(entry);
-      return [entry.occurredAt, authorOf(entry), action, target, entry.ipAddress ?? NONE];
+function* rowsOf(entries: readonly AuditEntryView[]): Generator<string[]> {
+  yield [...HEADERS];
+  for (const entry of entries) {
+    const [action, target] = describe(entry);
+    yield [entry.occurredAt, authorOf(entry), action, target, entry.ipAddress ?? NONE];
+  }
+}
+
+/**
+ * The CSV file of an export (`exportAuditLogInternal`) as a stream, encoded row by row as the
+ * response drains, never as one string: UTF-8 with a byte order mark, so that a spreadsheet reads
+ * the accents, semicolon-delimited, every field quoted with embedded quotes doubled, CRLF line
+ * ends, the header row first even without entries. "Date" is the recorded UTC instant with `Z`,
+ * its fractional seconds included when it has some. A field starting with `=`, `+`, `-`, `@`, a
+ * tab or a carriage return is prefixed with `'`, so a spreadsheet shows it as text rather than
+ * running it as a formula.
+ *
+ * @param {readonly AuditEntryView[]} entries - The entries, in the order of the list.
+ * @returns {Readable} The file.
+ */
+export function toAuditCsvStream(entries: readonly AuditEntryView[]): Readable {
+  return Readable.from(rowsOf(entries)).pipe(
+    stringify({
+      bom: true,
+      delimiter: ';',
+      quoted: true,
+      quoted_empty: true,
+      record_delimiter: 'windows',
+      escape_formulas: true,
     }),
-  ];
-  return `\uFEFF${stringify(rows, {
-    delimiter: ';',
-    quoted: true,
-    quoted_empty: true,
-    record_delimiter: 'windows',
-    escape_formulas: true,
-  })}`;
+  );
 }
 
 /**

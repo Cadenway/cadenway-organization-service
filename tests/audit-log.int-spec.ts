@@ -262,8 +262,8 @@ describe('audit log', () => {
     expect(response.headers['cache-control']).toBe('private, no-store');
     conforms(response);
     const page = response.body as AuditEntryPage;
-    // No plan projected yet: the longest retention is shown, so nothing the purge keeps is hidden.
-    expect(page.retentionDays).toBe(730);
+    // No plan applied yet: the legacy Free baseline, 90 days.
+    expect(page.retentionDays).toBe(90);
     expect(page.nextCursor).toBeNull();
     expect(page.items).toMatchObject([
       {
@@ -834,6 +834,14 @@ describe('audit log', () => {
       storageByteLimit: plan === 'free' ? 2_000_000_000 : 100_000_000_000,
       version: plan === 'free' ? 0 : 1,
     });
+    const apply = async (organizationId: string, plan: string, version = 1): Promise<void> => {
+      await stack.system(
+        `insert into organization_seat_entitlements (organization_id, plan, seat_limit, version)
+         values ($1, $2, 50, $3)
+         on conflict (organization_id) do update set plan = $2, version = $3`,
+        [organizationId, plan, version],
+      );
+    };
     const remaining = async (ids: readonly string[]): Promise<string[]> =>
       (
         await stack.system<{ id: string }>(
@@ -848,37 +856,83 @@ describe('audit log', () => {
         'select organization_id, plan, version::int from organization_seat_entitlements order by 1',
       );
 
-    it('applies the plan Billing answers now, never the projection, and stores nothing', async () => {
-      // The projection says Free, Billing says Enterprise: Billing decides.
-      await stack.system(
-        `insert into organization_seat_entitlements (organization_id, plan, seat_limit, version)
-         values ($1, 'free', 5, 1)`,
-        [enterprise],
-      );
-      billingAnswers.set(enterprise, answer('enterprise'));
+    it('applies the applied plan, Free without one, and lets Billing only keep entries longer', async () => {
+      // Applied Enterprise: never shortened, whatever Billing says.
+      await apply(enterprise, 'enterprise');
+      billingAnswers.set(enterprise, answer('team'));
+      // Applied Team, Billing says Enterprise: vetoed.
+      await apply(equipe, 'team');
+      billingAnswers.set(equipe, answer('enterprise'));
+      // No projection: the legacy Free baseline, 90 days, which Billing confirms.
       billingAnswers.set(gratuit, answer('free'));
       const enterpriseKept = await seed(enterprise, entry(120));
       const enterpriseOld = await seed(enterprise, entry(731));
+      const vetoedKept = await seed(equipe, entry(120));
       const freeOld = await seed(gratuit, entry(91));
       const freeKept = await seed(gratuit, entry(89));
+      // No projection and Billing down: kept.
       const downKept = await seed(indisponible, entry(91));
-      // Atelier Équipe holds only an entry past 730 days: deleted without asking Billing.
-      const ancient = await seed(equipe, entry(731));
       const before = await projections();
       billingCalls.length = 0;
 
       await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
 
       expect(
-        await remaining([enterpriseKept, enterpriseOld, freeOld, freeKept, downKept, ancient]),
-      ).toEqual([enterpriseKept, freeKept, downKept].toSorted());
-      expect(billingCalls).toEqual(expect.arrayContaining([enterprise, gratuit, indisponible]));
-      expect(billingCalls).not.toContain(equipe);
+        await remaining([enterpriseKept, enterpriseOld, vetoedKept, freeOld, freeKept, downKept]),
+      ).toEqual([enterpriseKept, vetoedKept, freeKept, downKept].toSorted());
+      // An applied Enterprise is not even asked; the entry past 730 days goes without asking.
+      expect(billingCalls).not.toContain(enterprise);
+      expect(billingCalls).toEqual(expect.arrayContaining([equipe, gratuit, indisponible]));
+      // The purge writes nothing to the projection.
       expect(await projections()).toEqual(before);
-      // Each run asks again: a change of plan in Billing applies at the next run.
-      billingAnswers.set(enterprise, answer('team'));
+      // The list answers the applied plan: Free without a projection.
+      expect(((await list(camille, gratuit)).body as AuditEntryPage).retentionDays).toBe(90);
+      expect(((await list(camille, enterprise)).body as AuditEntryPage).retentionDays).toBe(730);
+    });
+
+    it('skips a batch when the applied plan changed between the window and the batch', async () => {
+      const changing = newId();
+      await addOrganization(changing, 'Atelier Changeant', 'atelier-changeant');
+      await apply(changing, 'team');
+      billingAnswers.set(changing, answer('team'));
+      const old = await seed(changing, entry(120));
+      const client = await stack.migrator.connect();
+      let purge: Promise<number> | undefined;
+      try {
+        await client.query('begin');
+        await client.query(`select set_config('app.system_access', 'on', true)`);
+        // The lock ApplySeatEntitlement holds while it applies a Billing snapshot.
+        await client.query(
+          `select pg_advisory_xact_lock(hashtextextended('organization-seat-admission:' || $1::uuid::text, 0))`,
+          [changing],
+        );
+        await stack.system('update audit_log_states set purge_after_organization_id = null');
+        purge = app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
+        await vi.waitFor(
+          async () => {
+            const waiting = await stack.system(
+              `select 1 from pg_locks where locktype = 'advisory' and not granted`,
+            );
+            expect(waiting).toHaveLength(1);
+          },
+          { timeout: 4_000, interval: 50 },
+        );
+        // A newer snapshot of the same plan is applied meanwhile.
+        await client.query(
+          `update organization_seat_entitlements set version = 2 where organization_id = $1`,
+          [changing],
+        );
+        await client.query('commit');
+      } finally {
+        client.release();
+      }
+
+      await purge;
+      expect(await remaining([old])).toEqual([old]);
+      // The next run reads the new version and deletes it.
+      await stack.system('update audit_log_states set purge_after_organization_id = null');
       await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
-      expect(await remaining([enterpriseKept])).toEqual([]);
+      expect(await remaining([old])).toEqual([]);
     });
 
     it('reaches every organization in turn, whatever the backlog of the first', async () => {

@@ -1,30 +1,37 @@
 import type { SystemTransactionRunner } from '@cadenway/nest-common/database';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
+import type { AppliedPlan } from '../../../../../application/models/audit/applied-plan.model.js';
 import type { DueOrganization } from '../../../../../application/models/audit/due-organization.model.js';
+import type { ErasureStep } from '../../../../../application/models/audit/erasure-step.model.js';
 import type { PurgeWindow } from '../../../../../application/models/audit/purge-window.model.js';
 import type { ExpiredAuditEntries } from '../../../../../application/ports/outbound/persistence/audit/expired-audit-entries.port.js';
 import { auditEntries } from '../../schemas/audit/audit-entry.schema.js';
 import { auditLogStates } from '../../schemas/audit/audit-log-state.schema.js';
+import { organizationSeatEntitlements } from '../../schemas/billing/organization-seat-entitlement.schema.js';
 import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
 import { organizations } from '../../schemas/organizations/organization.schema.js';
+import { seatAdmissionLock } from '../../transactions/billing/seat-admission-lock.transaction.js';
+
+/** The most directory entries one transaction of the erasure examines. */
+const ERASURE_DIRECTORY_WINDOW: number = 1_000;
 
 /**
  * `ExpiredAuditEntries` in system transactions, the bounded exception of the maintenance of the
- * audit log, one statement each:
+ * audit log:
  *
- * - a window of at most `limit` organizations after the cursor of the purge is examined, each
- *   probing its oldest entry, and the range between the two retentions, on
- *   `audit_entries_organization_occurred_index`: two index probes per organization, and every
+ * - a window of at most `limit` organizations after the cursor of the purge is examined, the Billing
+ *   projection joined for the applied plan, each probing its entries on
+ *   `audit_entries_organization_occurred_index`: three index probes per organization, and every
  *   organization that holds an entry is reached in turn (`audit_entries.organization_id`
  *   references it);
  * - a deletion deletes the oldest entries past the given retention by primary key, chosen once in a
  *   materialized CTE, since a `limit` inside an `in (subquery)` may be evaluated again by a
- *   semi-join;
- * - the forgetting walks the deleted entries of the directory and probes, for each, the three
- *   partial indexes of the entries that still carry a name.
- *
- * No plan is read here: the purge asks Billing (`BillingEntitlements`).
+ *   semi-join; one that depends on the applied plan first takes the seat admission lock and reads
+ *   the plan again under it;
+ * - the erasure reads a window of at most 1,000 directory entries after its cursor (the primary key
+ *   in order) and probes, for each deleted one, the three partial indexes of the entries that still
+ *   carry a name.
  */
 export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
   // #region Constructor
@@ -52,6 +59,8 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
         const longest = sql`statement_timestamp() - make_interval(days => ${retention.longestDays}::int)`;
         const result = await db.execute<{
           id: string;
+          plan: string | null;
+          version: number | null;
           due: boolean;
           needs_plan: boolean;
           past_longest: boolean;
@@ -62,7 +71,7 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
             order by o.id
             limit ${limit}
           )
-          select x.id,
+          select x.id, s.plan, s.version::int as version,
             exists (
               select 1 from ${auditEntries} e
               where e.organization_id = x.id and e.occurred_at < ${shortest}
@@ -77,6 +86,7 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
               where e.organization_id = x.id and e.occurred_at < ${longest}
             ) as past_longest
           from examined x
+          left join ${organizationSeatEntitlements} s on s.organization_id = x.id
           order by x.id`);
         const rows = result.rows;
         return {
@@ -84,6 +94,7 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
             .filter((row) => row.due)
             .map((row): DueOrganization => ({
               organizationId: row.id,
+              applied: { plan: row.plan ?? 'free', version: row.version ?? 0 },
               needsPlan: row.needs_plan,
               pastLongest: row.past_longest,
             })),
@@ -126,15 +137,37 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
   }
 
   /**
-   * Deletes the oldest entries of one organization past a retention.
+   * Deletes the oldest entries of one organization past a retention, under the seat admission lock
+   * and while the applied plan is the given one when one is given.
    *
    * @param {string} organizationId - The organization.
    * @param {number} days - The retention, in days.
    * @param {number} limit - The most entries to delete.
-   * @returns {Promise<number>} How many were deleted.
+   * @param {AppliedPlan | null} whileApplied - The applied plan the deletion depends on, or `null`.
+   * @returns {Promise<number | null>} How many were deleted, or `null` when the plan changed.
    */
-  public deleteOlderThan(organizationId: string, days: number, limit: number): Promise<number> {
+  public deleteOlderThan(
+    organizationId: string,
+    days: number,
+    limit: number,
+    whileApplied: AppliedPlan | null,
+  ): Promise<number | null> {
     return this.system.run(async ({ db }) => {
+      if (whileApplied !== null) {
+        await db.execute(seatAdmissionLock(organizationId));
+        const rows: { readonly plan: string; readonly version: number }[] = await db
+          .select({
+            plan: organizationSeatEntitlements.plan,
+            version: organizationSeatEntitlements.version,
+          })
+          .from(organizationSeatEntitlements)
+          .where(eq(organizationSeatEntitlements.organizationId, organizationId))
+          .limit(1);
+        const applied: AppliedPlan = rows[0] ?? { plan: 'free', version: 0 };
+        if (applied.plan !== whileApplied.plan || applied.version !== whileApplied.version) {
+          return null;
+        }
+      }
       const result = await db.execute(sql`
         with due as materialized (
           select id from ${auditEntries}
@@ -149,61 +182,85 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
   }
 
   /**
-   * Clears the names that deleted accounts still carry in the log, at most `limit` distinct entries.
+   * Clears the names deleted accounts of one window of the directory still carry in the log, at
+   * most `limit` distinct entries, and moves the cursor of the erasure past the window once it has
+   * no named entry left.
    *
    * @param {number} limit - The most entries to change.
-   * @returns {Promise<number>} How many changed.
+   * @returns {Promise<ErasureStep>} What changed and whether the window reached the end.
    */
-  public forgetDeletedAccounts(limit: number): Promise<number> {
+  public forgetDeletedAccounts(limit: number): Promise<ErasureStep> {
     return this.system.run(async ({ db }) => {
-      const result = await db.execute(sql`
-        with named as materialized (
-          -- An entry may name two deleted accounts: each counts once toward the batch.
-          select distinct named.id
-          from ${directoryUsers} d
-          cross join lateral (
-            (select e.id from ${auditEntries} e
-              where e.actor_type = 'user' and e.actor_id = d.user_id::text
-                and e.actor_name is not null
-              limit ${limit})
-            union
-            (select e.id from ${auditEntries} e
-              where e.target_user_id = d.user_id and e.target_label is not null
-              limit ${limit})
-            union
-            (select e.id from ${auditEntries} e
-              where e.details ->> 'previousOwnerUserId' = d.user_id::text
-                and e.details ->> 'previousOwnerName' is not null
-              limit ${limit})
-          ) named
-          where d.deleted
-          limit ${limit}
-        )
-        update ${auditEntries} e set
-          actor_name = case
-            when e.actor_type <> 'user' then e.actor_name
-            when exists (
-              select 1 from ${directoryUsers} d where d.user_id = e.actor_id::uuid and d.deleted
-            ) then null
-            else e.actor_name
-          end,
-          target_label = case
-            when exists (
-              select 1 from ${directoryUsers} d where d.user_id = e.target_user_id and d.deleted
-            ) then null
-            else e.target_label
-          end,
-          details = case
-            when not e.details ? 'previousOwnerUserId' then e.details
-            when exists (
-              select 1 from ${directoryUsers} d
-              where d.user_id = (e.details ->> 'previousOwnerUserId')::uuid and d.deleted
-            ) then jsonb_set(e.details, '{previousOwnerName}', 'null'::jsonb)
-            else e.details
-          end
-        from named
-        where e.id = named.id`);
-      return result.rowCount ?? 0;
+      const states: { readonly after: string | null }[] = await db
+        .select({ after: auditLogStates.forgetAfterUserId })
+        .from(auditLogStates)
+        .limit(1)
+        .for('update');
+      const after: string | null = states[0]?.after ?? null;
+      const window = await db.execute<{ user_id: string; deleted: boolean }>(sql`
+        select user_id, deleted from ${directoryUsers}
+        where ${after}::uuid is null or user_id > ${after}::uuid
+        order by user_id
+        limit ${ERASURE_DIRECTORY_WINDOW}`);
+      const deleted: string[] = window.rows.filter((row) => row.deleted).map((row) => row.user_id);
+      let changed: number = 0;
+      if (deleted.length > 0) {
+        const result = await db.execute(sql`
+          with named as materialized (
+            -- An entry may name two deleted accounts: each counts once toward the batch.
+            select distinct named.id
+            from unnest(${`{${deleted.join(',')}}`}::uuid[]) as d(user_id)
+            cross join lateral (
+              (select e.id from ${auditEntries} e
+                where e.actor_type = 'user' and e.actor_id = d.user_id::text
+                  and e.actor_name is not null
+                limit ${limit})
+              union
+              (select e.id from ${auditEntries} e
+                where e.target_user_id = d.user_id and e.target_label is not null
+                limit ${limit})
+              union
+              (select e.id from ${auditEntries} e
+                where e.details ->> 'previousOwnerUserId' = d.user_id::text
+                  and e.details ->> 'previousOwnerName' is not null
+                limit ${limit})
+            ) named
+            limit ${limit}
+          )
+          update ${auditEntries} e set
+            actor_name = case
+              when e.actor_type <> 'user' then e.actor_name
+              when exists (
+                select 1 from ${directoryUsers} d where d.user_id = e.actor_id::uuid and d.deleted
+              ) then null
+              else e.actor_name
+            end,
+            target_label = case
+              when exists (
+                select 1 from ${directoryUsers} d where d.user_id = e.target_user_id and d.deleted
+              ) then null
+              else e.target_label
+            end,
+            details = case
+              when not e.details ? 'previousOwnerUserId' then e.details
+              when exists (
+                select 1 from ${directoryUsers} d
+                where d.user_id = (e.details ->> 'previousOwnerUserId')::uuid and d.deleted
+              ) then jsonb_set(e.details, '{previousOwnerName}', 'null'::jsonb)
+              else e.details
+            end
+          from named
+          where e.id = named.id`);
+        changed = result.rowCount ?? 0;
+      }
+      const wrapped: boolean = window.rows.length < ERASURE_DIRECTORY_WINDOW;
+      if (changed < limit) {
+        // The window has no named entry left: the next transaction reads the next window.
+        await db
+          .update(auditLogStates)
+          .set({ forgetAfterUserId: wrapped ? null : (window.rows.at(-1)?.user_id ?? null) });
+      }
+      return { changed, wrapped: wrapped && changed < limit };
     });
   }
   // #endregion

@@ -462,8 +462,8 @@ this release runs in the environment.
 
 `GET /internal/v1/audit-log` (`listAuditLogInternal`, `@cadenway/contracts` 0.51.0) answers a page
 of the entries of the organization of the token, `occurredAt` descending then `id` descending, with
-`retentionDays` (90, or 730 while the projected plan is `enterprise` or no plan is projected; see
-Audit log purge, Display), to the owner and the admins only
+`retentionDays` (90, or 730 while the applied plan is `enterprise`; see Audit log retention), to
+the owner and the admins only
 (`403 organization.role-forbidden` for a member or a guest, `404 organization.not-found` for a
 non-member). The filters `category` (comma-separated), `actorId`, `occurredFrom` (inclusive) and
 `occurredTo` (exclusive) combine; `occurredFrom` later than `occurredTo` answers
@@ -488,8 +488,9 @@ the older ones. An `actorId` with a NUL character, which PostgreSQL `text` canno
 `GET /internal/v1/audit-log/export` (`exportAuditLogInternal`) reads every matching entry in the
 same order and snapshot, 10,001 at most: more than 10,000 answer
 `422 audit-log.export-row-limit-reached` with `details.maxRows: 10000`, before any byte. The file is
-built in memory (at most 10,000 rows) and written at once with `end`, so neither the kit's
-`EtagInterceptor` nor Express adds an `ETag`: `text/csv; charset=utf-8`, a UTF-8 byte order mark,
+encoded row by row as the response drains (`toAuditCsvStream` piped into it with its
+backpressure), and the handler writes the body itself, so neither the kit's `EtagInterceptor` nor
+Express adds an `ETag`: `text/csv; charset=utf-8`, a UTF-8 byte order mark,
 semicolons, every field quoted with embedded quotes doubled, CRLF line ends, the header row of the
 mockup ("Date", "Auteur", "Action", "Cible", "Adresse IP") even without entries. "Date" is the recorded
 UTC instant with `Z`, its fractional seconds included, as `occurredAt` answers it; "Auteur" the recorded name, "Cadenway" for the system, « Ancien
@@ -543,66 +544,69 @@ and kept only when it is exactly one IPv4 or IPv6 address of 45 characters at mo
 (a list, a malformed value, another caller) records `null`, as a request without it does. System
 entries and the facts of billing-service never carry one.
 
+### Audit log retention
+
+One rule for the purge, the list and the export (`openapi/internal/organization-service.yaml`,
+"Audit log": 90 days, or 730 while the latest entitlement applied from `subscription.changed.v1` is
+`enterprise`):
+
+- **The applied plan** is the Billing projection of the organization
+  (`organization_seat_entitlements`); without a row, the legacy Free baseline of version 0, which
+  Billing's contract gives an organization with no versioned entitlement. Free and any plan other
+  than `enterprise` keep 90 days; `enterprise` keeps 730.
+- **Reads.** The list and the export answer that retention in `retentionDays` and bound their
+  entries by it (`auditRetentionDaysOf` of the applied plan), even before the purge deletes the
+  older ones.
+- **Purge, past 730 days.** Entries older than 730 days, the longest retention, are deleted without
+  asking anyone.
+- **Purge, between 90 and 730 days.** Only for an applied plan other than `enterprise`. Before each
+  deleting batch, the purge asks Billing's signed `getBillingEntitlementInternal` live, outside any
+  transaction (`HttpBillingEntitlements`, `BILLING_SERVICE_URL` and the Organization signing key;
+  the client's circuit breaker fails fast after 5 consecutive failures), **as a veto only**: an
+  `enterprise` answer or any failure (`503 billing.unavailable`, a timeout, an open circuit, an
+  answer outside the contract, Billing not configured) skips the organization in this run. Billing
+  can keep entries longer, never shorten their retention, and nothing it answers is stored. The
+  batch then takes the seat admission lock `ApplySeatEntitlement` holds while it applies a
+  snapshot, reads the applied plan again and deletes nothing unless its plan and version are still
+  those read with the window, so a snapshot applied meanwhile skips it.
+- **Known residual risk.** An upgrade to `enterprise` that commits in Billing after the answer that
+  allowed a batch and before the projection applies it does not stop that one batch (at most 1,000
+  entries between 90 and 730 days old): Billing owns the plan and offers no lock to share, and the
+  window is the round trip and one bounded delete. A downgrade Billing committed and the projection
+  has not applied yet keeps the longer retention until it is applied.
+
 ### Audit log purge
 
 The system schedule `organization.purge-audit-entries` runs every hour at minute 17 in UTC
 (`PurgeExpiredAuditEntries`, queue declared in `src/config/job-queues.ts` and provisioned by the
-migrator).
-
-1. **Bounded, fair window.** A run examines at most 500 organizations, in id order, after the one
-   the previous run stopped after (`audit_log_states.purge_after_organization_id`), in one
-   read-only statement: for each, whether it holds an entry older than 90 days, one between 90 and
-   730 days old, and one older than 730 days (index probes on the organization index; an entry
-   references its organization, so none is missed). It records where the next run resumes: after
-   the organization it stopped at when its budget ran out, else after the last one examined, or
-   from the first once the window reached the end.
-2. **Past 730 days.** Entries older than 730 days, the longest retention, are deleted without
-   asking anyone.
-3. **Between 90 and 730 days.** Each deleting batch of such entries is preceded by a fresh call to
-   Billing's signed `getBillingEntitlementInternal`, outside any transaction
-   (`HttpBillingEntitlements`, `BILLING_SERVICE_URL` and the Organization signing key; the client's
-   circuit breaker fails fast after 5 consecutive failures). Only a plan other than `enterprise`
-   (the legacy Free baseline of version 0 included) lets that batch run; `enterprise` or any
-   failure (`503 billing.unavailable`, a timeout, an open circuit, an answer outside the contract,
-   Billing not configured) stops the deletion of such entries for that organization in this run,
-   so they keep 730 days. Nothing is stored.
-4. **Batches.** One system transaction per batch deletes at most 1,000 of the oldest entries past
-   the retention, by primary key; at most 5 batches for one organization a visit and 50 a run, so
-   a large backlog drains over several visits and never starves the organizations after it. The
-   instant is the database's `statement_timestamp()`.
-
-**The plan is Billing's, asked before each batch.** The local Billing projection
-(`organization_seat_entitlements`) takes no part in the purge, which writes nothing to it. A change
-of plan applies to the entries already kept: an organization leaving `enterprise` loses its entries
-older than 90 days at the next run. **Known residual risk**: an upgrade to `enterprise` that commits
-in Billing between the answer that allowed a batch and the commit of that batch (the round trip and
-one bounded delete, milliseconds) does not stop that one batch, which may delete up to 1,000 entries
-between 90 and 730 days old. Closing it would take a lock shared with Billing, which owns the plan
-and offers none; the window is accepted.
-
-**Display.** The list and the export bound their entries and answer `retentionDays` from the
-projection, for display only (`visibleAuditRetentionDays`): the retention of the projected plan, or
-730 days when the projection holds nothing for the organization, so they never hide an entry the
-purge may still keep. A downgrade Billing committed and the projection has not applied yet may show
-fewer entries than `retentionDays` suggests until the purge deletes them.
-
-A failed run is retried by its queue (the defaults of `@cadenway/nest-jobs`) and the next hour
-continues; deleting expired entries again is harmless. An exhausted run goes to the dead-letter
-queue: an operator checks its error, fixes the cause, and the next tick drains the backlog.
+migrator; its job expires after 300 s). A run examines at most 500 organizations, in id order,
+after the one a previous run handled last (`audit_log_states.purge_after_organization_id`), in one
+read-only statement that also reads the applied plan of each and whether it holds entries past 90
+days, between 90 and 730 days and past 730 days (index probes on the organization index; an entry
+references its organization, so none is missed). It applies the retention above in system
+transactions of at most 1,000 entries deleted by primary key, at most 5 for one organization a
+visit and 50 a run, and starts no work after 240 s, so a slow Billing cannot push it past its job's
+time. **It saves the cursor after every organization**, so a retry or the next run never handles
+the same organizations again, and after the run where the window ended, or `null` once it reached
+the last organization. The instant is the database's `statement_timestamp()`. A failed run is
+retried by its queue (the defaults of `@cadenway/nest-jobs`); deleting expired entries again is
+harmless. An exhausted run goes to the dead-letter queue: an operator checks its error, fixes the
+cause, and the next tick continues from the cursor.
 
 ### Erasure of deleted accounts
 
 The system schedule `organization.forget-deleted-accounts` runs every 10 minutes in UTC
 (`ForgetDeletedAccounts`), on a queue of its own, so its retries and dead letter do not depend on
 the retention purge. It clears the names that accounts the directory holds as deleted still carry,
-as actor, as the account of a member target or as previous owner, in system transactions of at most
-1,000 distinct entries, at most 10 a run, keeping the ids. `user.deleted.v1` leaves all of them to
-it (the names are hidden when read from the moment the directory forgets the account), and it also
-catches a deletion applied by a release without the audit log. Each run walks the deleted entries
-of the directory (one scan of it) and probes, for each, the three partial indexes of the entries
-that still carry a name, which forgotten entries leave; revisit if the tombstones grow large. An
-exhausted run goes to the dead-letter queue: an operator fixes the cause and the next tick catches
-up.
+as actor, as the account of a member target or as previous owner, keeping the ids.
+`user.deleted.v1` leaves all of them to it (the names are hidden when read from the moment the
+directory forgets the account), and it also catches a deletion applied by a release without the
+audit log. Each system transaction reads a window of at most 1,000 directory entries after its own
+cursor (`audit_log_states.forget_after_user_id`, the primary key in order) and, for the deleted
+ones, clears at most 1,000 distinct entries through the three partial indexes of the entries that
+still carry a name; once the window has no named entry left, it moves the cursor past it, or to
+`null` after the last entry. At most 20 transactions a run. An exhausted run goes to the
+dead-letter queue: an operator fixes the cause and the next tick continues.
 
 ### Rollout and rollback of the audit log
 
@@ -1116,8 +1120,10 @@ with the kit's transaction runners:
   export read in a tenant `REPEATABLE READ READ ONLY` transaction; a fact of billing-service in the
   tenant transaction of its delivery; the purge in system transactions, another bounded exception
   of decision 9: one read-only statement for the due organizations and its cursor, then, per
-  organization, bounded `delete` statements past the retention Billing answered for this run (asked
-  outside any transaction); the reconciliation of deleted accounts in system transactions of one bounded `update` each. Every
+  organization, bounded `delete` statements past the retention of the applied plan, each 90-day
+  batch under the seat admission lock with the applied plan read again (Billing, asked outside any
+  transaction, can only veto it); the erasure of deleted accounts in system transactions of one
+  bounded `update` each. Every
   audited use case holds the directory entries of the accounts it names first, in share mode.
 
 Any failure rolls back the business rows, the audit entries and the outbox rows together
@@ -1329,22 +1335,22 @@ Any failure rolls back the business rows, the audit entries and the outbox rows 
   of its own because every audited action must record its entry in the transaction of that action,
   which a separate module could only join through a shared transaction port.
 - The audit log (B11, `@cadenway/contracts` 0.51.0):
-  - the purge asks Billing for the plan (`getBillingEntitlementInternal`) before each batch that
-    deletes entries younger than 730 days, and stores nothing, rather than reading or extending the local Billing projection: earlier revisions
-    used the projection (missing for organizations that never changed plan, off by default) and
-    then stored a Free baseline in it (which a previous release could not read back on rollback);
-    asking before each batch needs no stored state and no rollback step, and leaves only the
-    window of one batch to a concurrent upgrade (see Audit log purge); The list keeps reading the
-    projection for display, the longest retention when it has none;
+  - the retention follows the applied plan, the Billing projection or the legacy Free baseline
+    without one, as the contract states, for the purge and the reads alike; Billing, asked live
+    before each shortening batch, may only veto it, and the batch rechecks the applied plan and its
+    version under the seat admission lock. Earlier revisions stored a Free baseline in the
+    projection (a rollback hazard), then trusted Billing's answer alone (which could shorten the
+    retention of a downgrade not applied yet); the veto keeps neither (see Audit log retention);
   - the entries of this service's own actions are dated by `clock_timestamp()` at their insert,
     after the locks of the change, so serialized changes keep the order they took effect in; the facts of billing-service keep their
     `occurredAt`;
   - the creation records `member.joined` for its owner and `invitation.issued` for each address it
     invites, as it publishes those events, besides `organization.created`;
-  - the purge keeps 730 days, the longest, while Billing does not answer, and deletes past 730 days
-    without asking: never an early deletion of an `enterprise` history, never an indefinite
-    retention of personal data; it resumes after the organization handled last, a few batches per
-    organization a visit, so no backlog starves the others;
+  - the purge deletes past 730 days without asking and keeps entries younger than that while
+    Billing does not answer: never an early deletion of an `enterprise` history, never an
+    indefinite retention of personal data; it resumes after the organization handled last, a few
+    batches per organization a visit, within a time budget, so no backlog nor slow Billing starves
+    the others;
   - `user.deleted.v1` updates no audit entry: an update of every entry of the account across
     organizations is unbounded and would roll the deletion back on a timeout; the names are hidden
     at read time from the commit and cleared by the bounded erasure job, which has its own queue;
@@ -1365,8 +1371,9 @@ Any failure rolls back the business rows, the audit entries and the outbox rows 
     spreadsheet reads the accents; the contract names UTF-8 without saying either way;
   - the roles of the CSV are the labels of the web application ("Administrateur"): the mockup's
     "Administratrice" agrees with a person the service does not know the gender of;
-  - the CSV is built in memory and sent at once rather than streamed from the database, so no
-    pooled connection waits on the download of a client; 10,000 rows bound it;
+  - the export reads its entries (10,000 at most) in one snapshot before any byte, then streams their
+    encoding with the backpressure of the response, rather than streaming from the database, so no
+    pooled connection waits on the download of a client;
   - an `X-Forwarded-For` that is not exactly one address records `null` rather than a part of it.
 - One module, not four: see Purpose.
 - `organizations` carries its policy on `id` with the predicate of the kit, since its row is the

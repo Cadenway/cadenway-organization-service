@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest';
 
 import type { AuditEntryView } from '../../../../application/projections/audit/audit-entry-view.projection.js';
-import { toAuditCsv, toAuditCsvDisposition } from './audit-csv.mapper.js';
+import { buffer } from 'node:stream/consumers';
+
+import { toAuditCsvDisposition, toAuditCsvStream } from './audit-csv.mapper.js';
+
+/**
+ * The file of an export, read to its end from its stream.
+ *
+ * @param entries - The entries.
+ * @returns The file.
+ */
+async function toAuditCsv(entries: readonly AuditEntryView[]): Promise<string> {
+  // Decoded from its bytes: a TextDecoder would drop the byte order mark the file starts with.
+  return (await buffer(toAuditCsvStream(entries))).toString('utf8');
+}
 
 const CAMILLE = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b30';
 const INES = '019a5f3c-9e1f-7b2a-8c3d-4e5f6a7b8c31';
@@ -33,21 +46,21 @@ function rowsOf(csv: string): string[] {
 }
 
 describe('audit log CSV', () => {
-  it('writes the headers of the mockup even without entries, as UTF-8 with a byte order mark', () => {
-    const csv: string = toAuditCsv([]);
+  it('writes the headers of the mockup even without entries, as UTF-8 with a byte order mark', async () => {
+    const csv: string = await toAuditCsv([]);
 
     expect(csv.startsWith('﻿')).toBe(true);
     expect(rowsOf(csv)).toEqual(['"Date";"Auteur";"Action";"Cible";"Adresse IP"']);
   });
 
-  it('keeps the fractional seconds of the recorded instant', () => {
-    const csv: string = toAuditCsv([entry({ occurredAt: '2026-11-07T18:03:00.000123Z' })]);
+  it('keeps the fractional seconds of the recorded instant', async () => {
+    const csv: string = await toAuditCsv([entry({ occurredAt: '2026-11-07T18:03:00.000123Z' })]);
 
     expect(rowsOf(csv)[1]).toMatch(/^"2026-11-07T18:03:00\.000123Z";/u);
   });
 
-  it('writes the lines of the mockup with quoted fields, CRLF and UTC instants', () => {
-    const csv: string = toAuditCsv([
+  it('writes the lines of the mockup with quoted fields, CRLF and UTC instants', async () => {
+    const csv: string = await toAuditCsv([
       entry({}),
       entry({
         occurredAt: '2026-11-07T11:47:00Z',
@@ -77,8 +90,8 @@ describe('audit log CSV', () => {
     ]);
   });
 
-  it('renders formula-like text literally and doubles embedded quotes', () => {
-    const csv: string = toAuditCsv([
+  it('renders formula-like text literally and doubles embedded quotes', async () => {
+    const csv: string = await toAuditCsv([
       entry({
         actor: { type: 'user', id: CAMILLE, name: '=HYPERLINK("http://x")', deleted: false },
         target: { type: 'member', id: 'x', label: '+33 "Ines"', deleted: false },
@@ -98,8 +111,8 @@ describe('audit log CSV', () => {
     ]);
   });
 
-  it('names a deleted account « Ancien membre » and shows an unknown later action by its code', () => {
-    const csv: string = toAuditCsv([
+  it('names a deleted account « Ancien membre » and shows an unknown later action by its code', async () => {
+    const csv: string = await toAuditCsv([
       entry({
         actor: { type: 'user', id: CAMILLE, name: null, deleted: true },
         target: { type: 'member', id: 'm', label: null, deleted: true },
@@ -116,8 +129,8 @@ describe('audit log CSV', () => {
     ]);
   });
 
-  it('shows a dash for a name never known, « Ancien membre » only for a deleted account', () => {
-    const csv: string = toAuditCsv([
+  it('shows a dash for a name never known, « Ancien membre » only for a deleted account', async () => {
+    const csv: string = await toAuditCsv([
       entry({
         actor: { type: 'user', id: CAMILLE, name: null, deleted: false },
         target: { type: 'member', id: 'm', label: null, deleted: false },
@@ -136,8 +149,8 @@ describe('audit log CSV', () => {
     ]);
   });
 
-  it('labels the profile fields, the plans and the transfers of ownership', () => {
-    const csv: string = toAuditCsv([
+  it('labels the profile fields, the plans and the transfers of ownership', async () => {
+    const csv: string = await toAuditCsv([
       entry({
         action: 'organization.updated',
         target: { type: 'organization', id: 'o', label: 'Atelier Nord', deleted: false },
@@ -163,6 +176,19 @@ describe('audit log CSV', () => {
       '"2026-11-07T18:03:00Z";"Cadenway";"a changé de plan";"Équipe";"—"',
       '"2026-11-07T18:03:00Z";"Camille Martin";"a transféré la propriété de l’organisation";"Ancien membre → Inès Robert";"192.0.2.14"',
     ]);
+  });
+
+  it('encodes a large export chunk by chunk as it is read, never as one string', async () => {
+    const stream = toAuditCsvStream(Array.from({ length: 10_000 }, () => entry({})));
+    let chunks = 0;
+    let rows = 0;
+    for await (const chunk of stream) {
+      chunks += 1;
+      rows += String(chunk).split('\r\n').length - 1;
+    }
+
+    expect(chunks).toBeGreaterThan(1);
+    expect(rows).toBe(10_001);
   });
 
   it('names the file after the slug and the UTC day of the export, without unsafe characters', () => {
