@@ -5,6 +5,9 @@ import { readMigrationFiles } from 'drizzle-orm/migrator';
 import pg from 'pg';
 import { expect, it, vi } from 'vitest';
 
+import type { LockTimeoutRetry } from '../src/infrastructure/database/concurrent-index.js';
+import { finishMemberUserOrganizationIndex } from '../src/infrastructure/database/member-user-organization-index.js';
+
 const composeFile = fileURLToPath(new URL('../compose.dev.yaml', import.meta.url));
 const project = `cadenway-organization-member-index-test-${String(process.pid)}`;
 
@@ -144,38 +147,59 @@ it('builds the account and organization index of active members concurrently, th
     expect(await memberIndex()).toEqual(expected);
     expect(await olderIndexExists()).toBe(false);
 
-    // A lock wait that reaches the lock_timeout (shortened to 500 ms here) is retried: a
-    // transaction holding the table keeps the drop of the older index waiting until the first
-    // attempt times out, then lets the retry through.
-    await restoreOlderIndex();
-    await blocker.query('begin');
-    await blocker.query('lock table members in share update exclusive mode');
-    vi.stubEnv(
-      'MIGRATION_DATABASE_URL',
-      `${connectionString}?options=${encodeURIComponent('-c lock_timeout=500')}`,
-    );
-    const retries: string[] = [];
+    // A lock wait that reaches the lock_timeout (shortened to 500 ms on these sessions) is retried:
+    // a transaction holding the table keeps the drop of the older index waiting until the first
+    // attempt times out, and is released when the finalization reports its first retry.
+    const shortLockTimeout = `${connectionString}?options=${encodeURIComponent('-c lock_timeout=500')}`;
     const holder: pg.Client = blocker;
-    let released: Promise<unknown> = Promise.resolve();
-    const log = vi.spyOn(console, 'log').mockImplementation((message: unknown) => {
-      if (typeof message === 'string' && message.includes('lock wait timed out')) {
-        retries.push(message);
-        if (retries.length === 1) released = holder.query('rollback');
-      }
-    });
+    await restoreOlderIndex();
+    await holder.query('begin');
+    await holder.query('lock table members in share update exclusive mode');
+    const shortLocks = new pg.Pool({ connectionString: shortLockTimeout, max: 1 });
     try {
-      vi.resetModules();
-      await import('../src/migrate.js');
+      const session = await shortLocks.connect();
+      const retries: LockTimeoutRetry[] = [];
+      let released: Promise<unknown> = Promise.resolve();
+      try {
+        await finishMemberUserOrganizationIndex(session, (retry) => {
+          retries.push(retry);
+          if (retries.length === 1) released = holder.query('rollback');
+        });
+      } finally {
+        session.release(true);
+      }
+      await released;
+      expect(retries.map(({ index, nextAttempt }) => ({ index, nextAttempt }))).toEqual([
+        { index: 'members_user_organization_active_index', nextAttempt: 2 },
+      ]);
     } finally {
-      log.mockRestore();
+      await shortLocks.end();
     }
-    await released;
-    expect(retries).toEqual([
-      'A lock wait timed out while finishing the account and organization index of the active members; attempt 2 of 5 in 1000 ms.',
-    ]);
     expect(await memberIndex()).toEqual(expected);
     expect(await olderIndexExists()).toBe(false);
+
+    // Lock waits that time out on all five attempts keep the older index, and the migrator exits
+    // with the retryable 75 instead of failing.
+    await restoreOlderIndex();
+    await holder.query('begin');
+    await holder.query('lock table members in share update exclusive mode');
+    vi.stubEnv('MIGRATION_DATABASE_URL', shortLockTimeout);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await runMigrator();
+      expect(process.exitCode).toBe(75);
+      expect(errors).toHaveBeenCalledTimes(1);
+    } finally {
+      process.exitCode = undefined;
+      errors.mockRestore();
+      await holder.query('rollback');
+    }
+    expect(await olderIndexExists()).toBe(true);
+    expect(await memberIndex()).toEqual(expected);
     vi.stubEnv('MIGRATION_DATABASE_URL', connectionString);
+    await runMigrator();
+    expect(process.exitCode).toBeUndefined();
+    expect(await olderIndexExists()).toBe(false);
 
     // Another definition under the name stops the migration rather than being replaced, and the
     // older index is not dropped.
@@ -194,4 +218,5 @@ it('builds the account and organization index of active members concurrently, th
       compose('down', '--volumes', '--remove-orphans');
     }
   }
-});
+  // Five lock timeouts and their 15 s of pauses come on top of the container's start.
+}, 120_000);

@@ -200,11 +200,18 @@ order on the organization: the new index starts each page at the cursor's organi
 `limit + 1` entries in order, from the index alone once the pages are all-visible, with no sort.
 Like `0013`, the file holds no statement: `src/migrate.ts` builds the new index concurrently
 (`finishMemberUserOrganizationIndex`, the same idempotent build as `0013`), and only once it is
-valid drops the older one with `drop index concurrently if exists`. Each concurrent statement
-first waits for a lock on `members` under the migrator's `lock_timeout` (5 s): a wait that reaches
-it (`55P03`, a long transaction on the table) runs the whole step again, catalog read included,
-after 1, 2, 4 then 8 seconds, five attempts in all, each retry logged; any other error, and the
-fifth timeout, stop the migration (`finishConcurrentIndex`, which `0013` shares). The older index cannot stay:
+valid drops the older one with `drop index concurrently if exists`. Since `if not exists` skips
+the build when an index of that name appeared after the catalog read, the catalog is read again
+after the build: anything but the expected definition, valid, stops the migration and keeps the
+older index. Each concurrent statement first waits for a lock on `members` under the migrator's
+`lock_timeout` (5 s): a wait that reaches it (`55P03`, a long transaction on the table) runs the
+whole step again, catalog read included, after 1, 2, 4 then 8 seconds, five attempts in all, each
+retry logged (`retryOnLockTimeout`, which the finalizations of `0010` and `0013` share). The fifth
+timeout keeps the older index and ends the migrator with exit code `75`, transient: running the
+migrator again for the same revision finishes it. The GitOps agent of cadenway-ops does not keep
+`75` apart yet (a pending cadenway-ops change will); until then a `75` fails the commit like any
+error and is recovered by hand (`docs/development.md`, Migrations). Any other error ends the
+migrator with `1`. The older index cannot stay:
 the row-level security predicate makes the planner expect a few rows per account, so with both
 present it kept scanning and sorting every active membership of the account for the first page.
 Every query that used it (an equality on `user_id` of the active rows: the organizations of an
@@ -213,6 +220,14 @@ can use the new one, whose leading column and predicate are the same, so a rollb
 previous release unchanged on it (`tests/member-user-organization-index-migration.int-spec.ts`). The planner still
 prefers a bitmap scan and a sort for the first page while most pages of the table are not
 all-visible, as after a bulk load, until autovacuum catches up.
+
+Residual risk: the recheck and the drop are two statements, each under its own table lock, so a
+session that changes `members_user_organization_active_index` between them could leave `members`
+without a valid account index. The migrators serialize on the session advisory locks
+`organization-service:migrations` and `organization-service:members_user_organization_active_index`
+(`select pg_advisory_lock(hashtextextended('<key>', 0))`); manual maintenance of these indexes (a
+reindex, a drop, a rebuild) must hold both for its whole duration, and nothing stops a session that
+ignores them.
 
 `0005_organization_logo` adds the nullable opaque `organizations.logo_id`, an independent
 `logo_generation` and tenant-owned upload reservations. A reservation binds the uploader,
