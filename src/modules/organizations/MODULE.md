@@ -553,7 +553,11 @@ One rule for the purge, the list and the export (`openapi/internal/organization-
 - **The applied plan** is the Billing projection of the organization
   (`organization_seat_entitlements`); without a row, the legacy Free baseline of version 0, which
   Billing's contract gives an organization with no versioned entitlement. Free and any plan other
-  than `enterprise` keep 90 days; `enterprise` keeps 730.
+  than `enterprise` keep 90 days; `enterprise` keeps 730. Its version, a `bigint`, is read and
+  compared in decimal, exactly, whatever its size.
+- **One bound.** A retention starts at `auditRetentionStart(days, now)` on the clock of the service:
+  the list and the export keep the entries at or after it, the purge deletes those before it, so an
+  entry the purge may delete is never one a read still shows.
 - **Reads.** The list and the export answer that retention in `retentionDays` and bound their
   entries by it (`auditRetentionDaysOf` of the applied plan), even before the purge deletes the
   older ones.
@@ -563,9 +567,12 @@ One rule for the purge, the list and the export (`openapi/internal/organization-
   deleting batch, the purge asks Billing's signed `getBillingEntitlementInternal` live, outside any
   transaction (`HttpBillingEntitlements`, `BILLING_SERVICE_URL` and the Organization signing key;
   the client's circuit breaker fails fast after 5 consecutive failures), **as a veto only**: an
-  `enterprise` answer or any failure (`503 billing.unavailable`, a timeout, an open circuit, an
-  answer outside the contract, Billing not configured) skips the organization in this run. Billing
-  can keep entries longer, never shorten their retention, and nothing it answers is stored. The
+  `enterprise` answer, a valid veto, skips the organization in this run, and so does no
+  confirmation at all, told apart by reason: `refused` (a client error but `429`, a token Billing
+  does not trust included), `invalid` (an answer outside the contract), `unavailable` (a server
+  error, `429`, a timeout, a transport failure, an open circuit) or `unconfigured`. A run that kept
+  organizations unconfirmed logs one `warn` with their counts by reason, no id. Billing can keep
+  entries longer, never shorten their retention, and nothing it answers is stored. The
   batch then takes the seat admission lock `ApplySeatEntitlement` holds while it applies a
   snapshot, reads the applied plan again and deletes nothing unless its plan and version are still
   those read with the window, so a snapshot applied meanwhile skips it.
@@ -588,9 +595,12 @@ transactions of at most 1,000 entries deleted by primary key, at most 5 for one 
 visit and 50 a run, and starts no work after 240 s, so a slow Billing cannot push it past its job's
 time. **It saves the cursor after every organization**, so a retry or the next run never handles
 the same organizations again, and after the run where the window ended, or `null` once it reached
-the last organization. The instant is the database's `statement_timestamp()`. A failed run is
-retried by its queue (the defaults of `@cadenway/nest-jobs`); deleting expired entries again is
-harmless. An exhausted run goes to the dead-letter queue: an operator checks its error, fixes the
+the last organization. The bounds come from the clock of the service (see Audit log retention):
+the window at the start of the run, each batch when it starts. **An organization whose purge fails
+is skipped**, counted in the same `warn` as the unconfirmed ones and passed by the cursor, so it
+never stalls the others; 3 failing in a row fail the run, which leaves an outage to the queue's
+retries instead of skipping every organization. A failed run is retried by its queue (the defaults
+of `@cadenway/nest-jobs`); deleting expired entries again is harmless. An exhausted run goes to the dead-letter queue: an operator checks its error, fixes the
 cause, and the next tick continues from the cursor.
 
 ### Erasure of deleted accounts
@@ -604,8 +614,10 @@ directory forgets the account), and it also catches a deletion applied by a rele
 audit log. Each system transaction reads a window of at most 1,000 directory entries after its own
 cursor (`audit_log_states.forget_after_user_id`, the primary key in order) and, for the deleted
 ones, clears at most 1,000 distinct entries through the three partial indexes of the entries that
-still carry a name; once the window has no named entry left, it moves the cursor past it, or to
-`null` after the last entry. At most 20 transactions a run. An exhausted run goes to the
+still carry a name, the candidates chosen in id order. It moves the cursor past the window, or to
+`null` after the last entry, only when it selected fewer candidates than its batch, so none is left:
+a full selection keeps the cursor even when a concurrent purge deleted some candidates before the
+update reached them. At most 20 transactions a run. An exhausted run goes to the
 dead-letter queue: an operator fixes the cause and the next tick continues.
 
 ### Rollout and rollback of the audit log

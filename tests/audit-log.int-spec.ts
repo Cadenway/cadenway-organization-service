@@ -15,6 +15,7 @@ import type {
 } from '@cadenway/contracts/types/internal/organization-service';
 import { ListAuditLogInternalResponse } from '@cadenway/contracts/validators/internal/organization-service';
 import { encodeCursor } from '@cadenway/nest-common';
+import { SystemTransactionRunner } from '@cadenway/nest-common/database';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import pg from 'pg';
 import request from 'supertest';
@@ -23,6 +24,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ForgetDeletedAccounts } from '../src/modules/organizations/application/use-cases/commands/audit/forget-deleted-accounts/forget-deleted-accounts.use-case.js';
 import { PurgeExpiredAuditEntries } from '../src/modules/organizations/application/use-cases/commands/audit/purge-expired-audit-entries/purge-expired-audit-entries.use-case.js';
+import { DrizzleExpiredAuditEntries } from '../src/modules/organizations/infrastructure/persistence/drizzle/repositories/audit/expired-audit-entries.repository.js';
 import { newId, ServiceStack } from './support/service-stack.js';
 
 // The audit log of an organization end to end, on real PostgreSQL and NATS: the actions of
@@ -853,7 +855,7 @@ describe('audit log', () => {
         .toSorted();
     const projections = async (): Promise<unknown[]> =>
       stack.system(
-        'select organization_id, plan, version::int from organization_seat_entitlements order by 1',
+        'select organization_id, plan, version::text from organization_seat_entitlements order by 1',
       );
 
     it('applies the applied plan, Free without one, and lets Billing only keep entries longer', async () => {
@@ -897,7 +899,7 @@ describe('audit log', () => {
       billingAnswers.set(changing, answer('team'));
       const old = await seed(changing, entry(120));
       const client = await stack.migrator.connect();
-      let purge: Promise<number> | undefined;
+      let purge: Promise<unknown> | undefined;
       try {
         await client.query('begin');
         await client.query(`select set_config('app.system_access', 'on', true)`);
@@ -933,6 +935,21 @@ describe('audit log', () => {
       await stack.system('update audit_log_states set purge_after_organization_id = null');
       await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
       expect(await remaining([old])).toEqual([]);
+    });
+
+    it('reads an applied version above 2^31 exactly, so the window never fails on it', async () => {
+      const renewed = newId();
+      await addOrganization(renewed, 'Atelier Renouvelé', 'atelier-renouvele');
+      // A version past the range of a 32-bit integer, which the projection's bigint holds.
+      await apply(renewed, 'team', 3_000_000_001);
+      billingAnswers.set(renewed, answer('team'));
+      const old = await seed(renewed, entry(91));
+      const kept = await seed(renewed, entry(89));
+      await stack.system('update audit_log_states set purge_after_organization_id = null');
+
+      await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
+
+      expect(await remaining([old, kept])).toEqual([kept]);
     });
 
     it('reaches every organization in turn, whatever the backlog of the first', async () => {
@@ -974,10 +991,15 @@ describe('audit log', () => {
       await stack.system<{ started_at: Date }>('select started_at from audit_log_states')
     )[0]?.started_at;
     if (start === undefined) throw new Error('The audit log has no start.');
-    const second = new Date(Math.floor(Date.now() / 1000) * 1000);
-    const subscriptionAt = second.toISOString();
-    const quotaAt = new Date(second.getTime() - 1_000).toISOString();
-    expect(new Date(quotaAt) > start).toBe(true);
+    // Whole seconds after the start of the log, whenever the stack started.
+    const quotaInstant = new Date(
+      Math.max(
+        Math.floor(Date.now() / 1000) * 1000 - 1_000,
+        Math.ceil(start.getTime() / 1000) * 1000 + 1_000,
+      ),
+    );
+    const quotaAt = quotaInstant.toISOString();
+    const subscriptionAt = new Date(quotaInstant.getTime() + 1_000).toISOString();
     // A fact committed before the log started is outside it, even delivered after.
     const beforeStart = subscriptionChangedV1Schema.parse({
       id: newId(),
@@ -1482,5 +1504,60 @@ describe('audit log', () => {
       });
       expect(await app.get(ForgetDeletedAccounts).execute(new AbortController().signal)).toBe(0);
     });
+  });
+
+  it('keeps the erasure cursor when a purge deletes part of a full batch under it', async () => {
+    const erasure = new DrizzleExpiredAuditEntries(app.get(SystemTransactionRunner));
+    // Every other name of a deleted account is already gone, from the start of the directory.
+    await stack.system('update audit_log_states set forget_after_user_id = null');
+    await app.get(ForgetDeletedAccounts).execute(new AbortController().signal);
+    await stack.system('update audit_log_states set forget_after_user_id = null');
+    const jade = newId();
+    await stack.system(`insert into directory_users (user_id, deleted) values ($1, true)`, [jade]);
+    const named = (): SeededEntry => ({
+      occurredAt: new Date().toISOString(),
+      category: 'members',
+      action: 'member.joined',
+      actorId: jade,
+      actorName: 'Jade Lambert',
+    });
+    const ids = [
+      await seed(atelierSud, named()),
+      await seed(atelierSud, named()),
+      await seed(atelierSud, named()),
+    ].toSorted();
+    // A batch of two selects the first two entries, which a purge deletes meanwhile.
+    const purged = ids.slice(0, 2);
+    const left = ids[2] ?? '';
+    const client = await stack.migrator.connect();
+    let step: Promise<unknown> | undefined;
+    try {
+      await client.query('begin');
+      await client.query(`select set_config('app.system_access', 'on', true)`);
+      await client.query('delete from audit_entries where id = any($1::uuid[])', [purged]);
+      step = erasure.forgetDeletedAccounts(2);
+      await vi.waitFor(
+        async () => {
+          expect(await stack.system('select 1 from pg_locks where not granted')).toHaveLength(1);
+        },
+        { timeout: 4_000, interval: 50 },
+      );
+      await client.query('commit');
+    } finally {
+      client.release();
+    }
+
+    // Nothing left to change in the batch, but a full selection keeps the window.
+    expect(await step).toEqual({ changed: 0, wrapped: false });
+    const actorName = async (): Promise<string | null | undefined> =>
+      (
+        await stack.system<{ actor_name: string | null }>(
+          'select actor_name from audit_entries where id = $1',
+          [left],
+        )
+      )[0]?.actor_name;
+    expect(await actorName()).toBe('Jade Lambert');
+    expect(await erasure.forgetDeletedAccounts(2)).toEqual({ changed: 1, wrapped: true });
+    expect(await actorName()).toBeNull();
   });
 });

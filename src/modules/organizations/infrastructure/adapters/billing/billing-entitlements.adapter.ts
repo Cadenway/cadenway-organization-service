@@ -2,16 +2,19 @@ import { GetBillingEntitlementInternalResponse } from '@cadenway/contracts/valid
 import type { InternalHttpClient } from '@cadenway/nest-common';
 import { assertNoActiveTransaction } from '@cadenway/nest-common/database';
 
-import type { BillingEntitlementSnapshot } from '../../../application/models/billing/billing-entitlement-snapshot.model.js';
+import type { BillingEntitlementAnswer } from '../../../application/models/billing/billing-entitlement-answer.model.js';
+import type { BillingFailure } from '../../../application/models/billing/billing-failure.model.js';
 import type { BillingEntitlements } from '../../../application/ports/outbound/billing/audit/billing-entitlements.port.js';
 
 /**
  * `BillingEntitlements` on `GET /internal/v1/billing/entitlement` of billing-service
  * (`getBillingEntitlementInternal`), signed for the organization with the `system` actor
  * `organization-service`, as its contract requires. Only a `200` with a JSON body the generated
- * validator accepts and `Cache-Control: private, no-store` answers a snapshot; anything else,
- * `503 billing.unavailable` and a failure of the transport included, answers `null`, so the caller
- * keeps its conservative choice. Never called inside a transaction.
+ * validator accepts and `Cache-Control: private, no-store` answers a snapshot. Anything else answers
+ * why none: `refused` for a client error but `429` (a token Billing does not trust included),
+ * `unavailable` for a server error, `429`, a timeout, a transport failure or an open circuit,
+ * `invalid` for any other answer, `unconfigured` without a client. Never called inside a
+ * transaction.
  */
 export class HttpBillingEntitlements implements BillingEntitlements {
   // #region Constructor
@@ -24,15 +27,16 @@ export class HttpBillingEntitlements implements BillingEntitlements {
    * Reads the current entitlement of an organization.
    *
    * @param {string} organizationId - The organization.
-   * @returns {Promise<BillingEntitlementSnapshot | null>} The snapshot, or `null`.
+   * @returns {Promise<BillingEntitlementAnswer>} The snapshot, or why Billing confirmed none.
    */
-  public async find(organizationId: string): Promise<BillingEntitlementSnapshot | null> {
+  public async find(organizationId: string): Promise<BillingEntitlementAnswer> {
     assertNoActiveTransaction();
     if (this.billing === null) {
-      return null;
+      return failed('unconfigured');
     }
+    let response: Response;
     try {
-      const response: Response = await this.billing.fetch('/internal/v1/billing/entitlement', {
+      response = await this.billing.fetch('/internal/v1/billing/entitlement', {
         claims: {
           organizationId,
           actor: { type: 'system', id: 'organization-service' },
@@ -42,22 +46,43 @@ export class HttpBillingEntitlements implements BillingEntitlements {
         signal: AbortSignal.timeout(2_000),
         cache: 'no-store',
       });
-      const mediaType: string | undefined = response.headers
-        .get('content-type')
-        ?.split(';', 1)[0]
-        ?.trim();
-      if (
-        response.status === 200 &&
-        mediaType === 'application/json' &&
-        response.headers.get('cache-control')?.trim().toLowerCase() === 'private, no-store'
-      ) {
-        return GetBillingEntitlementInternalResponse.parse(await response.json());
-      }
-      void response.body?.cancel().catch(() => undefined);
     } catch {
-      // An unavailable Billing, a refusal or a malformed answer confirms nothing.
+      return failed('unavailable');
     }
-    return null;
+    const mediaType: string | undefined = response.headers
+      .get('content-type')
+      ?.split(';', 1)[0]
+      ?.trim();
+    if (
+      response.status === 200 &&
+      mediaType === 'application/json' &&
+      response.headers.get('cache-control')?.trim().toLowerCase() === 'private, no-store'
+    ) {
+      try {
+        return {
+          snapshot: GetBillingEntitlementInternalResponse.parse(await response.json()),
+          failure: null,
+        };
+      } catch {
+        // A body cut short or outside the contract confirms nothing.
+        return failed('invalid');
+      }
+    }
+    void response.body?.cancel().catch(() => undefined);
+    if (response.status >= 500 || response.status === 429) {
+      return failed('unavailable');
+    }
+    return failed(response.status >= 400 ? 'refused' : 'invalid');
   }
   // #endregion
+}
+
+/**
+ * The answer of no confirmation.
+ *
+ * @param {BillingFailure} failure - Why Billing confirmed nothing.
+ * @returns {BillingEntitlementAnswer} The answer without a snapshot.
+ */
+function failed(failure: BillingFailure): BillingEntitlementAnswer {
+  return { snapshot: null, failure };
 }

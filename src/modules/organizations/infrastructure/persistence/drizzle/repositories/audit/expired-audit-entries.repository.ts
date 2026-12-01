@@ -25,13 +25,13 @@ const ERASURE_DIRECTORY_WINDOW: number = 1_000;
  *   `audit_entries_organization_occurred_index`: three index probes per organization, and every
  *   organization that holds an entry is reached in turn (`audit_entries.organization_id`
  *   references it);
- * - a deletion deletes the oldest entries past the given retention by primary key, chosen once in a
- *   materialized CTE, since a `limit` inside an `in (subquery)` may be evaluated again by a
- *   semi-join; one that depends on the applied plan first takes the seat admission lock and reads
- *   the plan again under it;
+ * - a deletion deletes the oldest entries before the given start of a retention by primary key,
+ *   chosen once in a materialized CTE, since a `limit` inside an `in (subquery)` may be evaluated
+ *   again by a semi-join; one that depends on the applied plan first takes the seat admission lock
+ *   and reads the plan again under it, its `bigint` version compared in decimal, exactly;
  * - the erasure reads a window of at most 1,000 directory entries after its cursor (the primary key
- *   in order) and probes, for each deleted one, the three partial indexes of the entries that still
- *   carry a name.
+ *   in order), probes, for each deleted one, the three partial indexes of the entries that still
+ *   carry a name, and counts the candidates it selected apart from the rows it updated.
  */
 export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
   // #region Constructor
@@ -44,23 +44,23 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
    * Examines a window of organizations after a position.
    *
    * @param {string | null} after - The organization to start after, or `null`.
-   * @param {object} retention - The shortest and the longest retention, in days.
+   * @param {object} cutoffs - The start of the shortest and of the longest retention.
    * @param {number} limit - The most organizations to examine.
    * @returns {Promise<PurgeWindow>} The organizations with work, in id order, and the window's end.
    */
   public listDueOrganizations(
     after: string | null,
-    retention: { readonly shortestDays: number; readonly longestDays: number },
+    cutoffs: { readonly shortestBefore: Date; readonly longestBefore: Date },
     limit: number,
   ): Promise<PurgeWindow> {
     return this.system.run(
       async ({ db }) => {
-        const shortest = sql`statement_timestamp() - make_interval(days => ${retention.shortestDays}::int)`;
-        const longest = sql`statement_timestamp() - make_interval(days => ${retention.longestDays}::int)`;
+        const shortest = sql`${cutoffs.shortestBefore.toISOString()}::timestamptz`;
+        const longest = sql`${cutoffs.longestBefore.toISOString()}::timestamptz`;
         const result = await db.execute<{
           id: string;
           plan: string | null;
-          version: number | null;
+          version: string | null;
           due: boolean;
           needs_plan: boolean;
           past_longest: boolean;
@@ -71,7 +71,8 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
             order by o.id
             limit ${limit}
           )
-          select x.id, s.plan, s.version::int as version,
+          -- The version is a bigint: read in decimal, exact whatever its size.
+          select x.id, s.plan, s.version::text as version,
             exists (
               select 1 from ${auditEntries} e
               where e.organization_id = x.id and e.occurred_at < ${shortest}
@@ -94,7 +95,7 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
             .filter((row) => row.due)
             .map((row): DueOrganization => ({
               organizationId: row.id,
-              applied: { plan: row.plan ?? 'free', version: row.version ?? 0 },
+              applied: { plan: row.plan ?? 'free', version: row.version ?? '0' },
               needsPlan: row.needs_plan,
               pastLongest: row.past_longest,
             })),
@@ -141,29 +142,29 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
    * and while the applied plan is the given one when one is given.
    *
    * @param {string} organizationId - The organization.
-   * @param {number} days - The retention, in days.
+   * @param {Date} before - The start of the retention: older entries are deleted.
    * @param {number} limit - The most entries to delete.
    * @param {AppliedPlan | null} whileApplied - The applied plan the deletion depends on, or `null`.
    * @returns {Promise<number | null>} How many were deleted, or `null` when the plan changed.
    */
   public deleteOlderThan(
     organizationId: string,
-    days: number,
+    before: Date,
     limit: number,
     whileApplied: AppliedPlan | null,
   ): Promise<number | null> {
     return this.system.run(async ({ db }) => {
       if (whileApplied !== null) {
         await db.execute(seatAdmissionLock(organizationId));
-        const rows: { readonly plan: string; readonly version: number }[] = await db
+        const rows: { readonly plan: string; readonly version: string }[] = await db
           .select({
             plan: organizationSeatEntitlements.plan,
-            version: organizationSeatEntitlements.version,
+            version: sql<string>`${organizationSeatEntitlements.version}::text`,
           })
           .from(organizationSeatEntitlements)
           .where(eq(organizationSeatEntitlements.organizationId, organizationId))
           .limit(1);
-        const applied: AppliedPlan = rows[0] ?? { plan: 'free', version: 0 };
+        const applied: AppliedPlan = rows[0] ?? { plan: 'free', version: '0' };
         if (applied.plan !== whileApplied.plan || applied.version !== whileApplied.version) {
           return null;
         }
@@ -172,7 +173,7 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
         with due as materialized (
           select id from ${auditEntries}
           where organization_id = ${organizationId}
-            and occurred_at < statement_timestamp() - make_interval(days => ${days}::int)
+            and occurred_at < ${before.toISOString()}::timestamptz
           order by occurred_at, id
           limit ${limit}
         )
@@ -183,8 +184,9 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
 
   /**
    * Clears the names deleted accounts of one window of the directory still carry in the log, at
-   * most `limit` distinct entries, and moves the cursor of the erasure past the window once it has
-   * no named entry left.
+   * most `limit` distinct entries, and moves the cursor of the erasure past the window once it
+   * selected fewer candidates than `limit`: then none is left, even when a concurrent purge deleted
+   * some of them before the update reached them.
    *
    * @param {number} limit - The most entries to change.
    * @returns {Promise<ErasureStep>} What changed and whether the window reached the end.
@@ -203,9 +205,10 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
         order by user_id
         limit ${ERASURE_DIRECTORY_WINDOW}`);
       const deleted: string[] = window.rows.filter((row) => row.deleted).map((row) => row.user_id);
+      let selected: number = 0;
       let changed: number = 0;
       if (deleted.length > 0) {
-        const result = await db.execute(sql`
+        const result = await db.execute<{ selected: number; changed: number }>(sql`
           with named as materialized (
             -- An entry may name two deleted accounts: each counts once toward the batch.
             select distinct named.id
@@ -225,42 +228,51 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
                   and e.details ->> 'previousOwnerName' is not null
                 limit ${limit})
             ) named
+            order by named.id
             limit ${limit}
+          ),
+          changed as (
+            update ${auditEntries} e set
+              actor_name = case
+                when e.actor_type <> 'user' then e.actor_name
+                when exists (
+                  select 1 from ${directoryUsers} d where d.user_id = e.actor_id::uuid and d.deleted
+                ) then null
+                else e.actor_name
+              end,
+              target_label = case
+                when exists (
+                  select 1 from ${directoryUsers} d where d.user_id = e.target_user_id and d.deleted
+                ) then null
+                else e.target_label
+              end,
+              details = case
+                when not e.details ? 'previousOwnerUserId' then e.details
+                when exists (
+                  select 1 from ${directoryUsers} d
+                  where d.user_id = (e.details ->> 'previousOwnerUserId')::uuid and d.deleted
+                ) then jsonb_set(e.details, '{previousOwnerName}', 'null'::jsonb)
+                else e.details
+              end
+            from named
+            where e.id = named.id
+            returning e.id
           )
-          update ${auditEntries} e set
-            actor_name = case
-              when e.actor_type <> 'user' then e.actor_name
-              when exists (
-                select 1 from ${directoryUsers} d where d.user_id = e.actor_id::uuid and d.deleted
-              ) then null
-              else e.actor_name
-            end,
-            target_label = case
-              when exists (
-                select 1 from ${directoryUsers} d where d.user_id = e.target_user_id and d.deleted
-              ) then null
-              else e.target_label
-            end,
-            details = case
-              when not e.details ? 'previousOwnerUserId' then e.details
-              when exists (
-                select 1 from ${directoryUsers} d
-                where d.user_id = (e.details ->> 'previousOwnerUserId')::uuid and d.deleted
-              ) then jsonb_set(e.details, '{previousOwnerName}', 'null'::jsonb)
-              else e.details
-            end
-          from named
-          where e.id = named.id`);
-        changed = result.rowCount ?? 0;
+          select (select count(*)::int from named) as selected,
+            (select count(*)::int from changed) as changed`);
+        selected = result.rows[0]?.selected ?? 0;
+        changed = result.rows[0]?.changed ?? 0;
       }
       const wrapped: boolean = window.rows.length < ERASURE_DIRECTORY_WINDOW;
-      if (changed < limit) {
-        // The window has no named entry left: the next transaction reads the next window.
+      if (selected < limit) {
+        // The window had fewer named entries than a batch, all of them now cleared or deleted by a
+        // concurrent purge: the next transaction reads the next window. A full selection keeps the
+        // cursor, whatever the update changed, since entries past the limit may still carry a name.
         await db
           .update(auditLogStates)
           .set({ forgetAfterUserId: wrapped ? null : (window.rows.at(-1)?.user_id ?? null) });
       }
-      return { changed, wrapped: wrapped && changed < limit };
+      return { changed, wrapped: wrapped && selected < limit };
     });
   }
   // #endregion

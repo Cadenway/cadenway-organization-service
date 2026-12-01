@@ -28,10 +28,12 @@ export function auditRetentionDaysOf(plan: string): number {
 }
 
 /**
- * The oldest instant an entry kept `days` days may have occurred at.
+ * The oldest instant an entry kept `days` days may have occurred at, on the clock of the service:
+ * the one bound the list and the export keep from (inclusive) and the purge deletes before
+ * (exclusive), so an entry the purge may delete is never one a read still shows.
  *
  * @param {number} days - The retention in days.
- * @param {Date} now - The instant of the read.
+ * @param {Date} now - The instant of the read or of the deletion.
  * @returns {Date} The lower bound, inclusive.
  */
 export function auditRetentionStart(days: number, now: Date): Date {

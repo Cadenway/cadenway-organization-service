@@ -1,4 +1,4 @@
-import type { BillingEntitlementSnapshot } from '../../../../models/billing/billing-entitlement-snapshot.model.js';
+import type { BillingEntitlementAnswer } from '../../../../models/billing/billing-entitlement-answer.model.js';
 
 /**
  * The committed entitlement Billing holds for an organization (`getBillingEntitlementInternal`),
@@ -11,9 +11,9 @@ export interface BillingEntitlements {
    * Reads the current entitlement of an organization.
    *
    * @param {string} organizationId - The organization.
-   * @returns {Promise<BillingEntitlementSnapshot | null>} The snapshot, or `null` when Billing is not
-   * configured, unavailable (`503 billing.unavailable`) or answers anything the contract does not.
+   * @returns {Promise<BillingEntitlementAnswer>} The snapshot, or why Billing confirmed none; never
+   * rejects.
    */
-  find(organizationId: string): Promise<BillingEntitlementSnapshot | null>;
+  find(organizationId: string): Promise<BillingEntitlementAnswer>;
   // #endregion
 }

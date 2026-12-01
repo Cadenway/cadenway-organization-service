@@ -7,7 +7,10 @@ export interface AppliedPlan {
   /** The plan. */
   readonly plan: string;
 
-  /** The version of the applied entitlement; 0 for the legacy Free baseline. */
-  readonly version: number;
+  /**
+   * The version of the applied entitlement, exact, in decimal (a `bigint` column up to 2^53 - 1);
+   * `'0'` for the legacy Free baseline.
+   */
+  readonly version: string;
   // #endregion
 }
