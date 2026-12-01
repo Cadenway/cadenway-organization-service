@@ -23,7 +23,7 @@ paths:
   `user.profile-updated.v1`, `user.email-changed.v1`, `user.two-step-verification-changed.v1`,
   `user.deleted.v1`, `subscription.changed.v1` when the Billing projection is enabled, and
   `subscription.changed.v1` and `quota.threshold-reached.v1` for the audit log when its Billing
-  consumers are enabled, and `subscription.changed.v2` for the audit log when its consumer is enabled.
+  consumers are enabled.
 - A new event starts in `asyncapi/` of cadenway-api-contracts.
 
 ## Review example

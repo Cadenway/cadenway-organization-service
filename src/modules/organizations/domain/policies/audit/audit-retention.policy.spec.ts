@@ -22,7 +22,7 @@ describe('audit retention', () => {
 
 describe('audit actions', () => {
   it('files every action of the contract under one of its categories', () => {
-    expect(AUDIT_ACTIONS).toHaveLength(21);
+    expect(AUDIT_ACTIONS).toHaveLength(16);
     for (const action of AUDIT_ACTIONS) {
       expect(AUDIT_CATEGORIES).toContain(categoryOf(action));
     }
@@ -30,6 +30,5 @@ describe('audit actions', () => {
     expect(categoryOf('invitation-link.created')).toBe('invitations');
     expect(categoryOf('organization.ownership-transferred')).toBe('organization');
     expect(categoryOf('quota.threshold-reached')).toBe('billing');
-    expect(categoryOf('subscription.seat-change-scheduled')).toBe('billing');
   });
 });

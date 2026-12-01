@@ -1,5 +1,5 @@
 {
-  "id": "65d00bf2-d5bd-4295-8017-fce8013f2f97",
+  "id": "c9769080-c609-4e9c-a9cd-695563f44cd8",
   "prevId": "22c6c6d0-054b-46cc-8e84-c37411917e35",
   "version": "7",
   "dialect": "postgresql",
@@ -98,12 +98,6 @@
         "source_event_id": {
           "name": "source_event_id",
           "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "subscription_entitlement_version": {
-          "name": "subscription_entitlement_version",
-          "type": "bigint",
           "primaryKey": false,
           "notNull": false
         },
@@ -316,7 +310,7 @@
         },
         "audit_entries_action_check": {
           "name": "audit_entries_action_check",
-          "value": "\"audit_entries\".\"action\" in ('organization.created', 'organization.updated', 'organization.logo-changed', 'ownership-transfer.requested', 'ownership-transfer.cancelled', 'organization.ownership-transferred', 'member.joined', 'member.role-changed', 'member.removed', 'invitation.issued', 'invitation.revoked', 'invitation-link.created', 'invitation-link.regenerated', 'invitation-link.disabled', 'subscription.changed', 'quota.threshold-reached', 'subscription.seats-changed', 'subscription.seat-change-scheduled', 'subscription.seat-change-cancelled', 'subscription.plan-change-scheduled', 'subscription.plan-change-cancelled')"
+          "value": "\"audit_entries\".\"action\" in ('organization.created', 'organization.updated', 'organization.logo-changed', 'ownership-transfer.requested', 'ownership-transfer.cancelled', 'organization.ownership-transferred', 'member.joined', 'member.role-changed', 'member.removed', 'invitation.issued', 'invitation.revoked', 'invitation-link.created', 'invitation-link.regenerated', 'invitation-link.disabled', 'subscription.changed', 'quota.threshold-reached')"
         },
         "audit_entries_actor_check": {
           "name": "audit_entries_actor_check",
@@ -381,54 +375,6 @@
         "audit_log_states_single_row_check": {
           "name": "audit_log_states_single_row_check",
           "value": "\"audit_log_states\".\"id\" = 1"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.subscription_audit_cutovers": {
-      "name": "subscription_audit_cutovers",
-      "schema": "",
-      "columns": {
-        "organization_id": {
-          "name": "organization_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "entitlement_version": {
-          "name": "entitlement_version",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {
-        "subscription_audit_cutovers_organization_isolation": {
-          "name": "subscription_audit_cutovers_organization_isolation",
-          "as": "PERMISSIVE",
-          "for": "ALL",
-          "to": [
-            "public"
-          ],
-          "using": "organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on'",
-          "withCheck": "organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on'"
-        }
-      },
-      "checkConstraints": {
-        "subscription_audit_cutovers_version_check": {
-          "name": "subscription_audit_cutovers_version_check",
-          "value": "\"subscription_audit_cutovers\".\"entitlement_version\" between 0 and 9007199254740991"
         }
       },
       "isRLSEnabled": false

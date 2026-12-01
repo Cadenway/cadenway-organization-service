@@ -10,7 +10,6 @@ import type { AuditEntryView } from '../../../../../application/projections/audi
 import { toPage } from '../../mappers/pagination/page.mapper.js';
 import { auditEntries } from '../../schemas/audit/audit-entry.schema.js';
 import { auditLogStates } from '../../schemas/audit/audit-log-state.schema.js';
-import { subscriptionAuditCutovers } from '../../schemas/audit/subscription-audit-cutover.schema.js';
 import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
 
 /** A row of a page, with its exact sort key. */
@@ -242,113 +241,6 @@ export class DrizzleAuditLogRepository implements AuditLogRepository {
       throw new Error('The audit log has no state: migration 0016 did not run.');
     }
     return row.before;
-  }
-
-  /**
-   * Takes the transaction advisory lock of the subscription entries of an organization.
-   *
-   * @param {string} organizationId - The organization of the transaction.
-   * @returns {Promise<void>} Resolves once held.
-   */
-  public async lockSubscriptionEntries(organizationId: string): Promise<void> {
-    await this.db.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended('organization-subscription-audit:' || ${organizationId}::uuid::text, 0))`,
-    );
-  }
-
-  /**
-   * The cutover point of an organization, or `null` before its first v2 event.
-   *
-   * @param {string} organizationId - The organization of the transaction.
-   * @returns {Promise<number | null>} The cutover point.
-   */
-  public async subscriptionCutover(organizationId: string): Promise<number | null> {
-    const rows: { readonly entitlementVersion: number }[] = await this.db
-      .select({ entitlementVersion: subscriptionAuditCutovers.entitlementVersion })
-      .from(subscriptionAuditCutovers)
-      .where(eq(subscriptionAuditCutovers.organizationId, organizationId))
-      .limit(1);
-    return rows[0]?.entitlementVersion ?? null;
-  }
-
-  /**
-   * Keeps the cutover point of an organization unless it has one (`on conflict do nothing`).
-   *
-   * @param {string} organizationId - The organization of the transaction.
-   * @param {number} entitlementVersion - The entitlement version of the v2 event.
-   * @returns {Promise<void>} Resolves once kept, or found kept.
-   */
-  public async startSubscriptionCutover(
-    organizationId: string,
-    entitlementVersion: number,
-  ): Promise<void> {
-    await this.db
-      .insert(subscriptionAuditCutovers)
-      .values({ organizationId, entitlementVersion })
-      .onConflictDoNothing();
-  }
-
-  /**
-   * Whether a `subscription.changed` entry carries the entitlement version and the plan, read
-   * through the category index of the organization (its billing entries).
-   *
-   * @param {string} organizationId - The organization of the transaction.
-   * @param {number} entitlementVersion - The entitlement version.
-   * @param {string} plan - The plan.
-   * @returns {Promise<boolean>} `true` when one does.
-   */
-  public async hasSubscriptionChange(
-    organizationId: string,
-    entitlementVersion: number,
-    plan: string,
-  ): Promise<boolean> {
-    const rows: { readonly id: string }[] = await this.db
-      .select({ id: auditEntries.id })
-      .from(auditEntries)
-      .where(
-        and(
-          eq(auditEntries.organizationId, organizationId),
-          eq(auditEntries.category, 'billing'),
-          eq(auditEntries.action, 'subscription.changed'),
-          eq(auditEntries.subscriptionEntitlementVersion, entitlementVersion),
-          sql`${auditEntries.details} ->> 'plan' = ${plan}`,
-        ),
-      )
-      .limit(1);
-    return rows.length > 0;
-  }
-
-  /**
-   * Whether a `subscription.changed` entry without entitlement version carries the plan within
-   * the window around the instant, a range of the category index of the organization.
-   *
-   * @param {string} organizationId - The organization of the transaction.
-   * @param {string} plan - The plan.
-   * @param {string} occurredAt - The instant, as the event carries it.
-   * @param {number} windowSeconds - The half-width of the window.
-   * @returns {Promise<boolean>} `true` when one does.
-   */
-  public async hasUnversionedSubscriptionChange(
-    organizationId: string,
-    plan: string,
-    occurredAt: string,
-    windowSeconds: number,
-  ): Promise<boolean> {
-    const rows: { readonly id: string }[] = await this.db
-      .select({ id: auditEntries.id })
-      .from(auditEntries)
-      .where(
-        and(
-          eq(auditEntries.organizationId, organizationId),
-          eq(auditEntries.category, 'billing'),
-          sql`${auditEntries.occurredAt} between ${occurredAt}::timestamptz - make_interval(secs => ${windowSeconds}) and ${occurredAt}::timestamptz + make_interval(secs => ${windowSeconds})`,
-          eq(auditEntries.action, 'subscription.changed'),
-          sql`${auditEntries.subscriptionEntitlementVersion} is null`,
-          sql`${auditEntries.details} ->> 'plan' = ${plan}`,
-        ),
-      )
-      .limit(1);
-    return rows.length > 0;
   }
   // #endregion
 }

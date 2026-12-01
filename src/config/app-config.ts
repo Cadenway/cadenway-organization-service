@@ -58,10 +58,6 @@ const optionalCursorSecret = z.preprocess(
  *   longest retention.
  * - `AUDIT_LOG_BILLING_EVENTS_ENABLED`: subscribes the two audit log consumers of the Billing facts.
  *   Defaults to false until the broker grants them.
- * - `AUDIT_LOG_SUBSCRIPTION_V2_ENABLED`: subscribes the audit log consumer of
- *   `subscription.changed.v2` and starts the per-organization cutover from the plan entries of
- *   `subscription.changed.v1`. Defaults to false until the broker grants it and every replica runs a
- *   release that keeps the cutover.
  * - `INVITATION_LINK_SECRET`: the key of the invitation link tokens, 32 bytes in canonical
  *   base64url shared by the replicas, from which the digest and the encryption at rest of the
  *   tokens are derived. Without it, the invitation link routes are not served (`404`, which the
@@ -88,7 +84,6 @@ export type AppConfig = BaseConfig &
     readonly ORGANIZATION_SEAT_QUOTA_ENABLED: boolean;
     readonly ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: boolean;
     readonly AUDIT_LOG_BILLING_EVENTS_ENABLED: boolean;
-    readonly AUDIT_LOG_SUBSCRIPTION_V2_ENABLED: boolean;
     readonly INVITATION_BATCH_BUDGET_ENFORCED: boolean;
     readonly OWNERSHIP_TRANSFERS_ENABLED: boolean;
   };
@@ -132,10 +127,6 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .default('false')
       .transform((value) => value === 'true'),
     AUDIT_LOG_BILLING_EVENTS_ENABLED: z
-      .enum(['true', 'false'])
-      .default('false')
-      .transform((value) => value === 'true'),
-    AUDIT_LOG_SUBSCRIPTION_V2_ENABLED: z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),

@@ -146,7 +146,7 @@ The migrator exits with one of these codes:
 | 75   | `EX_TEMPFAIL`: the lock waits of the migration transaction or of a concurrent index finalization reached the migrator's `lock_timeout`, or lost a deadlock, on all five attempts (a long transaction held the table). A migration transaction that failed so committed nothing; after a finalization, the journal is committed and the replaced index is kept. The job queues are not provisioned yet | Transient: run the migrator again unchanged |
 | 1    | Any other failure: configuration, SQL, an index of an unexpected definition                                                                                                                                                                                                                                                                                                                           | Fix the cause first                         |
 
-The migration transaction, which rolls back whole on such a failure (`0020` locks its tables
+The migration transaction, which rolls back whole on such a failure (`0020` locks its table
 first, under a 5 s `lock_timeout`), and the three finalizations return `75` after their retries.
 The finalizations are the outbox lease expansion of
 `0010` (its index and its two status checks, through `finishOutboxLeaseMigration` of the kit), the

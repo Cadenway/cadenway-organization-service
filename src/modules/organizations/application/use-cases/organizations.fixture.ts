@@ -188,9 +188,6 @@ interface Tables {
   /** The accounts each transaction held the directory entries of for its audit entries. */
   heldNames: string[][];
 
-  /** The cutover points of the subscription entries, by organization. */
-  subscriptionCutovers: Map<string, number>;
-
   /** The invitation links by organization, with their token digest and sealed token. */
   links: Map<
     string,
@@ -256,7 +253,6 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
     events: [],
     audit: [],
     heldNames: [],
-    subscriptionCutovers: new Map(),
     links: new Map(),
     transfers: new Map(),
     requestReplays: new Map(),
@@ -426,7 +422,6 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
       events: [...this.tables.events],
       audit: [...this.tables.audit],
       heldNames: [...this.tables.heldNames],
-      subscriptionCutovers: new Map(this.tables.subscriptionCutovers),
       links: new Map(this.tables.links),
       transfers: new Map(this.tables.transfers),
       requestReplays: new Map(this.tables.requestReplays),
@@ -1142,50 +1137,6 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
         page: (): Promise<Page<AuditEntryView>> => Promise.resolve({ items: [], next: null }),
         precedesStart: (instant: string): Promise<boolean> =>
           Promise.resolve(instant < '2026-01-01T00:00:00Z'),
-        lockSubscriptionEntries: (): Promise<void> => Promise.resolve(),
-        subscriptionCutover: (organizationId: string): Promise<number | null> =>
-          Promise.resolve(tables.subscriptionCutovers.get(organizationId) ?? null),
-        startSubscriptionCutover: (
-          organizationId: string,
-          entitlementVersion: number,
-        ): Promise<void> => {
-          if (!tables.subscriptionCutovers.has(organizationId)) {
-            tables.subscriptionCutovers.set(organizationId, entitlementVersion);
-          }
-          return Promise.resolve();
-        },
-        hasUnversionedSubscriptionChange: (
-          organizationId: string,
-          plan: string,
-          occurredAt: string,
-          windowSeconds: number,
-        ): Promise<boolean> =>
-          Promise.resolve(
-            tables.audit.some(
-              (entry: AuditEntryDraft) =>
-                entry.organizationId === organizationId &&
-                entry.action === 'subscription.changed' &&
-                entry.subscriptionEntitlementVersion === undefined &&
-                entry.details.plan === plan &&
-                entry.occurredAt !== undefined &&
-                Math.abs(Date.parse(entry.occurredAt) - Date.parse(occurredAt)) <=
-                  windowSeconds * 1_000,
-            ),
-          ),
-        hasSubscriptionChange: (
-          organizationId: string,
-          entitlementVersion: number,
-          plan: string,
-        ): Promise<boolean> =>
-          Promise.resolve(
-            tables.audit.some(
-              (entry: AuditEntryDraft) =>
-                entry.organizationId === organizationId &&
-                entry.action === 'subscription.changed' &&
-                entry.subscriptionEntitlementVersion === entitlementVersion &&
-                entry.details.plan === plan,
-            ),
-          ),
       },
       invitationLinks: {
         lockSlot: (organizationId: string): Promise<StoredInvitationLink | null> =>

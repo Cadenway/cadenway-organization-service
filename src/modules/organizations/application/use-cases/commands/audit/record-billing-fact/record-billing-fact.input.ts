@@ -14,12 +14,7 @@ export type RecordBillingFactInput = {
   /** When billing-service committed the fact, as its event carries it (ISO 8601, never a `Date`). */
   readonly occurredAt: string;
 } & (
-  | {
-      readonly fact: 'subscription.changed';
-      readonly plan: string;
-      /** The entitlement `version` of the event, kept with the entry outside the log's answer. */
-      readonly version: number;
-    }
+  | { readonly fact: 'subscription.changed'; readonly plan: string }
   | {
       readonly fact: 'quota.threshold-reached';
       readonly metric: string;

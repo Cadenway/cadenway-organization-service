@@ -71,28 +71,6 @@ function labelOf(labels: Readonly<Record<string, string>>, value: unknown): stri
 }
 
 /**
- * A seat quantity ("18 sièges"), or `—` without one.
- *
- * @param {unknown} quantity - `details.seatQuantity`.
- * @returns {string} The cell text.
- */
-function seatsOf(quantity: unknown): string {
-  return typeof quantity === 'number' ? `${String(quantity)} sièges` : NONE;
-}
-
-/**
- * When a scheduled change takes effect, its UTC day ("à partir du 2027-03-01"), or `—` without one.
- *
- * @param {unknown} effectiveAt - `details.effectiveAt`.
- * @returns {string} The cell text.
- */
-function effectiveOf(effectiveAt: unknown): string {
-  return typeof effectiveAt === 'string' && /^\d{4}-\d{2}-\d{2}T/u.test(effectiveAt)
-    ? `à partir du ${effectiveAt.slice(0, 10)}`
-    : NONE;
-}
-
-/**
  * The person an entry names: « Ancien membre » for an account the directory holds as deleted,
  * "—" for a name never known (an account never synchronized), the recorded name otherwise.
  *
@@ -168,22 +146,6 @@ function describe(entry: AuditEntryView): readonly [string, string] {
       return ['a désactivé le lien d’invitation', NONE];
     case 'subscription.changed':
       return ['a changé de plan', labelOf(PLANS, details.plan)];
-    case 'subscription.seats-changed':
-      return ['a changé le nombre de sièges', seatsOf(details.seatQuantity)];
-    case 'subscription.seat-change-scheduled':
-      return [
-        'a programmé une baisse des sièges',
-        `${seatsOf(details.seatQuantity)}, ${effectiveOf(details.effectiveAt)}`,
-      ];
-    case 'subscription.seat-change-cancelled':
-      return ['a annulé la baisse des sièges programmée', NONE];
-    case 'subscription.plan-change-scheduled':
-      return [
-        'a programmé un changement de plan',
-        `${labelOf(PLANS, details.plan)}, ${effectiveOf(details.effectiveAt)}`,
-      ];
-    case 'subscription.plan-change-cancelled':
-      return ['a annulé le changement de plan programmé', NONE];
     case 'quota.threshold-reached': {
       const percent: unknown = details.thresholdPercent;
       return [

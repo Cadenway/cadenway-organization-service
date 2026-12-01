@@ -81,7 +81,6 @@ const businessTables = [
   'organizations',
   'ownership_transfers',
   'request_replays',
-  'subscription_audit_cutovers',
 ] as const;
 
 /** Every table of `public`, in the order PostgreSQL sorts their names. */
@@ -434,7 +433,6 @@ describe('organization-service wiring', () => {
       { relname: 'ownership_transfers', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'processed_events', relrowsecurity: false, relforcerowsecurity: false },
       { relname: 'request_replays', relrowsecurity: true, relforcerowsecurity: true },
-      { relname: 'subscription_audit_cutovers', relrowsecurity: true, relforcerowsecurity: true },
     ]);
     expect(policies.rows).toEqual([
       { tablename: 'audit_entries', policyname: 'audit_entries_organization_isolation' },
@@ -467,10 +465,6 @@ describe('organization-service wiring', () => {
         policyname: 'ownership_transfers_organization_isolation',
       },
       { tablename: 'request_replays', policyname: 'request_replays_organization_isolation' },
-      {
-        tablename: 'subscription_audit_cutovers',
-        policyname: 'subscription_audit_cutovers_organization_isolation',
-      },
     ]);
   });
 
@@ -802,7 +796,6 @@ describe('organization-service wiring', () => {
     for (const [handler, subject] of [
       ['record-subscription-change', 'evt.quota.threshold-reached.v1'],
       ['record-quota-threshold', 'evt.subscription.changed.v1'],
-      ['record-subscription-change-v2', 'evt.subscription.changed.v1'],
     ] as const) {
       expect(
         brokerAccepts({}, 'consumer', 'info', 'EVENTS', `organization-service__${handler}`),
