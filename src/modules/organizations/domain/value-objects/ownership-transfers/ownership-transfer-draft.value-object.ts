@@ -20,6 +20,12 @@ export interface OwnershipTransferDraft {
   /** The account of the owner who asked. */
   readonly fromUserId: string;
 
+  /** The version of the owner's membership the transfer was made against. */
+  readonly fromMemberVersion: number;
+
+  /** The version of the proposed owner's membership the transfer follows. */
+  readonly toMemberVersion: number;
+
   /** The membership of the proposed owner. */
   readonly toMemberId: string;
 

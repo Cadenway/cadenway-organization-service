@@ -52,6 +52,7 @@ const paul: Person = { id: newId(), name: 'Paul Lefèvre', email: 'paul.lefevre@
 const zoe: Person = { id: newId(), name: 'Zoé Garnier', email: 'zoe.garnier@ateliernord.fr' };
 const extra: Person = { id: newId(), name: 'Jade Morel', email: 'jade.morel@ateliernord.fr' };
 const noah: Person = { id: newId(), name: 'Noah Lambert', email: 'noah.lambert@ateliernord.fr' };
+const iris: Person = { id: newId(), name: 'Iris Moreau', email: 'iris.moreau@ateliernord.fr' };
 
 /** The key of the invitation link tokens of the run, shared with the service. */
 const linkSecret: string = randomBytes(32).toString('base64url');
@@ -223,7 +224,7 @@ describe('invitation link', () => {
     vi.stubEnv('INVITATION_LINK_SECRET', linkSecret);
     vi.stubEnv('ORGANIZATION_SEAT_QUOTA_ENABLED', 'true');
     stack = await ServiceStack.start('invitation-link');
-    const synchronized = [camille, ines, hugo, marc, theo, lea, paul, extra, noah];
+    const synchronized = [camille, ines, hugo, marc, theo, lea, paul, extra, noah, iris];
     await stack.system(
       `insert into directory_users (user_id, name, name_key, email, email_verified)
        select (p->>'id')::uuid, p->>'name', lower(p->>'name'), p->>'email', true
@@ -630,6 +631,68 @@ describe('invitation link', () => {
     );
     expect(memberships[0]?.count).toBe(1);
     expect(joined[0]?.count).toBe(1);
+  });
+
+  it('refuses a join that waited on the admission lock until the link expired', async () => {
+    await stack.system(
+      `update invitation_links set expires_at = clock_timestamp() + interval '1 second'
+       where organization_id = $1`,
+      [atelierNord],
+    );
+    const holder = await holderClient();
+    const admission = `organization-account-admission:${atelierNord}:${theo.id}`;
+    try {
+      await holder.query(`select pg_advisory_lock(hashtextextended($1, 0))`, [admission]);
+      const join = accept(theo, link.token);
+      await vi.waitFor(async () => {
+        expect(await lockWaits()).toBe(1);
+      });
+      await holder.query('select pg_sleep(1.5)');
+      await holder.query(`select pg_advisory_unlock(hashtextextended($1, 0))`, [admission]);
+
+      expect((await join).body).toMatchObject({ status: 409, code: 'invitation-link.expired' });
+    } finally {
+      await holder.end();
+    }
+    await stack.system(
+      `update invitation_links set expires_at = now() + interval '7 days' where organization_id = $1`,
+      [atelierNord],
+    );
+    link = (await read(camille)).body as InvitationLink;
+  });
+
+  it('judges the domain on an email change the directory applied during the join', async () => {
+    const holder = await holderClient();
+    try {
+      // An email change of identity-service being applied to the directory entry of Iris.
+      await holder.query('begin');
+      await holder.query(`select user_id from directory_users where user_id = $1 for update`, [
+        iris.id,
+      ]);
+      const join = accept(iris, link.token);
+      await vi.waitFor(async () => {
+        expect(await lockWaits()).toBe(1);
+      });
+      await holder.query(
+        `update directory_users set email = 'iris@lumen.coop', email_version = email_version + 1
+         where user_id = $1`,
+        [iris.id],
+      );
+      stack.verifiedEmails.set(iris.id, 2, 'iris@lumen.coop');
+      await holder.query('commit');
+
+      expect((await join).body).toMatchObject({
+        status: 403,
+        code: 'invitation-link.email-domain-mismatch',
+      });
+    } finally {
+      await holder.end();
+    }
+    const memberships = await stack.system(
+      `select id from members where organization_id = $1 and user_id = $2`,
+      [atelierNord, iris.id],
+    );
+    expect(memberships).toEqual([]);
   });
 
   it('expires the link with its days, then disables it once', async () => {

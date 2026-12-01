@@ -35,13 +35,13 @@ import type { RequestOwnershipTransferInput } from './request-ownership-transfer
  * event. The transfer, `organization.ownership-transfer-requested.v1`, the audit entries and the
  * replay record commit together. The recent authentication of the session is the gateway's.
  *
- * Locks, in the global order of the module: the scoped key (a retry of a key still running waits
- * for it, then replays; `409 idempotency.request-in-progress` only past that wait), the directory
- * entries of the accounts it names (share), the organization (`FOR NO KEY UPDATE`, which serializes
- * the requests of one organization and holds its version without blocking the foreign-key checks
- * of a concurrent member change), the memberships of the actor and the recipient, then the pending
- * transfer. The time of the request is read once all are held, so the requests of one organization
- * are dated in the order they commit. A pending transfer whose recipient was not among the entries
+ * Locks, in the global order of the module: the scoped key (tried once: a retry while the request
+ * of the same key runs answers `409 idempotency.request-in-progress` at once), the directory entries
+ * of the accounts it names (share), the memberships of the actor and the recipient (`FOR UPDATE`:
+ * the owner's serializes the requests of one organization), then the pending transfer; the
+ * organization is read without a lock, its version only checked against `If-Match`. The transfer
+ * keeps the versions of both memberships (`fromMemberVersion`, `toMemberVersion`). The time of the
+ * request is read once all are held. A pending transfer whose recipient was not among the entries
  * held runs the work again (`StaleLockSetError`).
  */
 export class RequestOwnershipTransfer {
@@ -127,13 +127,14 @@ export class RequestOwnershipTransfer {
       .filter((userId: string | undefined): userId is string => userId !== undefined)
       .map((userId: string): string => userId.toLowerCase());
     await store.audit.holdNames(held);
-    const organization: Organization | null =
-      await store.organizations.findForChange(organizationId);
+    // The memberships serialize the requests of one organization (each locks its only owner's), as
+    // the acceptance, the role changes and the logo writes lock them, before any organization lock.
     const rows: readonly Member[] = await store.members.lockActorAndTarget(
       organizationId,
       input.actorUserId,
       input.memberId,
     );
+    const organization: Organization | null = await store.organizations.find(organizationId);
     const actor: Member | undefined = rows.find(
       (row: Member): boolean => row.userId === input.actorUserId.toLowerCase(),
     );

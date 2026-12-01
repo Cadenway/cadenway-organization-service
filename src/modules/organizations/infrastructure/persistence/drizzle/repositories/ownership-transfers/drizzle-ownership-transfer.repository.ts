@@ -12,7 +12,6 @@ import type { OwnershipTransferState } from '../../../../../domain/value-objects
 import { toPage } from '../../mappers/pagination/page.mapper.js';
 import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
 import { organizations } from '../../schemas/organizations/organization.schema.js';
-import { ownershipTransferRollouts } from '../../schemas/ownership-transfers/ownership-transfer-rollout.schema.js';
 import { ownershipTransfers } from '../../schemas/ownership-transfers/ownership-transfer.schema.js';
 
 /**
@@ -72,8 +71,10 @@ function toTransfer(row: OwnershipTransferRow): OwnershipTransfer {
     organizationId: row.organizationId,
     fromMemberId: row.fromMemberId,
     fromUserId: row.fromUserId,
+    fromMemberVersion: row.fromMemberVersion,
     toMemberId: row.toMemberId,
     toUserId: row.toUserId,
+    toMemberVersion: row.toMemberVersion,
     status: row.status,
     reason: row.reason,
     requestedAt: row.requestedAt,
@@ -136,58 +137,26 @@ export class DrizzleOwnershipTransferRepository implements OwnershipTransferRepo
 
   // #region Methods
   /**
-   * Method lockRollout
+   * Method saveRecipientVersion
    *
    * @description
-   * Locks the row of `ownership_transfer_rollouts` and reads it.
+   * Writes the version of the proposed owner's membership a locked pending transfer follows.
    *
-   * @returns {Promise<boolean>} Whether the routes were on.
-   * @throws {Error} When the row the migration inserts is missing.
-   */
-  public async lockRollout(): Promise<boolean> {
-    const rows: { enabled: boolean }[] = await this.db
-      .select({ enabled: ownershipTransferRollouts.enabled })
-      .from(ownershipTransferRollouts)
-      .where(eq(ownershipTransferRollouts.id, 1))
-      .for('update');
-    const row: { enabled: boolean } | undefined = rows[0];
-    if (row === undefined) {
-      throw new Error('The row of ownership_transfer_rollouts is missing.');
-    }
-    return row.enabled;
-  }
-
-  /**
-   * Method saveRollout
-   *
-   * @description
-   * Writes the switch in the locked row.
-   *
-   * @param {boolean} enabled - Whether the routes are on.
+   * @param {OwnershipTransfer} transfer - The transfer after `followRecipient`.
    * @returns {Promise<void>} Resolves once written.
    */
-  public async saveRollout(enabled: boolean): Promise<void> {
+  public async saveRecipientVersion(transfer: OwnershipTransfer): Promise<void> {
+    const state: OwnershipTransferState = transfer.snapshot;
     await this.db
-      .update(ownershipTransferRollouts)
-      .set({ enabled, changedAt: sql`now()` })
-      .where(eq(ownershipTransferRollouts.id, 1));
-  }
-
-  /**
-   * Method expireAllPending
-   *
-   * @description
-   * Stores every pending transfer as expired, at version 2, by the partial pending index.
-   *
-   * @returns {Promise<number>} How many transfers it closed.
-   */
-  public async expireAllPending(): Promise<number> {
-    const closed: { id: string }[] = await this.db
       .update(ownershipTransfers)
-      .set({ status: 'expired', version: 2, updatedAt: sql`now()` })
-      .where(eq(ownershipTransfers.status, 'pending'))
-      .returning({ id: ownershipTransfers.id });
-    return closed.length;
+      .set({ toMemberVersion: state.toMemberVersion, updatedAt: sql`now()` })
+      .where(
+        and(
+          eq(ownershipTransfers.organizationId, state.organizationId),
+          eq(ownershipTransfers.id, state.id),
+          eq(ownershipTransfers.status, 'pending'),
+        ),
+      );
   }
 
   /**

@@ -197,9 +197,6 @@ interface Tables {
   /** The transfers of ownership by id. */
   transfers: Map<string, OwnershipTransferState>;
 
-  /** Whether the transfer routes were last started on. */
-  transfersEnabled: boolean;
-
   /** The replay records of the keyed writes, by scoped key. */
   requestReplays: Map<
     string,
@@ -258,7 +255,6 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
     heldNames: [],
     links: new Map(),
     transfers: new Map(),
-    transfersEnabled: false,
     requestReplays: new Map(),
   };
 
@@ -425,7 +421,6 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
       heldNames: [...this.tables.heldNames],
       links: new Map(this.tables.links),
       transfers: new Map(this.tables.transfers),
-      transfersEnabled: this.tables.transfersEnabled,
       requestReplays: new Map(this.tables.requestReplays),
     };
     this.onCheckout?.();
@@ -1169,19 +1164,9 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
         },
       },
       ownershipTransfers: {
-        lockRollout: (): Promise<boolean> => Promise.resolve(tables.transfersEnabled),
-        saveRollout: (enabled: boolean): Promise<void> => {
-          tables.transfersEnabled = enabled;
+        saveRecipientVersion: (transfer: OwnershipTransfer): Promise<void> => {
+          tables.transfers.set(transfer.id, transfer.snapshot);
           return Promise.resolve();
-        },
-        expireAllPending: (): Promise<number> => {
-          const pending = [...tables.transfers.values()].filter(
-            (state) => state.status === 'pending',
-          );
-          for (const state of pending) {
-            tables.transfers.set(state.id, { ...state, status: 'expired', version: 2 });
-          }
-          return Promise.resolve(pending.length);
         },
         insert: (draft: OwnershipTransferDraft): Promise<OwnershipTransfer> => {
           const state: OwnershipTransferState = { ...draft, id: this.nextId() };

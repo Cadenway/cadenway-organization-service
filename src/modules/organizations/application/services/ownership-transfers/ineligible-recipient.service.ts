@@ -4,37 +4,46 @@ import type { TransferEventActor } from '../../models/ownership-transfers/transf
 import type { OrganizationsStore } from '../../models/transactions/organizations-store.model.js';
 
 /**
- * Function cancelTransferToIneligibleRecipient
+ * Function followTransferRecipient
  *
  * @description
- * In the transaction that removes a membership or makes it a guest, cancels the pending transfer
- * of its organization proposed to it (`openapi/internal/organization-service.yaml`, "Transfer of
- * ownership"): `organization.ownership-transfer-cancelled.v1` with `reason: recipient-ineligible`
- * and the `ownership-transfer.cancelled` audit entry, with the actor of the change, or the system
- * for a deleted account. A transfer already expired ends without an event and stays as stored. Its
- * lock is taken after the membership's, the order of the acceptance.
+ * In the transaction that changes or removes a membership, applies that change to the pending
+ * transfer of its organization proposed to it (`openapi/internal/organization-service.yaml`,
+ * "Transfer of ownership"):
+ *
+ * - removed or made a guest: the transfer is cancelled, with
+ *   `organization.ownership-transfer-cancelled.v1` (`reason: recipient-ineligible`) and the
+ *   `ownership-transfer.cancelled` audit entry, with the actor of the change, or the system for a
+ *   deleted account;
+ * - made an admin or a member: the contract keeps the transfer, which follows the new version of
+ *   the membership (`followRecipient`), so that only a change this release did not follow makes it
+ *   unacceptable.
+ *
+ * A transfer already expired ends without an event and stays as stored. Its lock is taken after the
+ * membership's, the order of the acceptance.
  *
  * @param {OrganizationsStore} store - The store of the transaction of the change.
- * @param {Member} member - The membership after its removal or its change to `guest`.
+ * @param {Member} member - The membership after its change or its removal.
  * @param {TransferEventActor} actor - Who changed it.
  * @param {string | null} clientAddress - The client address of the request, for the audit log.
  * @param {Date} now - When it changed.
- * @returns {Promise<void>} Resolves once cancelled, or at once without such a transfer.
+ * @returns {Promise<void>} Resolves once applied, or at once without such a transfer.
  */
-export async function cancelTransferToIneligibleRecipient(
+export async function followTransferRecipient(
   store: OrganizationsStore,
   member: Member,
   actor: TransferEventActor,
   clientAddress: string | null,
   now: Date,
 ): Promise<void> {
-  if (member.snapshot.removedAt === null && member.role !== 'guest') {
-    return;
-  }
   const organizationId: string = member.snapshot.organizationId;
   const pending: OwnershipTransfer | null =
     await store.ownershipTransfers.findPendingOfRecipientForUpdate(organizationId, member.id);
   if (pending?.isPendingAt(now) !== true) {
+    return;
+  }
+  if (member.snapshot.removedAt === null && member.role !== 'guest') {
+    await store.ownershipTransfers.saveRecipientVersion(pending.followRecipient(member));
     return;
   }
   const cancelled: OwnershipTransfer = pending.cancel('recipient-ineligible', now);

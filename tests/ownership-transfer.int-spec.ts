@@ -13,7 +13,6 @@ import type { Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { z } from 'zod';
 
-import { ApplyOwnershipTransferRollout } from '../src/modules/organizations/application/use-cases/commands/ownership-transfers/apply-ownership-transfer-rollout/apply-ownership-transfer-rollout.use-case.js';
 import { DeclaredErrors } from './support/declared-errors.js';
 import type { SeenError } from './support/declared-errors.js';
 import { newId, ServiceStack } from './support/service-stack.js';
@@ -201,9 +200,6 @@ describe('ownership transfer', () => {
   let toInes: OwnershipTransfer;
 
   it('asks Inès for the owner only, after the key, the version and the recipient', async () => {
-    expect(await stack.system(`select enabled from ownership_transfer_rollouts`)).toEqual([
-      { enabled: true },
-    ]);
     expect((await ask(ines, hugo, null)).body).toMatchObject({
       status: 403,
       code: 'organization.role-forbidden',
@@ -495,30 +491,89 @@ describe('ownership transfer', () => {
     expect(await membership(camille)).toMatchObject({ role: 'admin' });
   });
 
-  it('closes the offers left pending when the routes come back on', async () => {
+  it('refuses a transfer whose recipient a release without transfers demoted and restored', async () => {
     const toCamille = (await ask(ines, camille, 'ines-key-5')).body as OwnershipTransfer;
-    // A replica that started with the routes off, or a release without them, came in between.
-    await stack.system(`update ownership_transfer_rollouts set enabled = false`);
-    const cancelledBefore = stack.lastEvent('organization.ownership-transfer-cancelled.v1');
-
-    expect(await app.get(ApplyOwnershipTransferRollout).execute(true)).toBe(1);
+    // As a release that neither cancels nor follows transfers would: guest, then admin again.
+    for (const role of ['guest', 'admin']) {
+      await stack.system(`update members set role = $2, version = version + 1 where id = $1`, [
+        memberIds.get(camille.id),
+        role,
+      ]);
+    }
 
     expect((await answer(camille, toCamille.id, 'accept')).body).toMatchObject({
       status: 409,
       code: 'ownership-transfer.not-pending',
-      details: { status: 'expired' },
+      details: { status: 'cancelled' },
     });
-    expect((await read(ines)).body).toMatchObject({ id: toCamille.id, status: 'expired' });
-    expect(stack.lastEvent('organization.ownership-transfer-cancelled.v1')).toEqual(
-      cancelledBefore,
-    );
-    expect(await stack.system(`select enabled from ownership_transfer_rollouts`)).toEqual([
-      { enabled: true },
+    await lastEventMatches('organization.ownership-transfer-cancelled.v1', {
+      actor: { type: 'system', id: 'organization-service' },
+      transferId: toCamille.id,
+      reason: 'recipient-ineligible',
+    });
+    expect(await membership(camille)).toMatchObject({ role: 'admin' });
+    expect((await read(ines)).body).toMatchObject({ code: 'ownership-transfer.not-found' });
+  });
+
+  it('refuses a transfer whose owner membership changed since the request', async () => {
+    const toCamille = (await ask(ines, camille, 'ines-key-6')).body as OwnershipTransfer;
+    await stack.system(`update members set version = version + 1 where id = $1`, [
+      memberIds.get(ines.id),
     ]);
+
+    expect((await answer(camille, toCamille.id, 'accept')).body).toMatchObject({
+      status: 409,
+      code: 'ownership-transfer.not-pending',
+      details: { status: 'cancelled' },
+    });
+    expect(await membership(ines)).toMatchObject({ role: 'owner' });
+  });
+
+  it('follows a role change this release makes, and waits for a logo write without deadlock', async () => {
+    const toCamille = (await ask(ines, camille, 'ines-key-7')).body as OwnershipTransfer;
+    const changed = await request(app.getHttpServer())
+      .patch(`/internal/v1/members/${memberIds.get(camille.id) ?? ''}`)
+      .set('Authorization', await stack.bearer(ines.id, atelierNord))
+      .send({ role: 'member' });
+    expect(changed.status).toBe(200);
+    const holder = new pg.Client({
+      connectionString: (stack.migrator.options as { connectionString: string }).connectionString,
+    });
+    await holder.connect();
+    try {
+      // The locks of a logo write by the owner: its membership, then the organization.
+      await holder.query('begin');
+      await holder.query(`select set_config('app.system_access', 'on', true)`);
+      await holder.query(`select id from members where id = $1 for update`, [
+        memberIds.get(ines.id),
+      ]);
+      const acceptance = answer(camille, toCamille.id, 'accept');
+      await vi.waitFor(async () => {
+        const waits = await stack.system<{ count: string }>(
+          `select count(distinct pid) from pg_locks where not granted`,
+        );
+        expect(Number(waits[0]?.count)).toBe(1);
+      });
+      await holder.query(`select id from organizations where id = $1 for update`, [atelierNord]);
+      await holder.query('commit');
+
+      const accepted = await acceptance;
+      expect(accepted.status).toBe(200);
+      expect(accepted.body).toMatchObject({ id: toCamille.id, status: 'accepted' });
+    } finally {
+      await holder.end();
+    }
+    expect(await membership(camille)).toMatchObject({ role: 'owner' });
+    expect(await membership(ines)).toMatchObject({ role: 'admin' });
+    await lastEventMatches('organization.ownership-transferred.v1', {
+      transferId: toCamille.id,
+      newOwner: { userId: camille.id, previousRole: 'member' },
+      previousOwner: { userId: ines.id, role: 'admin' },
+    });
   });
 
   it('cancels the transfer to an account deleted by identity-service, from the system', async () => {
-    const toHugo = (await ask(ines, hugo, 'ines-key-3')).body as OwnershipTransfer;
+    const toHugo = (await ask(camille, hugo, 'camille-key-9')).body as OwnershipTransfer;
 
     stack.publish(
       'user.deleted.v1',

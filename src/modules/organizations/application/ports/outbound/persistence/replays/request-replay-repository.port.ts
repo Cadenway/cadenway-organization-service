@@ -15,12 +15,11 @@ export interface RequestReplayRepository {
    * Method lockKey
    *
    * @description
-   * Takes the transaction lock of one scoped key, held until the commit, so the requests of one
-   * key run one after the other; it waits for a holder at most the lock timeout of the role.
+   * Tries the transaction lock of one scoped key, held until the commit, without waiting: the
+   * requests of one key never run together, and a retry while the original runs is told so at once.
    *
    * @param {ReplayScope} scope - The organization, the actor, the operation and the key.
-   * @returns {Promise<boolean>} `true` once held; `false` when the request of the same key still
-   * holds it after the wait.
+   * @returns {Promise<boolean>} `true` once held; `false` while the request of the same key holds it.
    */
   lockKey(scope: ReplayScope): Promise<boolean>;
 

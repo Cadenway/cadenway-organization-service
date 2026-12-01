@@ -23,17 +23,6 @@ function digestOf(value: string): string {
 }
 
 /**
- * Constant KEY_LOCK_WAIT_MS
- *
- * @description
- * How long a request waits for the request of the same key before it answers that one is still
- * running: the `lock_timeout` of the application role, 5 s.
- *
- * @type {number}
- */
-const KEY_LOCK_WAIT_MS: number = 5_000;
-
-/**
  * Class DrizzleRequestReplayRepository
  *
  * @description
@@ -75,9 +64,9 @@ export class DrizzleRequestReplayRepository implements RequestReplayRepository {
    * Method lockKey
    *
    * @description
-   * Tries the transaction advisory lock of the scoped key (`pg_try_advisory_xact_lock`) until it
-   * is granted or `KEY_LOCK_WAIT_MS` passed, pausing between tries, so a holder of the same key is
-   * told apart from any other contention, which never takes this lock.
+   * Tries the transaction advisory lock of the scoped key once (`pg_try_advisory_xact_lock`),
+   * never waiting: a request of the same key still running holds it, and the retry answers at once
+   * rather than hold a pooled connection; any other contention never takes this lock.
    *
    * @param {ReplayScope} scope - The organization, the actor, the operation and the key.
    * @returns {Promise<boolean>} Whether the lock is held.
@@ -90,19 +79,10 @@ export class DrizzleRequestReplayRepository implements RequestReplayRepository {
       scope.operation,
       digestOf(scope.key),
     ].join(':');
-    const deadline: number = performance.now() + KEY_LOCK_WAIT_MS;
-    for (let pause: number = 10; ; pause = Math.min(pause * 2, 200)) {
-      const result = await this.db.execute<{ locked: boolean }>(
-        sql`select pg_try_advisory_xact_lock(hashtextextended(${lockKey}, 0)) as locked`,
-      );
-      if (result.rows[0]?.locked === true) {
-        return true;
-      }
-      if (performance.now() + pause > deadline) {
-        return false;
-      }
-      await new Promise<void>((resolve: () => void) => setTimeout(resolve, pause));
-    }
+    const result = await this.db.execute<{ locked: boolean }>(
+      sql`select pg_try_advisory_xact_lock(hashtextextended(${lockKey}, 0)) as locked`,
+    );
+    return result.rows[0]?.locked === true;
   }
 
   /**

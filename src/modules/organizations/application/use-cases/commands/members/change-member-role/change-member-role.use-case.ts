@@ -6,7 +6,7 @@ import { OrganizationRefusal } from '../../../../models/refusals/organization-re
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
 import type { Clock } from '../../../../ports/outbound/time/organizations/clock.port.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
-import { cancelTransferToIneligibleRecipient } from '../../../../services/ownership-transfers/ineligible-recipient.service.js';
+import { followTransferRecipient } from '../../../../services/ownership-transfers/ineligible-recipient.service.js';
 import type { MemberView } from '../../../../projections/members/member-view.projection.js';
 import { requireManagingMembership } from '../../../../services/members/actor-membership.service.js';
 import { requireAvailableSeat } from '../../../../services/members/seat-limit.service.js';
@@ -100,7 +100,7 @@ export class ChangeMemberRole {
                 details: { role: changed.role, previousRole: member.role },
               }),
             );
-            await cancelTransferToIneligibleRecipient(
+            await followTransferRecipient(
               store,
               changed,
               { type: 'user', id: input.actorUserId },

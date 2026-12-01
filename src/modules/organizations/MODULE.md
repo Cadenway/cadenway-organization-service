@@ -63,7 +63,6 @@ providers of the module; no other module imports it.
 | `invitation_links`               | `organization_id`, the slot; unique `link_id`, unique `token_digest`             | `organization_id`, policy forced                       |
 | `request_replays`                | (`organization_id`, `actor_user_id`, `operation`, `key_digest`)                  | `organization_id`, policy forced                       |
 | `ownership_transfers`            | `id` (UUID v7); one `pending` per `organization_id`                              | `organization_id`, policy forced                       |
-| `ownership_transfer_rollouts`    | `id`, always 1: whether the transfer routes were last started on                 | None: it belongs to no organization, no policy         |
 
 Created by `migrations/0001_organizations_members_invitations.sql` and
 `migrations/0002_invitation_emails.sql`, with the `FORCE ROW LEVEL SECURITY` statements added by
@@ -302,19 +301,16 @@ Additive: the previous release never reads them, and a rollback keeps them (see 
 `migrations/0018_ownership_transfers.sql` adds `ownership_transfers`, with its
 `FORCE ROW LEVEL SECURITY` added by hand: one row per transfer, kept after its end, with both
 parties (`from_*` the owner who asked, `to_*` the proposed owner, memberships by foreign key to
-`members`, whose rows are never deleted), `status` (`pending`, `accepted`, `declined`,
+`members`, whose rows are never deleted), the versions of both memberships the transfer was made
+against (`from_member_version`, `to_member_version`), `status` (`pending`, `accepted`, `declined`,
 `cancelled`, and `expired` only once a newer request superseded an expired one), `reason` for a
 cancellation (`cancelled`, `replaced`, `recipient-ineligible`, checked against the status),
 `answered_at` for an end, and `version` (1, then 2 at its end). A partial unique index keeps one
-`pending` row per organization; `(organization_id, requested_at, id)` serves the owner's read and
-the partial `(to_user_id, requested_at, id) where status = 'pending'` the received list across
-organizations. The table is new and empty, so its indexes are built in the migration transaction.
-Additive: the previous release never reads it, and a rollback keeps it (see Transfer of ownership).
-
-`migrations/0019_ownership_transfer_rollouts.sql` adds `ownership_transfer_rollouts`, one row
-(`id` 1, checked) inserted by the migration with `enabled` false: whether the replicas last
-started with `OWNERSHIP_TRANSFERS_ENABLED` on (see Transfer of ownership, "Switch and rollback").
-Additive; the previous release never reads it.
+`pending` row per organization; `(organization_id, id)` serves the owner's read of the latest
+transfer and the partial `(to_user_id, requested_at, id) where status = 'pending'` the received
+list across organizations. The table is new and empty, so its indexes are built in the migration
+transaction. Additive: the previous release never reads it, and a rollback keeps it (see Transfer of
+ownership).
 
 ## API
 
@@ -534,10 +530,10 @@ sealed token): a rotation means the owners create their links again.
   a former admin (`tests/invitation-link.int-spec.ts` interleaves them).
 - **Creation and regeneration** (`rotateInvitationLink`), in the order of "Invitation link
   retries": first the transaction advisory lock of the scoped key (`RequestReplayRepository.lockKey`,
-  tried until the 5 s of the role's `lock_timeout`), so a retry of a key still running waits for
-  the original and then replays, and only a key held past that wait answers
-  `409 idempotency.request-in-progress`; any other contention (another rotation, a disabling, a
-  join on the slot) is waited for, never answered as in progress. Then the actor's directory entry for the audit names, then the actor's active membership in
+  tried once, never waited for), so a retry while the request of its key still runs answers
+  `409 idempotency.request-in-progress` at once, without holding a pooled connection, and replays
+  on a later try; any other contention (another rotation, a disabling, a join on the slot) is
+  waited for, never answered as in progress. Then the actor's directory entry for the audit names, then the actor's active membership in
   share mode and its owner or admin role (`403`, or `404 organization.not-found`), so a request
   whose authorization no longer holds answers as a fresh one would; then the lock of the slot;
   under it the live record of the key: another canonical request (`[role, validityDays,
@@ -554,14 +550,19 @@ allowedEmailDomain]` for a creation, `{}` for a regeneration) answers `422 idemp
   `details.expiresAt`) before the organization is read (`memberCount` counts the seats).
 - **Acceptance** (`AcceptInvitationLink`): the account of the path, the form of the token and the
   digest lookup (a read-only system transaction that only locates the organization), then, when
-  the link is kept to a domain, the current verified address from Identity, outside any
-  transaction (`503 upstream.unavailable` when it cannot answer). In the tenant transaction of that
-  organization (`runInOrganizationOfLink`, built from the located row): the actor's directory entry
-  in share mode first and the account-deletion fence (`404 invitation-link.not-found` for a reserved
-  account, as an invitation answers `invitation.not-found`); the slot lock, under which the current
-  link must be the one located (`404` once disabled, replaced or regenerated), working at the
-  instant read once the slot is held (`409`, however long the join waited for it) and
-  open to the domain of the address, compared without regard to case, subdomains excluded (`403
+  the link is kept to a domain, the version of the address the directory holds, then the current
+  verified address from Identity, both outside any transaction (`503 upstream.unavailable` when
+  Identity cannot answer). In the tenant transaction of that organization
+  (`runInOrganizationOfLink`, built from the located row): the actor's directory entry in share mode
+  first and the account-deletion fence (`404 invitation-link.not-found` for a reserved account, as
+  an invitation answers `invitation.not-found`); for a domain, the version of the address under
+  that lock must be the one read before the lookup: an email change the directory applied in
+  between runs the join again from a fresh lookup (`StaleLockSetError`, three attempts), so
+  Identity's answer is judged only while no newer change has reached this service. Then the slot
+  lock, under which the current link must be the one located (`404` once disabled, replaced or
+  regenerated); the seat admission lock when seat admission is on and the account admission lock;
+  then, at the instant read once they are all held (however long the join waited for them), the
+  link must work (`409`) and be open to the domain of the address, compared without regard to case, subdomains excluded (`403
 invitation-link.email-domain-mismatch` with `details.allowedEmailDomain`, also without an
   address); an active member gets `200` with that membership and nothing changes; an actor missing
   from the directory answers `404 user.not-synchronized`; with seat admission on, a seat must
@@ -600,18 +601,17 @@ identity-service, task-service and realtime-gateway consume
 copy of the roles misses a change; nothing here can check it. The cancellations a removal, a change
 to `guest` or a deleted account make run whatever the switch, and find nothing while it was never on.
 
-**Switch and rollback.** `ownership_transfer_rollouts` remembers whether the replicas last started
-with the switch on. Before a replica serves (`ApplyOwnershipTransferRollout`, run by the provider
-of `CheckOwnershipTransfersServed`), in one system transaction under the lock of that row: off, the
-row says off; on while the row says off, every pending transfer is stored as `expired`, without an
-event, and the row says on; on while on, nothing. A release without the switch, or one rolled back
-below it, changes and removes members without cancelling the transfers proposed to them, and a
-member made a guest and back keeps the membership id the transfer names: no such offer survives the
-routes coming back on, and the owners ask again. Hence the procedure: **turn the switch off on every
-replica before rolling this service back below this release**, so the row says off; rolling forward
-with the switch on then closes the offers left. Change the switch on every replica at once: a
-replica that starts with it off while others serve makes the next one that starts on close the
-pending offers (safe, but they must be asked again).
+**Membership versions.** A transfer keeps the versions of the two memberships it was made against
+(`from_member_version`, `to_member_version`). This release cancels it when its recipient is
+removed or made a guest, and makes it follow a change of the recipient between admin and member,
+which the contract keeps it through; nothing else changes the owner's membership. Its acceptance
+requires, under the locks, the owner's membership still the owner at that version and the
+recipient's an admin or a member at the version it follows. A release without transfers (an older
+one, after a rollback) changes and removes members without cancelling or following them, and a
+member made a guest and back keeps the membership id; any such change moves a version, so the
+acceptance then cancels the transfer (`reason: recipient-ineligible`, by the system, with its event
+and audit entry) and answers `409 ownership-transfer.not-pending` with `details.status: cancelled`.
+No switch state is kept, and no replica's configuration closes other offers.
 
 - **Reading** (`GetOwnershipTransfer`): the owner only; the stored pending transfer, else the latest
   inserted (by its UUID v7, assigned by the database in the order the requests of an organization
@@ -646,10 +646,11 @@ pending offers (safe, but they must be asked again).
   (`404 ownership-transfer.not-found`). In the tenant transaction of its organization
   (`runInOrganizationOfTransfer`, built from the located row): the directory entries of the actor
   and of the previous owner in share mode, the account-deletion fence
-  (`404 ownership-transfer.not-found` for a reserved account), the organization
-  `FOR NO KEY UPDATE`, both memberships, then the transfer, still pending at the instant read once
+  (`404 ownership-transfer.not-found` for a reserved account), both memberships (`FOR UPDATE`), the
+  organization (`FOR NO KEY UPDATE`), then the transfer, still pending at the instant read once
   all are held (`409 ownership-transfer.not-pending` with `details.status`, however long the
-  acceptance waited). The previous owner becomes an admin first (the partial unique index keeps one
+  acceptance waited) and still made against both memberships (see Membership versions). The
+  previous owner becomes an admin first (the partial unique index keeps one
   active owner), then the actor the owner, each membership one version up, the organization one
   version up with its `owner_user_id`, the transfer `accepted`, and
   `organization.ownership-transferred.v1` with both changes and their `membershipVersion`, never
@@ -657,17 +658,18 @@ pending offers (safe, but they must be asked again).
   owner's membership with `details.previousOwnerUserId`.
 - **Refusal** (`DeclineOwnershipTransfer`): the checks of the acceptance, then the transfer
   `declined` and `organization.ownership-transfer-cancelled.v1` with `reason: declined`.
-- **Recipient no longer eligible** (`cancelTransferToIneligibleRecipient`): `ChangeMemberRole` (to
-  `guest`), `RemoveMember` and `RemoveDeletedUser` cancel the pending transfer proposed to that
-  membership in their own transaction, with `reason: recipient-ineligible`, their actor, or the
-  system `organization-service` for a deleted account.
+- **Recipient changed** (`followTransferRecipient`): `ChangeMemberRole` (to `guest`),
+  `RemoveMember` and `RemoveDeletedUser` cancel the pending transfer proposed to that membership in
+  their own transaction, with `reason: recipient-ineligible`, their actor, or the system
+  `organization-service` for a deleted account; `ChangeMemberRole` between admin and member makes the
+  transfer follow the new version of the membership.
 - **Expiry**: read from `expires_at` (7 days after the request), never by a job; an expired
   transfer emits nothing.
 
-Rollback below this release (after the switch is off, see above): the previous release answers the
-routes `404` (`503` at the gateway) and keeps `ownership_transfers` and
-`ownership_transfer_rollouts`, which it never reads; the pending transfers it leaves are closed when
-the switch comes back on.
+Rollback below this release: the previous release answers the routes `404` (`503` at the gateway)
+and keeps `ownership_transfers`, which it never reads; a pending transfer whose memberships it
+changed meanwhile can no longer be accepted once this release runs again (see Membership versions),
+and the others stay acceptable until they expire.
 
 ### Audit log
 
@@ -1378,17 +1380,21 @@ with the kit's transaction runners:
   bounded exception of decision 9), and the purge of the replay records system transactions of at
   most 500 deletes each (`for update skip locked`), 20 per run.
 
-- Transfer of ownership, in one global order: the scoped key of a keyed request (advisory), the
-  directory entries named (share), the organization (`FOR NO KEY UPDATE`), the memberships, then
-  the transfer. The request, the cancellation and the acceptance run in a tenant transaction (of
-  the token, or of the located transfer for the acceptance) and take them in that order (the
-  actor's membership in share mode for the cancellation, both `FOR UPDATE` for the request and the
-  acceptance); a role change or a removal takes the directory entries, the memberships, then the
-  transfer of its recipient, and its audit insert checks the organization `FOR KEY SHARE`, which
-  `FOR NO KEY UPDATE` never blocks, so a request and a member change of the same member never wait
-  on each other in a cycle; the refusal takes the directory entry, then the transfer. Each reads its
-  instant once its locks are held. The reading is one `REPEATABLE READ READ ONLY` snapshot. A keyed
-  request whose key the same request holds past 5 s answers `409 idempotency.request-in-progress`.
+- Transfer of ownership, in one global order: the scoped key of a keyed request (advisory, tried
+  without waiting), the directory entries named (share), the memberships, the organization
+  (`FOR NO KEY UPDATE`, the acceptance only), then the transfer. This is the order of the logo
+  writes (the actor's membership, then the organization `FOR UPDATE`) and of the role changes and
+  removals (the memberships, then the transfer of the recipient; their audit insert checks the
+  organization `FOR KEY SHARE`, which `FOR NO KEY UPDATE` never blocks), so none of them waits on a
+  transfer in a cycle (`tests/ownership-transfer.int-spec.ts` overlaps a logo write's locks with an
+  acceptance). The request locks both memberships `FOR UPDATE`, the owner's serializing the requests
+  of one organization, and reads the organization without a lock; the cancellation locks the
+  actor's membership in share mode; the refusal takes the directory entry, then the transfer. Each
+  reads its instant once its locks are held. The reading is one `REPEATABLE READ READ ONLY`
+  snapshot. A keyed request while the request of its key runs answers
+  `409 idempotency.request-in-progress` at once. The invitation batches lock the organization
+  `FOR NO KEY UPDATE` before the sender's membership (share), the reverse of the logo writes: a
+  pre-existing order this change leaves as it is, whose rare deadlock the transaction runner retries.
   The lookup of a transfer by id and the
   received list are read-only system transactions filtered on the transfer or the account (bounded
   exceptions of decision 9); `RemoveDeletedUser` cancels in its system transaction, filtered on
@@ -1648,12 +1654,17 @@ Any failure rolls back the business rows, the audit entries and the outbox rows 
     owner and the admins copy it again; it is found by a keyed digest (HMAC-SHA-256), so a database
     read alone neither reveals a token nor lets one be checked without the key;
   - the replay of a keyed rotation relies on a transaction advisory lock of its scoped key, taken
-    first, not on a leased reservation as the invitation batches do: a rotation is one short
-    transaction without external calls, so a retry waits for it and replays. Only the wait for that
-    key answers `409 idempotency.request-in-progress`, the code the contract gives a key still
-    running; an earlier revision answered it for any lock timeout, which told a first creation
-    waiting behind a disabling that its key was running. The lock is tried rather than waited for
-    (`pg_try_advisory_xact_lock`, paused between tries) so its wait is told apart from any other;
+    first, not on a leased reservation as the invitation batches do. It is tried once
+    (`pg_try_advisory_xact_lock`): a retry while its original runs answers
+    `409 idempotency.request-in-progress` at once and replays on a later try. Earlier revisions
+    answered that code for any lock timeout (which told a first creation waiting behind a disabling
+    that its key was running), then polled the key lock for 5 s, which let a few retries of one
+    stalled key hold the five pooled connections;
+  - a domain-restricted join judges Identity's address only while the directory has applied no
+    email change since the lookup (its version read before and under the share lock); otherwise
+    it looks the address up again, so a change already applied here is never ignored;
+  - the expiry of a link is judged at the instant read after the last lock of the join, the
+    admission locks included;
   - the reading of the link and the role of its reader share one `REPEATABLE READ` snapshot: two
     `READ COMMITTED` statements could pass the role, then read a token rotated after a demotion;
   - a join by link and the acceptance of an invitation by the same account serialize on an
@@ -1669,21 +1680,22 @@ Any failure rolls back the business rows, the audit entries and the outbox rows 
   - its expiry is read from `expires_at` rather than set by a job, since an expired transfer emits
     nothing; the stored status of an expired transfer stays `pending` until a newer request stores
     it as `expired`, which frees the partial unique index;
-  - the request locks the organization `FOR NO KEY UPDATE`, which serializes the requests of one
-    organization, holds the version its `If-Match` checks and is the lock the acceptance takes to
-    move that version, without blocking the foreign-key checks of a concurrent member change (an
-    earlier revision's `FOR UPDATE` let a request and a role change of the same member deadlock);
-    a retry of the same key waits on its key lock and replays, as the invitation link does;
+  - the memberships are locked before the organization, the order of the logo writes and of the
+    member changes; the request needs no organization lock, since locking the owner's membership
+    serializes the requests of an organization, and the acceptance locks it `FOR NO KEY UPDATE`
+    only to move its version (earlier revisions locked it first, which could deadlock with a logo
+    write or a role change);
   - every answer and request reads its instant once its locks are held, so a request that waited
     past an expiry is refused and the requests of one organization are dated in commit order; the
     latest transfer is found by its UUID v7, assigned by the database, not by a replica's clock;
   - the headers of a request are parsed at the boundary but judged after the owner authorization,
     and `If-Match` after the replay, as the contract orders the checks;
-  - a re-enable closes the offers a release without the switch may have left valid, from a row that
-    remembers the switch (`ownership_transfer_rollouts`), rather than an epoch carried by each
-    transfer: the closing is one bounded statement before the replica serves, and the transfers keep
-    one status for "no longer answerable". The answer to such an offer is
-    `409 ownership-transfer.not-pending` with `details.status: expired`, a declared code;
+  - a transfer is valid only against the membership versions it was made against (or followed in
+    this release), rather than from any switch state: a change by a release without transfers moves
+    a version and makes the acceptance cancel the offer (`409 ownership-transfer.not-pending`,
+    `details.status: cancelled`, with the cancellation event), while no replica's configuration can
+    close other offers (an earlier revision kept a rollout row, which a replica restarted with the
+    switch off could make close every pending offer);
   - the routes ship behind `OWNERSHIP_TRANSFERS_ENABLED`, off by default, because the contract
     allows serving them only once identity-service, task-service and realtime-gateway consume
     `organization.ownership-transferred.v1`, which this service cannot observe; off, they answer

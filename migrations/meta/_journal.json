@@ -131,15 +131,8 @@
     {
       "idx": 18,
       "version": "7",
-      "when": 1796147797739,
+      "when": 1796151610959,
       "tag": "0018_ownership_transfers",
-      "breakpoints": true
-    },
-    {
-      "idx": 19,
-      "version": "7",
-      "when": 1796149836762,
-      "tag": "0019_ownership_transfer_rollouts",
       "breakpoints": true
     }
   ]

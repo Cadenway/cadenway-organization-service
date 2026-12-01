@@ -18,6 +18,16 @@ import {
 import { ownershipTransferViewOf } from '../../../../services/ownership-transfers/ownership-transfer-view.service.js';
 
 /**
+ * Type AcceptanceOutcome
+ *
+ * @description
+ * What the transaction of an acceptance committed: the accepted transfer, or the cancellation of a
+ * transfer no longer made against its memberships, whose refusal is answered after the commit.
+ */
+type AcceptanceOutcome =
+  { readonly accepted: OwnershipTransferView } | { readonly refusal: OrganizationRefusal };
+
+/**
  * Class AcceptOwnershipTransfer
  *
  * @description
@@ -26,10 +36,14 @@ import { ownershipTransferViewOf } from '../../../../services/ownership-transfer
  * `locateProposedTransfer`, in the tenant transaction of the organization of the transfer: the
  * directory entries of the actor and of the previous owner in share mode first (the audit names,
  * and the account-deletion fence: `404 ownership-transfer.not-found` for a reserved account); the
- * organization `FOR NO KEY UPDATE`; the two memberships, as role changes and removals lock them;
- * then the transfer, which must still propose the actor and be pending at the time read once all
- * these are held (`409 ownership-transfer.not-pending` with `details.status`), however long the
- * request waited for them. Then, together: the previous owner
+ * two memberships, as role changes, removals and logo writes lock them; the organization
+ * `FOR NO KEY UPDATE`; then the transfer, which must still propose the actor and be pending at the
+ * time read once all these are held (`409 ownership-transfer.not-pending` with `details.status`),
+ * however long the request waited for them. Both memberships must still be those the transfer was
+ * made against (`isMadeAgainst`: the versions captured at the request, or followed since, and the
+ * roles); otherwise the transfer is cancelled (`reason: recipient-ineligible`, by the system) and
+ * the acceptance answers `409 ownership-transfer.not-pending` with `details.status: cancelled`.
+ * Then, together: the previous owner
  * becomes an admin (first, since one owner at most is active), the actor the owner, both versions
  * and the organization's move by one, the transfer is accepted,
  * `organization.ownership-transferred.v1` (never `member.role-changed.v1`) and the
@@ -68,12 +82,17 @@ export class AcceptOwnershipTransfer {
   public async execute(input: TransferAnswer): Promise<OwnershipTransferView> {
     try {
       const located: OwnershipTransfer = await locateProposedTransfer(this.unitOfWork, input);
-      return await this.unitOfWork.runInOrganizationOfTransfer(
+      const outcome: AcceptanceOutcome = await this.unitOfWork.runInOrganizationOfTransfer(
         located,
         input.actorUserId,
-        (store: OrganizationsStore): Promise<OwnershipTransferView> =>
+        (store: OrganizationsStore): Promise<AcceptanceOutcome> =>
           this.accept(store, located, input),
       );
+      if ('refusal' in outcome) {
+        // Answered once its cancellation committed.
+        throw outcome.refusal;
+      }
+      return outcome.accepted;
     } catch (error) {
       throw toOrganizationRefusal(error);
     }
@@ -88,23 +107,26 @@ export class AcceptOwnershipTransfer {
    * @param {OrganizationsStore} store - The store of the transaction.
    * @param {OwnershipTransfer} located - The transfer located before it.
    * @param {TransferAnswer} input - The answer.
-   * @returns {Promise<OwnershipTransferView>} The accepted transfer.
+   * @returns {Promise<AcceptanceOutcome>} The accepted transfer, or the refusal of a transfer the
+   * work cancelled.
    */
   private async accept(
     store: OrganizationsStore,
     located: OwnershipTransfer,
     input: TransferAnswer,
-  ): Promise<OwnershipTransferView> {
+  ): Promise<AcceptanceOutcome> {
     const seen: OwnershipTransferState = located.snapshot;
     await store.audit.holdNames([input.actorUserId, seen.fromUserId]);
     await assertNotReservedForDeletion(store, input.actorUserId);
-    const organization: Organization | null = await store.organizations.findForChange(
-      seen.organizationId,
-    );
+    // The memberships before the organization, the order of the logo writes and of the role
+    // changes, then the transfer.
     const memberships: readonly Member[] = await store.members.lockActorAndTarget(
       seen.organizationId,
       input.actorUserId,
       seen.fromMemberId,
+    );
+    const organization: Organization | null = await store.organizations.findForChange(
+      seen.organizationId,
     );
     const transfer: OwnershipTransfer = await lockProposedTransfer(
       store,
@@ -124,13 +146,11 @@ export class AcceptOwnershipTransfer {
     if (
       organization === null ||
       owner === undefined ||
-      (recipient?.role !== 'admin' && recipient?.role !== 'member')
+      recipient === undefined ||
+      !transfer.isMadeAgainst(owner, recipient) ||
+      (recipient.role !== 'admin' && recipient.role !== 'member')
     ) {
-      // A pending transfer always has both memberships active and eligible: removing the recipient
-      // or making them a guest cancels it, and nothing else takes the role of the owner. Only a
-      // change applied by a release without transfers could break it; the transfer then proposes
-      // nobody who may accept it.
-      throw new OrganizationRefusal({ reason: 'ownership-transfer-not-found' });
+      return this.invalidate(store, transfer, now);
     }
     const previousRole = recipient.role;
     const previousOwner: Member = owner.handOverOwnership();
@@ -157,7 +177,49 @@ export class AcceptOwnershipTransfer {
         details: { previousOwnerUserId: previousOwner.userId },
       }),
     );
-    return ownershipTransferViewOf(store, accepted, now);
+    return { accepted: await ownershipTransferViewOf(store, accepted, now) };
+  }
+
+  /**
+   * Method invalidate
+   *
+   * @description
+   * Ends a transfer whose memberships are no longer those it was made against (a change a release
+   * without transfers made, which neither cancelled nor followed it): it is cancelled with
+   * `reason: recipient-ineligible` by the system, with its event and its audit entry, and the
+   * acceptance answers `409 ownership-transfer.not-pending` with `details.status: cancelled` once
+   * that commits.
+   *
+   * @param {OrganizationsStore} store - The store of the transaction.
+   * @param {OwnershipTransfer} transfer - The locked pending transfer.
+   * @param {Date} now - When it is found.
+   * @returns {Promise<AcceptanceOutcome>} The refusal to answer after the commit.
+   */
+  private async invalidate(
+    store: OrganizationsStore,
+    transfer: OwnershipTransfer,
+    now: Date,
+  ): Promise<AcceptanceOutcome> {
+    const cancelled: OwnershipTransfer = transfer.cancel('recipient-ineligible', now);
+    await store.ownershipTransfers.update(cancelled);
+    await store.events.ownershipTransferCancelled(cancelled, {
+      type: 'system',
+      id: 'organization-service',
+    });
+    await store.audit.record({
+      organizationId: cancelled.snapshot.organizationId,
+      action: 'ownership-transfer.cancelled',
+      actor: { type: 'system', id: 'organization-service' },
+      target: { type: 'member', id: cancelled.snapshot.toMemberId },
+      ipAddress: null,
+      details: { reason: 'recipient-ineligible' },
+    });
+    return {
+      refusal: new OrganizationRefusal({
+        reason: 'ownership-transfer-not-pending',
+        status: 'cancelled',
+      }),
+    };
   }
   // #endregion
 }

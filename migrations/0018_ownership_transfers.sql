@@ -3,8 +3,10 @@ CREATE TABLE "ownership_transfers" (
 	"organization_id" uuid NOT NULL,
 	"from_member_id" uuid NOT NULL,
 	"from_user_id" uuid NOT NULL,
+	"from_member_version" integer NOT NULL,
 	"to_member_id" uuid NOT NULL,
 	"to_user_id" uuid NOT NULL,
+	"to_member_version" integer NOT NULL,
 	"status" text NOT NULL,
 	"reason" text,
 	"requested_at" timestamp with time zone NOT NULL,
@@ -26,6 +28,6 @@ ALTER TABLE "ownership_transfers" ADD CONSTRAINT "ownership_transfers_organizati
 ALTER TABLE "ownership_transfers" ADD CONSTRAINT "ownership_transfers_from_member_id_members_id_fk" FOREIGN KEY ("from_member_id") REFERENCES "public"."members"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "ownership_transfers" ADD CONSTRAINT "ownership_transfers_to_member_id_members_id_fk" FOREIGN KEY ("to_member_id") REFERENCES "public"."members"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "ownership_transfers_organization_pending_unique" ON "ownership_transfers" USING btree ("organization_id") WHERE "ownership_transfers"."status" = 'pending';--> statement-breakpoint
-CREATE INDEX "ownership_transfers_organization_requested_index" ON "ownership_transfers" USING btree ("organization_id","requested_at","id");--> statement-breakpoint
+CREATE INDEX "ownership_transfers_organization_index" ON "ownership_transfers" USING btree ("organization_id","id");--> statement-breakpoint
 CREATE INDEX "ownership_transfers_recipient_pending_index" ON "ownership_transfers" USING btree ("to_user_id","requested_at","id") WHERE "ownership_transfers"."status" = 'pending';--> statement-breakpoint
 CREATE POLICY "ownership_transfers_organization_isolation" ON "ownership_transfers" AS PERMISSIVE FOR ALL TO public USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on') WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on');

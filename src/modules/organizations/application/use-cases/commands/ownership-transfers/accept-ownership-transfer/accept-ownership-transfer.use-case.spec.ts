@@ -191,6 +191,50 @@ describe('the transfer of ownership', () => {
     });
   });
 
+  it('cancels a transfer whose recipient changed without it being followed', async () => {
+    const transfer: OwnershipTransferView = await ask(INES.id, 'key-1');
+    const memberId: string = scenario.memberIds.get(INES.id) ?? '';
+    const stored = scenario.store.tables.members.get(memberId);
+    if (stored === undefined) throw new Error('The member fixture is missing.');
+    // A guest and back, as a release without transfers would leave it.
+    scenario.store.tables.members.set(memberId, { ...stored, version: stored.version + 2 });
+    scenario.store.tables.events = [];
+
+    await expect(
+      accept.execute({ actorUserId: INES.id, userId: INES.id, transferId: transfer.id }),
+    ).rejects.toMatchObject({
+      refusal: { reason: 'ownership-transfer-not-pending', status: 'cancelled' },
+    });
+    expect(scenario.store.tables.transfers.get(transfer.id)).toMatchObject({
+      status: 'cancelled',
+      reason: 'recipient-ineligible',
+    });
+    expect(scenario.store.eventsNamed('organization.ownership-transfer-cancelled.v1')).toEqual([
+      {
+        name: 'organization.ownership-transfer-cancelled.v1',
+        payload: expect.objectContaining({
+          actor: { type: 'system', id: 'organization-service' },
+        }) as unknown,
+      },
+    ]);
+    expect(scenario.store.tables.members.get(memberId)?.role).toBe('admin');
+  });
+
+  it('follows a change of the recipient between admin and member, then accepts', async () => {
+    const transfer: OwnershipTransferView = await ask(INES.id, 'key-1');
+    await new ChangeMemberRole(scenario.store, scenario.clock).execute({
+      actorUserId: CAMILLE.id,
+      organizationId: scenario.organizationId,
+      memberId: scenario.memberIds.get(INES.id) ?? '',
+      role: 'member',
+      expectedVersion: null,
+    });
+
+    await expect(
+      accept.execute({ actorUserId: INES.id, userId: INES.id, transferId: transfer.id }),
+    ).resolves.toMatchObject({ status: 'accepted' });
+  });
+
   it('refuses another account, an expired transfer and a reserved account', async () => {
     const transfer: OwnershipTransferView = await ask(INES.id, 'key-1');
 

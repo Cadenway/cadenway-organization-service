@@ -6,7 +6,7 @@ import { DeletedOwnerRefusal } from '../../../../models/members/deleted-owner-re
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
 import type { Clock } from '../../../../ports/outbound/time/organizations/clock.port.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
-import { cancelTransferToIneligibleRecipient } from '../../../../services/ownership-transfers/ineligible-recipient.service.js';
+import { followTransferRecipient } from '../../../../services/ownership-transfers/ineligible-recipient.service.js';
 import type { RemoveDeletedUserInput } from './remove-deleted-user.input.js';
 
 /**
@@ -107,7 +107,7 @@ export class RemoveDeletedUser {
           // proposed owner (`reason: recipient-ineligible`, the system as actor), recorded once the
           // directory forgot the account, like the removals below.
           for (const removed of removals) {
-            await cancelTransferToIneligibleRecipient(
+            await followTransferRecipient(
               store,
               removed,
               { type: 'system', id: 'organization-service' },

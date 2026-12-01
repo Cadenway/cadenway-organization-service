@@ -105,8 +105,10 @@ export class OwnershipTransfer {
       organizationId: owner.snapshot.organizationId,
       fromMemberId: owner.id,
       fromUserId: owner.userId,
+      fromMemberVersion: owner.snapshot.version,
       toMemberId: recipient.id,
       toUserId: recipient.userId,
+      toMemberVersion: recipient.snapshot.version,
       status: 'pending',
       reason: null,
       requestedAt: now,
@@ -199,6 +201,46 @@ export class OwnershipTransfer {
    */
   public cancel(reason: OwnershipTransferCancellation, now: Date): OwnershipTransfer {
     return this.end('cancelled', reason, now);
+  }
+
+  /**
+   * Method followRecipient
+   *
+   * @description
+   * The transfer after its proposed owner became an admin or a member again in a change this
+   * release made (`ChangeMemberRole`): the contract keeps the transfer pending, so it now follows
+   * that version of the membership.
+   *
+   * @param {Member} recipient - The membership of the proposed owner after the change.
+   * @returns {OwnershipTransfer} The transfer.
+   */
+  public followRecipient(recipient: Member): OwnershipTransfer {
+    return new OwnershipTransfer({ ...this.state, toMemberVersion: recipient.snapshot.version });
+  }
+
+  /**
+   * Method isMadeAgainst
+   *
+   * @description
+   * Whether the two memberships are still those the transfer was made against: the owner's at the
+   * version of the request, still the owner, and the proposed owner's at the version the transfer
+   * follows, still an admin or a member. A change made by a release without transfers (which never
+   * cancels nor follows them), such as a demotion to guest and back, moves a version, so such a
+   * transfer can no longer be accepted.
+   *
+   * @param {Member} owner - The owner's membership, locked.
+   * @param {Member} recipient - The proposed owner's membership, locked.
+   * @returns {boolean} Whether it still holds.
+   */
+  public isMadeAgainst(owner: Member, recipient: Member): boolean {
+    return (
+      owner.id === this.state.fromMemberId &&
+      owner.role === 'owner' &&
+      owner.snapshot.version === this.state.fromMemberVersion &&
+      recipient.id === this.state.toMemberId &&
+      (recipient.role === 'admin' || recipient.role === 'member') &&
+      recipient.snapshot.version === this.state.toMemberVersion
+    );
   }
 
   /**

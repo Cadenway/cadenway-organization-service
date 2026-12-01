@@ -1,9 +1,7 @@
 import type { Member } from '../../../../../domain/aggregates/member/member.aggregate.js';
-import type { Organization } from '../../../../../domain/aggregates/organization/organization.aggregate.js';
 import type { OwnershipTransfer } from '../../../../../domain/aggregates/ownership-transfer/ownership-transfer.aggregate.js';
 import { RoleForbiddenError } from '../../../../../domain/errors/members/role-forbidden.error.js';
 import { toOrganizationRefusal } from '../../../../mappers/refusals/organization-refusal.mapper.js';
-import { OrganizationRefusal } from '../../../../models/refusals/organization-refusal.model.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
 import { StaleLockSetError } from '../../../../models/transactions/stale-lock-set-error.model.js';
 import { retryOnStaleLockSet } from '../../../../services/transactions/stale-lock-retry.service.js';
@@ -22,8 +20,9 @@ import type { CancelOwnershipTransferInput } from './cancel-ownership-transfer.i
  * transfer, or with an expired one, nothing changes and nothing is emitted. Otherwise the end of the
  * transfer, `organization.ownership-transfer-cancelled.v1` with `reason: cancelled` and the audit
  * entry commit together. Locks the directory entries of the actor and of the recipient it reads
- * first, the organization (`FOR NO KEY UPDATE`), the actor's membership, then the transfer, the
- * order of the request; a transfer replaced in between, whose recipient's entry is not held, runs
+ * first, the actor's membership (share, which waits for a request holding the owner's), then the
+ * transfer, the order of the request; a transfer replaced in between, whose recipient's entry is not
+ * held, runs
  * the work again. The time of the cancellation is read once the transfer is held.
  */
 export class CancelOwnershipTransfer {
@@ -68,18 +67,12 @@ export class CancelOwnershipTransfer {
               seen === null ? [input.actorUserId] : [input.actorUserId, seen.snapshot.toUserId]
             ).map((userId: string): string => userId.toLowerCase());
             await store.audit.holdNames(held);
-            const organization: Organization | null = await store.organizations.findForChange(
-              input.organizationId,
-            );
             const actor: Member = await requireActorMembership(
               store,
               input.organizationId,
               input.actorUserId,
               'share',
             );
-            if (organization === null) {
-              throw new OrganizationRefusal({ reason: 'organization-not-found' });
-            }
             if (actor.role !== 'owner') {
               throw new RoleForbiddenError();
             }

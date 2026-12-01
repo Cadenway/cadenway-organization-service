@@ -1,5 +1,5 @@
 {
-  "id": "c84a5153-ee7b-48f4-a362-c19a3c63c8e0",
+  "id": "de2ecb7a-5bec-42ee-afa0-e8fe719d36ee",
   "prevId": "bcc7609e-c78f-44ea-828d-9f3256b94c41",
   "version": "7",
   "dialect": "postgresql",
@@ -1943,6 +1943,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "from_member_version": {
+          "name": "from_member_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
         "to_member_id": {
           "name": "to_member_id",
           "type": "uuid",
@@ -1952,6 +1958,12 @@
         "to_user_id": {
           "name": "to_user_id",
           "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "to_member_version": {
+          "name": "to_member_version",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -2024,17 +2036,11 @@
           "method": "btree",
           "with": {}
         },
-        "ownership_transfers_organization_requested_index": {
-          "name": "ownership_transfers_organization_requested_index",
+        "ownership_transfers_organization_index": {
+          "name": "ownership_transfers_organization_index",
           "columns": [
             {
               "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "requested_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

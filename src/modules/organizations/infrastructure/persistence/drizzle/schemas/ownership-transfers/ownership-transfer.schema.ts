@@ -24,7 +24,11 @@ import { organizations } from '../organizations/organization.schema.js';
  * end. At most one `pending` per organization (partial unique index); an expired one stays
  * `pending` until a newer request stores it as `expired`, since the status is read from
  * `expires_at`. The received list reads the pending transfers of an account across organizations
- * by `ownership_transfers_recipient_pending_index`.
+ * by `ownership_transfers_recipient_pending_index`; the latest transfer of an organization is read
+ * by `ownership_transfers_organization_index`. `from_member_version` and `to_member_version` are
+ * the versions of the two memberships the transfer was made against: a change of either that this
+ * release did not follow (a release without transfers changing or removing the recipient) makes it
+ * unacceptable.
  */
 export const ownershipTransfers = pgTable(
   'ownership_transfers',
@@ -39,10 +43,12 @@ export const ownershipTransfers = pgTable(
       .notNull()
       .references(() => members.id),
     fromUserId: uuid('from_user_id').notNull(),
+    fromMemberVersion: integer('from_member_version').notNull(),
     toMemberId: uuid('to_member_id')
       .notNull()
       .references(() => members.id),
     toUserId: uuid('to_user_id').notNull(),
+    toMemberVersion: integer('to_member_version').notNull(),
     status: text('status').$type<OwnershipTransferStatus>().notNull(),
     reason: text('reason').$type<OwnershipTransferCancellation>(),
     requestedAt: timestamp('requested_at', { withTimezone: true }).notNull(),
@@ -56,11 +62,7 @@ export const ownershipTransfers = pgTable(
     uniqueIndex('ownership_transfers_organization_pending_unique')
       .on(table.organizationId)
       .where(sql`${table.status} = 'pending'`),
-    index('ownership_transfers_organization_requested_index').on(
-      table.organizationId,
-      table.requestedAt,
-      table.id,
-    ),
+    index('ownership_transfers_organization_index').on(table.organizationId, table.id),
     index('ownership_transfers_recipient_pending_index')
       .on(table.toUserId, table.requestedAt, table.id)
       .where(sql`${table.status} = 'pending'`),

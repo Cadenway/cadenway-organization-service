@@ -24,9 +24,9 @@ import { invitationLinkViewOf, requireLinkManager } from './invitation-link-view
  * `422 idempotency.key-reused`; a fresh request rotates the token, records the audit entry and the
  * replay record, the answer sealed since it holds the token, all in the same transaction.
  *
- * The scoped key is locked first: a retry of a key still running waits for the original and then
- * replays, and answers `409 idempotency.request-in-progress` only when the original holds its key
- * past the wait. Any other contention (another rotation, a disabling, a join holding the slot) is
+ * The scoped key is tried first, without waiting: a retry while the original still runs answers
+ * `409 idempotency.request-in-progress` at once, without holding a pooled connection, and replays
+ * on a later try. Any other contention (another rotation, a disabling, a join holding the slot) is
  * waited for under the lock timeout of the role, never answered as in progress. The time of the
  * rotation is read once the slot is held.
  *
