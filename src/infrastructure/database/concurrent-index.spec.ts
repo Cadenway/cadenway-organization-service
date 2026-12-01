@@ -1,7 +1,11 @@
 import type pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ConcurrentIndexLockTimeoutError, finishConcurrentIndex } from './concurrent-index.js';
+import {
+  ConcurrentIndexLockTimeoutError,
+  finishConcurrentIndex,
+  retryOnLockTimeout,
+} from './concurrent-index.js';
 import type { ConcurrentIndex } from './concurrent-index.js';
 
 const index: ConcurrentIndex = {
@@ -127,6 +131,25 @@ describe('finishConcurrentIndex', () => {
 
     expect(report).toHaveBeenCalledTimes(4);
     expect(statements(query, dropReplaced)).toBe(5);
+  });
+
+  it('runs a migration transaction again after a deadlock or a lock timeout wrapped by Drizzle', async () => {
+    vi.useFakeTimers();
+    const wrapped = (code: string): Error =>
+      Object.assign(new Error('Failed query'), { cause: databaseError(code) });
+    const outcomes: (Error | null)[] = [wrapped('40P01'), wrapped('55P03'), null];
+    const work = vi.fn(() => {
+      const outcome = outcomes.shift() ?? null;
+      return outcome === null ? Promise.resolve() : Promise.reject(outcome);
+    });
+    const report = vi.fn();
+
+    const finished = retryOnLockTimeout('the migration transaction', work, report);
+    await vi.advanceTimersByTimeAsync(1_000 + 2_000);
+    await expect(finished).resolves.toBeUndefined();
+
+    expect(work).toHaveBeenCalledTimes(3);
+    expect(report).toHaveBeenCalledTimes(2);
   });
 
   it('never retries another error', async () => {

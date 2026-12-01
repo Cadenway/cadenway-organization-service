@@ -47,6 +47,16 @@ export function auditedSubscriptionChanges(
 }
 
 /**
+ * How far apart, in seconds, a `subscription.changed` entry recorded from v1 by a release that did
+ * not keep its entitlement version may be from a v2 event of the same plan and still be the same
+ * plan change. Billing commits both versions of a change in one transaction, with one
+ * `occurredAt` (`asyncapi/billing-service.yaml`, `publishSubscriptionChangedV2`); the margin only
+ * absorbs clock rounding, and is far shorter than two plan changes of one organization that
+ * reach the same plan.
+ */
+export const UNVERSIONED_PLAN_CHANGE_WINDOW_SECONDS = 60;
+
+/**
  * Whether a `subscription.changed.v1` event still records its `subscription.changed` entry once
  * the organization moved to `subscription.changed.v2`: always before its cutover point (no v2
  * event handled yet), and after it only for a v1 version lower than that point, a delayed delivery

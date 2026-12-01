@@ -64,18 +64,36 @@ export interface AuditLogRepository {
   startSubscriptionCutover(organizationId: string, entitlementVersion: number): Promise<void>;
 
   /**
-   * Whether a `subscription.changed` entry recorded from `subscription.changed.v1` carries this
-   * entitlement version and plan.
+   * Whether a `subscription.changed` entry, recorded from either version of the event, carries
+   * this entitlement version and plan.
    *
    * @param {string} organizationId - The organization of the transaction.
-   * @param {number} entitlementVersion - The v1 `version`.
+   * @param {number} entitlementVersion - The entitlement version (the v1 `version`).
    * @param {string} plan - The plan.
    * @returns {Promise<boolean>} `true` when one does.
    */
-  hasSubscriptionChangeFromV1(
+  hasSubscriptionChange(
     organizationId: string,
     entitlementVersion: number,
     plan: string,
+  ): Promise<boolean>;
+
+  /**
+   * Whether a `subscription.changed` entry without entitlement version (recorded from
+   * `subscription.changed.v1` by a release before this one) carries this plan and occurred within
+   * `windowSeconds` of an instant, either side.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @param {string} plan - The plan.
+   * @param {string} occurredAt - The instant, ISO 8601 as an event carries it.
+   * @param {number} windowSeconds - The half-width of the window.
+   * @returns {Promise<boolean>} `true` when one does.
+   */
+  hasUnversionedSubscriptionChange(
+    organizationId: string,
+    plan: string,
+    occurredAt: string,
+    windowSeconds: number,
   ): Promise<boolean>;
   // #endregion
 }

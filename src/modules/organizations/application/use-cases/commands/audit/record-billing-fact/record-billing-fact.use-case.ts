@@ -16,11 +16,13 @@ import type { RecordBillingFactInput } from './record-billing-fact.input.js';
  * the log holds nothing from before its release, while the consumers start from what `EVENTS`
  * still holds, so the facts published after the release and before the switch is on are caught up.
  *
- * A `subscription.changed` entry keeps the entitlement version of its event. While the entries of
- * `subscription.changed.v2` are recorded (`subscriptionV2Enabled`), it is recorded under the lock
- * of the organization's subscription entries, and only before the organization's cutover point or
- * for a version lower than it (`recordsSubscriptionChangeFromV1`,
- * `asyncapi/billing-service.yaml`).
+ * A `subscription.changed` entry keeps the entitlement version of its event and is decided under
+ * the lock of the organization's subscription entries. It is skipped when an entry of the same
+ * plan change, the same entitlement version and plan, was recorded from `subscription.changed.v2`
+ * first, whatever the switch. While the entries of v2 are recorded (`subscriptionV2Enabled`), it
+ * is recorded only before the organization's cutover point or for a version lower than it
+ * (`recordsSubscriptionChangeFromV1`, `asyncapi/billing-service.yaml`); the switch off, the
+ * cutover point is ignored, so no plan change is left to a v2 consumer that no longer runs.
  */
 export class RecordBillingFact {
   // #region Constructor
@@ -70,12 +72,24 @@ export class RecordBillingFact {
         if (await store.auditLog.precedesStart(input.occurredAt)) {
           return;
         }
-        if (input.fact === 'subscription.changed' && this.subscriptionV2Enabled) {
+        if (input.fact === 'subscription.changed') {
           await store.auditLog.lockSubscriptionEntries(input.organizationId);
-          const cutover: number | null = await store.auditLog.subscriptionCutover(
-            input.organizationId,
-          );
-          if (!recordsSubscriptionChangeFromV1(cutover, input.version)) {
+          if (this.subscriptionV2Enabled) {
+            const cutover: number | null = await store.auditLog.subscriptionCutover(
+              input.organizationId,
+            );
+            if (!recordsSubscriptionChangeFromV1(cutover, input.version)) {
+              return;
+            }
+          }
+          // The same plan change already recorded from v2, which reached this service first.
+          if (
+            await store.auditLog.hasSubscriptionChange(
+              input.organizationId,
+              input.version,
+              input.plan,
+            )
+          ) {
             return;
           }
         }

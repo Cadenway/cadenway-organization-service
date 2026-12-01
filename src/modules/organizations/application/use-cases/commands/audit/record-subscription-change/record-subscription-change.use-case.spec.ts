@@ -152,6 +152,77 @@ describe('RecordSubscriptionChange', () => {
     ]);
   });
 
+  it('skips a v1 plan change below the cutover point that v2 recorded first, either switch state', async () => {
+    for (const subscriptionV2Enabled of [true, false]) {
+      const { organizationId, store } = await atelierNord();
+      store.tables.subscriptionCutovers.set(organizationId, 5);
+      await new RecordSubscriptionChange(store).execute(
+        v2(organizationId, {
+          actor: { type: 'system', id: 'billing-service' },
+          changes: ['plan-changed'],
+          entitlementVersion: 4,
+          scheduledSeatChange: null,
+        }),
+      );
+      await new RecordBillingFact(store, subscriptionV2Enabled).execute({
+        fact: 'subscription.changed',
+        eventId: '019a7005-6f7a-7b8c-9d0e-1f2a3b4c5d47',
+        organizationId,
+        occurredAt: '2026-11-23T09:12:00Z',
+        plan: 'team',
+        version: 4,
+      });
+
+      expect(
+        store.tables.audit.filter(({ action }) => action === 'subscription.changed'),
+      ).toMatchObject([{ sourceFact: 'plan-changed', subscriptionEntitlementVersion: 4 }]);
+    }
+  });
+
+  it('skips a replayed v2 plan change that a release before this one recorded from v1 without its version', async () => {
+    const { organizationId, store } = await atelierNord();
+    // As an earlier release recorded it: no entitlement version.
+    store.tables.audit.push({
+      organizationId,
+      action: 'subscription.changed',
+      actor: { type: 'system', id: 'billing-service' },
+      target: null,
+      ipAddress: null,
+      details: { plan: 'team' },
+      occurredAt: '2026-11-21T14:08:00Z',
+      sourceEventId: '019a7005-6f7a-7b8c-9d0e-1f2a3b4c5d42',
+    });
+    const record = new RecordSubscriptionChange(store);
+    const planChange = {
+      actor: { type: 'system', id: 'billing-service' },
+      changes: ['plan-changed'],
+      scheduledSeatChange: null,
+    } as const;
+
+    await record.execute(
+      v2(organizationId, {
+        ...planChange,
+        occurredAt: '2026-11-21T14:08:00.5Z',
+        entitlementVersion: 1,
+      }),
+    );
+    // The same plan again, much later: another plan change, recorded.
+    await record.execute(
+      v2(organizationId, {
+        ...planChange,
+        eventId: '019a7005-6f7a-7b8c-9d0e-1f2a3b4c5d48',
+        occurredAt: '2026-11-21T14:20:00Z',
+        entitlementVersion: 3,
+      }),
+    );
+
+    expect(
+      store.tables.audit
+        .filter(({ action }) => action === 'subscription.changed')
+        .map(({ occurredAt }) => occurredAt),
+    ).toEqual(['2026-11-21T14:08:00Z', '2026-11-21T14:20:00Z']);
+  });
+
   it('records nothing for an event committed before the log started', async () => {
     const { organizationId, store } = await atelierNord();
     const before = store.tables.audit.length;

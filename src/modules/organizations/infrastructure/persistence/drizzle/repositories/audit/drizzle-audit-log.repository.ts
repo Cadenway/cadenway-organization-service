@@ -289,15 +289,15 @@ export class DrizzleAuditLogRepository implements AuditLogRepository {
   }
 
   /**
-   * Whether a `subscription.changed` entry from v1 carries the entitlement version and the plan,
-   * read through the category index of the organization (its billing entries).
+   * Whether a `subscription.changed` entry carries the entitlement version and the plan, read
+   * through the category index of the organization (its billing entries).
    *
    * @param {string} organizationId - The organization of the transaction.
-   * @param {number} entitlementVersion - The v1 `version`.
+   * @param {number} entitlementVersion - The entitlement version.
    * @param {string} plan - The plan.
    * @returns {Promise<boolean>} `true` when one does.
    */
-  public async hasSubscriptionChangeFromV1(
+  public async hasSubscriptionChange(
     organizationId: string,
     entitlementVersion: number,
     plan: string,
@@ -311,6 +311,39 @@ export class DrizzleAuditLogRepository implements AuditLogRepository {
           eq(auditEntries.category, 'billing'),
           eq(auditEntries.action, 'subscription.changed'),
           eq(auditEntries.subscriptionEntitlementVersion, entitlementVersion),
+          sql`${auditEntries.details} ->> 'plan' = ${plan}`,
+        ),
+      )
+      .limit(1);
+    return rows.length > 0;
+  }
+
+  /**
+   * Whether a `subscription.changed` entry without entitlement version carries the plan within
+   * the window around the instant, a range of the category index of the organization.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @param {string} plan - The plan.
+   * @param {string} occurredAt - The instant, as the event carries it.
+   * @param {number} windowSeconds - The half-width of the window.
+   * @returns {Promise<boolean>} `true` when one does.
+   */
+  public async hasUnversionedSubscriptionChange(
+    organizationId: string,
+    plan: string,
+    occurredAt: string,
+    windowSeconds: number,
+  ): Promise<boolean> {
+    const rows: { readonly id: string }[] = await this.db
+      .select({ id: auditEntries.id })
+      .from(auditEntries)
+      .where(
+        and(
+          eq(auditEntries.organizationId, organizationId),
+          eq(auditEntries.category, 'billing'),
+          sql`${auditEntries.occurredAt} between ${occurredAt}::timestamptz - make_interval(secs => ${windowSeconds}) and ${occurredAt}::timestamptz + make_interval(secs => ${windowSeconds})`,
+          eq(auditEntries.action, 'subscription.changed'),
+          sql`${auditEntries.subscriptionEntitlementVersion} is null`,
           sql`${auditEntries.details} ->> 'plan' = ${plan}`,
         ),
       )

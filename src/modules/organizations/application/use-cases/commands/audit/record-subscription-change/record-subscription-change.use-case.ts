@@ -1,4 +1,7 @@
-import { auditedSubscriptionChanges } from '../../../../../domain/policies/audit/subscription-audit.policy.js';
+import {
+  auditedSubscriptionChanges,
+  UNVERSIONED_PLAN_CHANGE_WINDOW_SECONDS,
+} from '../../../../../domain/policies/audit/subscription-audit.policy.js';
 import type { AuditedSubscriptionChange } from '../../../../../domain/policies/audit/subscription-audit.policy.js';
 import type { AuditDetails } from '../../../../models/audit/audit-details.model.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
@@ -16,8 +19,9 @@ import type { RecordSubscriptionChangeInput } from './record-subscription-change
  * The first v2 event handled for an organization keeps its entitlement version as the
  * organization's cutover point, after which `RecordBillingFact` records only the v1 events of a
  * lower version. Around the cutover a plan change can come through both versions: the
- * `subscription.changed` entry of a v2 event, and only that one, is skipped when an entry recorded
- * from v1 has the same entitlement version and plan. Both use cases decide under the lock of the
+ * `subscription.changed` entry of a v2 event, and only that one, is skipped when the same plan
+ * change is already recorded (`recordedFromV1`); it keeps its entitlement version, so a v1 event of
+ * the same change delivered later is skipped as well. Both use cases decide under the lock of the
  * organization's subscription entries. A fact committed before the log started records nothing.
  */
 export class RecordSubscriptionChange {
@@ -47,14 +51,8 @@ export class RecordSubscriptionChange {
           input.entitlementVersion,
         );
         for (const { change, action } of auditedSubscriptionChanges(input.changes)) {
-          if (
-            action === 'subscription.changed' &&
-            (await store.auditLog.hasSubscriptionChangeFromV1(
-              input.organizationId,
-              input.entitlementVersion,
-              input.plan,
-            ))
-          ) {
+          const planChange: boolean = action === 'subscription.changed';
+          if (planChange && (await this.recordedFromV1(store, input))) {
             continue;
           }
           await store.audit.record({
@@ -67,9 +65,40 @@ export class RecordSubscriptionChange {
             occurredAt: input.occurredAt,
             sourceEventId: input.eventId,
             sourceFact: change,
+            ...(planChange ? { subscriptionEntitlementVersion: input.entitlementVersion } : {}),
           });
         }
       },
+    );
+  }
+
+  /**
+   * Whether the plan change of the event was already recorded: an entry of the same entitlement
+   * version and plan, recorded from v1 or by an earlier delivery, or an entry of the same plan
+   * that a release before this one recorded from v1 without its entitlement version, within
+   * `UNVERSIONED_PLAN_CHANGE_WINDOW_SECONDS` of the event (a v2 event replayed from the stream
+   * once the switch is turned on).
+   *
+   * @param {OrganizationsStore} store - The transaction.
+   * @param {RecordSubscriptionChangeInput} input - The event.
+   * @returns {Promise<boolean>} `true` when recorded.
+   */
+  private async recordedFromV1(
+    store: OrganizationsStore,
+    input: RecordSubscriptionChangeInput,
+  ): Promise<boolean> {
+    return (
+      (await store.auditLog.hasSubscriptionChange(
+        input.organizationId,
+        input.entitlementVersion,
+        input.plan,
+      )) ||
+      (await store.auditLog.hasUnversionedSubscriptionChange(
+        input.organizationId,
+        input.plan,
+        input.occurredAt,
+        UNVERSIONED_PLAN_CHANGE_WINDOW_SECONDS,
+      ))
     );
   }
   // #endregion

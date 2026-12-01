@@ -1154,7 +1154,25 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           }
           return Promise.resolve();
         },
-        hasSubscriptionChangeFromV1: (
+        hasUnversionedSubscriptionChange: (
+          organizationId: string,
+          plan: string,
+          occurredAt: string,
+          windowSeconds: number,
+        ): Promise<boolean> =>
+          Promise.resolve(
+            tables.audit.some(
+              (entry: AuditEntryDraft) =>
+                entry.organizationId === organizationId &&
+                entry.action === 'subscription.changed' &&
+                entry.subscriptionEntitlementVersion === undefined &&
+                entry.details.plan === plan &&
+                entry.occurredAt !== undefined &&
+                Math.abs(Date.parse(entry.occurredAt) - Date.parse(occurredAt)) <=
+                  windowSeconds * 1_000,
+            ),
+          ),
+        hasSubscriptionChange: (
           organizationId: string,
           entitlementVersion: number,
           plan: string,

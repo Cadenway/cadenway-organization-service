@@ -1,5 +1,5 @@
 {
-  "id": "5d7c51ba-b193-427d-9956-fc268bc88a6a",
+  "id": "65d00bf2-d5bd-4295-8017-fce8013f2f97",
   "prevId": "22c6c6d0-054b-46cc-8e84-c37411917e35",
   "version": "7",
   "dialect": "postgresql",
@@ -410,21 +410,7 @@
         }
       },
       "indexes": {},
-      "foreignKeys": {
-        "subscription_audit_cutovers_organization_id_organizations_id_fk": {
-          "name": "subscription_audit_cutovers_organization_id_organizations_id_fk",
-          "tableFrom": "subscription_audit_cutovers",
-          "tableTo": "organizations",
-          "columnsFrom": [
-            "organization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {

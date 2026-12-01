@@ -42,11 +42,11 @@ describe('audit log of subscription.changed.v2', () => {
     return new Date(base + clock).toISOString();
   }
 
-  function v1(version: number, plan: string): SubscriptionChangedV1 {
+  function v1(version: number, plan: string, organizationId = atelierNord): SubscriptionChangedV1 {
     return subscriptionChangedV1Schema.parse({
       id: newId(),
       occurredAt: nextInstant(),
-      organizationId: atelierNord,
+      organizationId,
       actor: { type: 'system', id: 'billing-service' },
       version,
       plan,
@@ -105,12 +105,12 @@ describe('audit log of subscription.changed.v2', () => {
     await drained('record-subscription-change-v2', deliveredV2);
   }
 
-  /** The billing entries of Atelier Nord, oldest first, as the owner reads them. */
-  async function billingEntries(): Promise<readonly object[]> {
+  /** The billing entries of an organization, oldest first, as its owner reads them. */
+  async function billingEntries(organizationId = atelierNord): Promise<readonly object[]> {
     const response = await request(app.getHttpServer())
       .get('/internal/v1/audit-log')
       .query({ category: 'billing', limit: 100 })
-      .set('Authorization', await stack.bearer(camille.id, atelierNord));
+      .set('Authorization', await stack.bearer(camille.id, organizationId));
     expect(response.status).toBe(200);
     expect(ListAuditLogInternalResponse.parse(response.body)).toEqual(response.body);
     return (response.body as AuditEntryPage).items
@@ -220,6 +220,55 @@ describe('audit log of subscription.changed.v2', () => {
       },
       { action: 'subscription.changed', actor: 'Camille Martin', details: { plan: 'team' } },
     ]);
+  });
+
+  it('records each plan change once whichever version comes first, and never repeats one recorded before the upgrade', async () => {
+    const lumen = newId();
+    await stack.system(
+      `insert into organizations
+        (id, name, name_key, slug, default_language, team_size, primary_use, owner_user_id)
+       values ($1, 'Coopérative Lumen', 'cooperative lumen', 'cooperative-lumen', 'fr', '1-5', 'other', $2)`,
+      [lumen, camille.id],
+    );
+    await stack.system(
+      `insert into members (id, organization_id, user_id, role, joined_at)
+       values (uuidv7(), $1, $2, 'owner', now())`,
+      [lumen, camille.id],
+    );
+    // A plan change an earlier release recorded from v1, without its entitlement version.
+    const upgradedAt = nextInstant();
+    await stack.system(
+      `insert into audit_entries
+        (organization_id, occurred_at, category, action, actor_type, actor_id, details, source_event_id)
+       values ($1, $2, 'billing', 'subscription.changed', 'system', 'billing-service',
+               '{"plan": "team"}', $3)`,
+      [lumen, upgradedAt, newId()],
+    );
+    const planChange = (
+      entitlementVersion: number,
+      plan: string,
+      occurredAt: string = nextInstant(),
+    ): SubscriptionChangedV2 =>
+      v2({
+        organizationId: lumen,
+        occurredAt,
+        actor: { type: 'system', id: 'billing-service' },
+        changes: ['plan-changed'],
+        plan,
+        entitlementVersion,
+        scheduledSeatChange: null,
+      });
+
+    // The cutover point is 5; v2 then brings version 3 before its v1 event, then the replay of the
+    // change recorded before the upgrade.
+    await publishV2(planChange(5, 'enterprise'));
+    await publishV2(planChange(3, 'free'));
+    await publishV1(v1(3, 'free', lumen));
+    await publishV2(planChange(1, 'team', new Date(Date.parse(upgradedAt) + 500).toISOString()));
+
+    expect(
+      (await billingEntries(lumen)).map((entry) => (entry as { details: object }).details),
+    ).toEqual([{ plan: 'team' }, { plan: 'enterprise' }, { plan: 'free' }]);
   });
 
   it('dead-letters a v2 event whose actor is neither the owner nor Billing, recording nothing', async () => {

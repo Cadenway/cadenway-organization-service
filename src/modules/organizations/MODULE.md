@@ -325,7 +325,15 @@ a Team seat decrease below five applies; adds `subscription_audit_cutovers` and
 `audit_entries.subscription_entitlement_version`; and widens `audit_entries_action_check` with the
 actions of `subscription.changed.v2` (see Subscription changes in the audit log). Both checks are
 added `NOT VALID`: every existing row satisfies the former, narrower check, so no scan runs while
-the tables are locked; new rows are checked. Additive: the previous release writes nothing the new
+the tables are locked; new rows are checked. It first sets `lock_timeout` to 5 s and locks
+`organization_seat_entitlements` then `audit_entries`, the order the service's transactions reach
+them (the applied plan before an audit entry), so it never deadlocks halfway through with them, and
+touches no other existing table: `subscription_audit_cutovers` has no foreign key to
+`organizations`, which the creation of an organization writes before `audit_entries` (the
+deletion of an organization, a later phase, deletes its row as it deletes its audit entries). A
+lock wait past the timeout, or a deadlock all the same, rolls the migration transaction back whole;
+`src/migrate.ts` runs it again after 1, 2, 4 then 8 seconds and exits with `75` after the fifth
+attempt (`docs/development.md`, Migrations). Additive: the previous release writes nothing the new
 checks refuse and ignores the new column and table, and a rollback keeps them.
 
 ## API
@@ -1129,21 +1137,39 @@ actor `billing-service`: anything else is a dead letter.
 - **Per-organization cutover.** The first v2 event handled for an organization keeps its
   `entitlementVersion` in `subscription_audit_cutovers` (written once). While the switch is on,
   `RecordBillingFact` records a `subscription.changed` entry from v1 only without a cutover point
-  or for a v1 `version` lower than it. A v2 `subscription.changed` entry is skipped, and only it,
-  when an entry recorded from v1 has the same entitlement version (`audit_entries.subscription_entitlement_version`,
-  which every v1 entry of this release keeps, never answered) and the same plan. Both recordings
-  decide under the transaction advisory lock `organization-subscription-audit:<organization>`, so
-  the two consumers of one organization never interleave. The seat limit and the retention keep
-  coming from `subscription.changed.v1` (see Billing seat entitlement).
-- **Switch off.** `RecordBillingFact` ignores the cutover point and records every v1 plan change, so
-  turning the switch off loses no plan change (an entry may then repeat one v2 recorded).
-- **Rollout.** Enable the switch only once every replica runs this release: an earlier release
-  records v1 entries without their entitlement version and ignores the cutover, so a plan change
-  could then be recorded twice. `migrations/0020_billing_new_limits_and_subscription_audit.sql`
-  adds the nullable column, the table (`FORCE ROW LEVEL SECURITY` added by hand) and the new actions
-  to `audit_entries_action_check`, widened `NOT VALID` (every existing row satisfies the former
-  check). Additive: the previous release ignores the column and the table, and a rollback keeps
-  them; the entries of the new actions stay and an earlier release answers them as recorded.
+  or for a v1 `version` lower than it: v1 is also published for the seat changes v2 records as
+  `subscription.seats-changed`, so a v1 event at or above the cutover point would add a plan entry
+  for them, which the contract excludes. The cutover point alone cannot be replaced by a lookup.
+- **The same plan change, recorded once, in either order.** Every `subscription.changed` entry of
+  this release keeps its entitlement version (`audit_entries.subscription_entitlement_version`,
+  never answered), from v1 (`version`) or v2 (`entitlementVersion`). A v1 plan entry is skipped,
+  whatever the switch, when an entry of the same entitlement version and plan exists (v2 came
+  first). The v2 `subscription.changed` entry, and only it, is skipped when an entry of the same
+  entitlement version and plan exists (v1 came first), or when an entry of the same plan without
+  entitlement version, which a release before this one recorded from v1, occurred within 60 s of
+  the v2 event (`UNVERSIONED_PLAN_CHANGE_WINDOW_SECONDS`: Billing commits both versions of a change
+  in one transaction): the v2 events of the last seven days that `EVENTS` replays once the switch
+  is turned on never repeat the plan changes recorded before. Both recordings decide under the
+  transaction advisory lock `organization-subscription-audit:<organization>`, so the two consumers
+  of one organization never interleave. The seat limit and the retention keep coming from
+  `subscription.changed.v1` (see Billing seat entitlement).
+- **Switch off.** `RecordBillingFact` ignores the cutover point and records every v1 plan change
+  that v2 did not record. **Known gap**: a v1 plan change at or above the cutover point that was
+  skipped while the switch was on, whose v2 event the consumer had not handled when the switch was
+  turned off, is not recorded. Before turning the switch off, wait until
+  `organization-service__record-subscription-change-v2` has nothing pending
+  (`nats consumer info EVENTS organization-service__record-subscription-change-v2`: `num_pending`
+  and `num_ack_pending` at 0); a change committed after that reaches v1 only, and is recorded.
+- **Rollout.** **Turn the switch on, and off, on every replica at once** (one `deploy/compose.yaml`
+  value for the service), and only once every replica runs this release: a replica with the switch
+  off records v1 plan changes past the cutover point, and an earlier release records v1 entries
+  without their entitlement version (the 60 s match covers those) and ignores the cutover, so the
+  log could hold a plan entry for a seat change. `migrations/0020_billing_new_limits_and_subscription_audit.sql`
+  adds the nullable column, the table (`FORCE ROW LEVEL SECURITY` added by hand, no foreign key to
+  `organizations`: see Owned tables) and the new actions to `audit_entries_action_check`, widened
+  `NOT VALID` (every existing row satisfies the former check). Additive: the previous release
+  ignores the column and the table, and a rollback keeps them; the entries of the new actions stay
+  and an earlier release answers them as recorded.
 
 **NATS grants (cadenway-ops, before enabling the switch).** The `organization` user may create,
 read, pull from and acknowledge on `organization-service__record-subscription-change-v2`, by its
