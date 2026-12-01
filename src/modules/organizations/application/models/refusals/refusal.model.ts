@@ -34,5 +34,12 @@ export type Refusal =
   | { readonly reason: 'idempotency-key-reused' }
   | { readonly reason: 'idempotency-request-in-progress' }
   | { readonly reason: 'audit-export-row-limit-reached'; readonly maxRows: number }
+  | { readonly reason: 'invitation-link-not-found' }
+  | { readonly reason: 'invitation-link-expired'; readonly expiresAt: Date }
+  | {
+      readonly reason: 'invitation-link-email-domain-mismatch';
+      readonly allowedEmailDomain: string;
+    }
+  | { readonly reason: 'invitation-link-replay-superseded'; readonly invitationLinkId: string }
   | { readonly reason: 'user-not-found' }
   | { readonly reason: 'user-not-synchronized' };

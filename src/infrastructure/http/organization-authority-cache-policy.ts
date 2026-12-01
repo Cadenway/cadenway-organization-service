@@ -4,14 +4,15 @@ import type { NextFunction, Request, Response } from 'express';
 /**
  * Protects internal authority reads (the memberships of an account included), organization
  * profile reads, the read of an invitation in any state (whose status changes with time, without a
- * new version) and the audit log and its export from cached responses, refusals included: the
+ * new version), the audit log and its export, the invitation link (whose answers hold its token or
+ * depend on it) and the transfers of ownership from cached responses, refusals included: the
  * middleware runs before the guards and the validation.
  */
 export function installOrganizationAuthorityCachePolicy(
   app: Pick<NestExpressApplication, 'use'>,
 ): void {
   const path =
-    /^\/internal\/v1\/(?:organizations?|search-(?:organizations|membership)|billing-(?:organizations|memberships|active-seats)|quota-notification-recipients(?:\/lookup)?|automation-recipients\/check|audit-log(?:\/export)?|invitations\/[^/]+|users\/[^/]+\/(?:memberships|account-deletion-reservations\/[^/]+))\/?$/iu;
+    /^\/internal\/v1\/(?:organizations?|search-(?:organizations|membership)|billing-(?:organizations|memberships|active-seats)|quota-notification-recipients(?:\/lookup)?|automation-recipients\/check|audit-log(?:\/export)?|invitations\/[^/]+|organization\/(?:invitation-link(?:\/regenerate)?|ownership-transfer)|invitation-links\/inspection|users\/[^/]+\/(?:memberships|account-deletion-reservations\/[^/]+|invitation-links\/acceptance|ownership-transfers(?:\/[^/]+\/(?:accept|decline))?))\/?$/iu;
   app.use(path, (request: Request, response: Response, next: NextFunction): void => {
     response.setHeader('Cache-Control', 'private, no-store');
     if (request.method === 'GET' || request.method === 'HEAD') {

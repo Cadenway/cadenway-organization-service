@@ -47,12 +47,14 @@ export interface OrganizationEvents {
    * Method memberJoined
    *
    * @description
-   * Appends `member.joined.v1`; its actor is the account that joined.
+   * Appends `member.joined.v1`; its actor is the account that joined. A join with the invitation
+   * link carries `invitationLinkId`, never the token.
    *
    * @param {Member} member - The new membership.
+   * @param {string | undefined} invitationLinkId - The link used to join, for a join by link.
    * @returns {Promise<void>} Resolves once appended.
    */
-  memberJoined(member: Member): Promise<void>;
+  memberJoined(member: Member, invitationLinkId?: string): Promise<void>;
 
   /**
    * Method memberRoleChanged

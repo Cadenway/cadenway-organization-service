@@ -152,6 +152,26 @@ function shapeOf(refusal: Refusal): ProblemShape {
         code: 'audit-log.export-row-limit-reached',
         details: { maxRows: refusal.maxRows },
       };
+    case 'invitation-link-not-found':
+      return { status: 404, code: 'invitation-link.not-found' };
+    case 'invitation-link-expired':
+      return {
+        status: 409,
+        code: 'invitation-link.expired',
+        details: { expiresAt: refusal.expiresAt.toISOString() },
+      };
+    case 'invitation-link-email-domain-mismatch':
+      return {
+        status: 403,
+        code: 'invitation-link.email-domain-mismatch',
+        details: { allowedEmailDomain: refusal.allowedEmailDomain },
+      };
+    case 'invitation-link-replay-superseded':
+      return {
+        status: 409,
+        code: 'invitation-link.replay-superseded',
+        details: { invitationLinkId: refusal.invitationLinkId },
+      };
     case 'user-not-found':
       return { status: 404, code: 'user.not-found' };
     case 'user-not-synchronized':

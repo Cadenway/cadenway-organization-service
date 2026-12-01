@@ -143,6 +143,29 @@ export class Member {
   }
 
   /**
+   * Method joiningWithLink
+   *
+   * @description
+   * The membership of an account that joins with the invitation link of the organization, with
+   * the role of the link, at version 1 and without an invitation (`member.joined.v1` names the
+   * link instead).
+   *
+   * @param {string} organizationId - The organization of the link.
+   * @param {string} userId - The account that joins.
+   * @param {AssignableRole} role - The role of the link.
+   * @param {Date} now - When it joins.
+   * @returns {MemberDraft} The membership to store.
+   */
+  public static joiningWithLink(
+    organizationId: string,
+    userId: string,
+    role: AssignableRole,
+    now: Date,
+  ): MemberDraft {
+    return { organizationId, userId, role, invitationId: null, joinedAt: now, version: 1 };
+  }
+
+  /**
    * Method restore
    *
    * @description

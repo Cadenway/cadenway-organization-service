@@ -154,12 +154,14 @@ export class OutboxOrganizationEvents implements OrganizationEvents {
    * Method memberJoined
    *
    * @description
-   * Appends `member.joined.v1`; its actor is the account that joined.
+   * Appends `member.joined.v1`; its actor is the account that joined, and a join by link names the
+   * link in `invitationLinkId`.
    *
    * @param {Member} member - The new membership.
+   * @param {string | undefined} invitationLinkId - The link used to join, for a join by link.
    * @returns {Promise<void>} Resolves once appended.
    */
-  public async memberJoined(member: Member): Promise<void> {
+  public async memberJoined(member: Member, invitationLinkId?: string): Promise<void> {
     const state: MemberState = member.snapshot;
     await this.outbox.append(this.transaction, eventSchemas, 'member.joined.v1', {
       organizationId: state.organizationId,
@@ -169,6 +171,7 @@ export class OutboxOrganizationEvents implements OrganizationEvents {
       userId: state.userId,
       role: state.role,
       invitationId: state.invitationId,
+      ...(invitationLinkId === undefined ? {} : { invitationLinkId }),
     });
     this.onAppend();
   }

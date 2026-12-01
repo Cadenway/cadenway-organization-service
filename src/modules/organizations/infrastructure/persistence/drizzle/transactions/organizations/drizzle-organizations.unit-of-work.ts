@@ -11,6 +11,9 @@ import type { OrganizationsStore } from '../../../../../application/models/trans
 import type { UnitOfWorkOptions } from '../../../../../application/models/transactions/unit-of-work-options.model.js';
 import type { OrganizationsUnitOfWork } from '../../../../../application/ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import type { Invitation } from '../../../../../domain/aggregates/invitation/invitation.aggregate.js';
+import type { InvitationLink } from '../../../../../domain/aggregates/invitation-link/invitation-link.aggregate.js';
+import { DrizzleInvitationLinkRepository } from '../../repositories/invitation-links/drizzle-invitation-link.repository.js';
+import { DrizzleRequestReplayRepository } from '../../repositories/replays/drizzle-request-replay.repository.js';
 import { OutboxOrganizationEvents } from '../../../../messaging/outbox/organizations/outbox-organization-events.adapter.js';
 import { DrizzleAuditLogRepository } from '../../repositories/audit/drizzle-audit-log.repository.js';
 import { DrizzleAuditRecorder } from '../../repositories/audit/drizzle-audit-recorder.repository.js';
@@ -21,6 +24,7 @@ import { DrizzleInvitationEmailRepository } from '../../repositories/invitations
 import { DrizzleInvitationRepository } from '../../repositories/invitations/drizzle-invitation.repository.js';
 import { DrizzleMemberRepository } from '../../repositories/members/drizzle-member.repository.js';
 import { DrizzleOrganizationRepository } from '../../repositories/organizations/drizzle-organization.repository.js';
+import { isLockTimeout } from '../../mappers/postgres/lock-timeout.mapper.js';
 import {
   connectionLossOf,
   isLeaseRefusal,
@@ -200,6 +204,19 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
   }
 
   /**
+   * Method lockTimedOut
+   *
+   * @description
+   * Whether `error` carries the `55P03` of a lock wait the `lock_timeout` of the role ended.
+   *
+   * @param {unknown} error - What a unit of work rejected with.
+   * @returns {boolean} Whether a lock wait timed out.
+   */
+  public lockTimedOut(error: unknown): boolean {
+    return isLockTimeout(error);
+  }
+
+  /**
    * Method runInRequestOrganization
    *
    * @description
@@ -233,9 +250,49 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
     actorUserId: string,
     work: (store: OrganizationsStore) => Promise<TResult>,
   ): Promise<TResult> {
+    return this.runInStoredOrganization(invitation.snapshot.organizationId, actorUserId, work);
+  }
+
+  /**
+   * Method runInOrganizationOfLink
+   *
+   * @description
+   * Runs `work` in the tenant transaction of the organization of a located invitation link, for
+   * the actor of the request.
+   *
+   * @param {InvitationLink} link - The located link.
+   * @param {string} actorUserId - The verified actor of the request.
+   * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
+   * @returns {Promise<TResult>} What the work resolved with, once committed.
+   */
+  public runInOrganizationOfLink<TResult>(
+    link: InvitationLink,
+    actorUserId: string,
+    work: (store: OrganizationsStore) => Promise<TResult>,
+  ): Promise<TResult> {
+    return this.runInStoredOrganization(link.snapshot.organizationId, actorUserId, work);
+  }
+
+  /**
+   * Method runInStoredOrganization
+   *
+   * @description
+   * Runs `work` in the tenant transaction of an organization read from a stored row, never from
+   * the request, with the actor of the request and no role nor scope.
+   *
+   * @param {string} organizationId - The organization of the stored row.
+   * @param {string} actorUserId - The verified actor of the request.
+   * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
+   * @returns {Promise<TResult>} What the work resolved with, once committed.
+   */
+  private runInStoredOrganization<TResult>(
+    organizationId: string,
+    actorUserId: string,
+    work: (store: OrganizationsStore) => Promise<TResult>,
+  ): Promise<TResult> {
     return runWithOrganizationContext(
       {
-        organizationId: invitation.snapshot.organizationId,
+        organizationId,
         actor: { type: 'user', id: actorUserId },
         role: null,
         scopes: [],
@@ -312,6 +369,8 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
             directory: new DrizzleDirectoryRepository(transaction.db),
             audit: new DrizzleAuditRecorder(transaction.db),
             auditLog: new DrizzleAuditLogRepository(transaction.db),
+            invitationLinks: new DrizzleInvitationLinkRepository(transaction.db),
+            requestReplays: new DrizzleRequestReplayRepository(transaction.db),
             events: new OutboxOrganizationEvents(transaction, this.outbox, (): void => {
               appends.count += 1;
             }),

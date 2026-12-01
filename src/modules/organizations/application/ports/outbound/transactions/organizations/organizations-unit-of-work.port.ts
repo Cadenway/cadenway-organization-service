@@ -1,4 +1,5 @@
 import type { Invitation } from '../../../../../domain/aggregates/invitation/invitation.aggregate.js';
+import type { InvitationLink } from '../../../../../domain/aggregates/invitation-link/invitation-link.aggregate.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
 import type { UnitOfWorkOptions } from '../../../../models/transactions/unit-of-work-options.model.js';
 
@@ -49,6 +50,25 @@ export interface OrganizationsUnitOfWork {
   ): Promise<TResult>;
 
   /**
+   * Method runInOrganizationOfLink
+   *
+   * @description
+   * Runs `work` in the tenant transaction of the organization of an invitation link the digest of
+   * a token located, for the account that joins with it. Like `runInOrganizationOf`, it takes the
+   * stored link, never an id of the request; the work validates the link again under its lock.
+   *
+   * @param {InvitationLink} link - The located link.
+   * @param {string} actorUserId - The verified actor of the request.
+   * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
+   * @returns {Promise<TResult>} What the work resolved with, once committed.
+   */
+  runInOrganizationOfLink<TResult>(
+    link: InvitationLink,
+    actorUserId: string,
+    work: (store: OrganizationsStore) => Promise<TResult>,
+  ): Promise<TResult>;
+
+  /**
    * Method runAcrossOrganizations
    *
    * @description
@@ -81,5 +101,17 @@ export interface OrganizationsUnitOfWork {
    * @returns {'statement' | 'idle' | 'lease' | null} The timeout, or `null`.
    */
   timeoutOf(error: unknown): 'statement' | 'idle' | 'lease' | null;
+
+  /**
+   * Method lockTimedOut
+   *
+   * @description
+   * Whether a unit of work rejected because a lock it waited for was not granted within the lock
+   * timeout of the application role: another transaction holds it, and this one rolled back.
+   *
+   * @param {unknown} error - What a unit of work rejected with.
+   * @returns {boolean} Whether a lock wait timed out.
+   */
+  lockTimedOut(error: unknown): boolean;
   // #endregion
 }

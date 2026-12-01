@@ -20,7 +20,10 @@ P2c-2:
   two-step verification;
 - the audit log ("Journal d'audit"): the entries of the actions of this service, recorded in the
   transaction of the action, and of the facts of billing-service, kept 90 days or 2 years on
-  `enterprise`, read and exported as CSV by the owner and the admins.
+  `enterprise`, read and exported as CSV by the owner and the admins;
+- the reusable invitation link ("Lien d'invitation", B12a): at most one per organization, granting
+  `member` for 1, 7 or 30 days, optionally kept to one address domain, its token sealed at rest,
+  and the join with it.
 
 One module, five areas: the creation writes an organization, its owner and its invitations in one
 transaction, an acceptance writes an invitation and a membership, and the member list sorts and
@@ -28,8 +31,8 @@ searches by the names of the directory in one query, and every audited action re
 its own transaction; separate modules could not join their tables nor share those transactions. It does not own the current organization of a session, the personal API tokens or the
 copy of the memberships that introspection reads (identity-service), the scopes and the rate
 limit (api-gateway), nor the invitation email (notification-service, from `invitation.issued.v1`).
-Verified domains, auto-join, the reusable link, ownership transfer and deletion are later phases;
-the audit log already accepts their actions (see Audit log).
+Verified domains, auto-join, ownership transfer and deletion are later phases; the audit log
+already accepts their actions (see Audit log).
 
 ## Public entry points
 
@@ -55,6 +58,8 @@ providers of the module; no other module imports it.
 | `directory_users`                | `user_id`, the id identity-service gave the account                              | None: an account belongs to no organization, no policy |
 | `audit_entries`                  | `id` (UUID v7); one per (`organization_id`, `source_event_id`) of a fact         | `organization_id`, policy forced                       |
 | `audit_log_states`               | `id`, always 1: when the log started, where the purge resumes                    | None: it belongs to no organization, no policy         |
+| `invitation_links`               | `organization_id`, the slot; unique `link_id`, unique `token_digest`             | `organization_id`, policy forced                       |
+| `request_replays`                | (`organization_id`, `actor_user_id`, `operation`, `key_digest`)                  | `organization_id`, policy forced                       |
 
 Created by `migrations/0001_organizations_members_invitations.sql` and
 `migrations/0002_invitation_emails.sql`, with the `FORCE ROW LEVEL SECURITY` statements added by
@@ -269,6 +274,27 @@ transaction. Additive: the previous release never reads it, and a rollback keeps
 then miss the actions the previous release does not record). The foreign key to `organizations` is
 `no action`: the deletion of an organization, a later phase, deletes its entries first.
 
+`migrations/0017_invitation_links.sql` adds two tables, with their `FORCE ROW LEVEL SECURITY` added
+by hand:
+
+- `invitation_links`, the invitation link slot of an organization, created on its first use
+  (`insert … on conflict do nothing`), so no backfill and no change to the creation of an
+  organization: every write of the link and every acceptance lock it `FOR UPDATE` first. The
+  current link lives in the same row; a disabled slot keeps its row with every link column `null`
+  (a check ties them: all null, or all set but the domain). `link_id` comes from `uuidv7()` at each
+  creation and regeneration. The token is never stored in clear: `token_digest` is its
+  HMAC-SHA-256 (unique, the cross-organization lookup of the inspection and the acceptance),
+  `sealed_token` its AES-256-GCM encryption, opened only to answer the owner and the admins. Both
+  keys derive (HKDF-SHA-256) from `INVITATION_LINK_SECRET`.
+- `request_replays`, the records of the keyed writes whose retry must not run again: one per
+  organization, acting user, operation (`invitation-link.create`, `invitation-link.regenerate`,
+  `ownership-transfer.request`) and SHA-256 digest of the key, with the digest of the canonical
+  request, the id of the link or the transfer the answer named and the answer itself (sealed for
+  the link, since it holds the token). Live 24 hours on `clock_timestamp()` from its insert; the
+  system job `organization.purge-request-replays` deletes the expired ones every ten minutes.
+
+Additive: the previous release never reads them, and a rollback keeps them (see Invitation link).
+
 ## API
 
 From `openapi/internal/organization-service.yaml` of the installed `@cadenway/contracts`; issuer
@@ -333,34 +359,40 @@ values. Only a newer canonical Free snapshot of five seats and 2,000,000,000 byt
 the seat limit. This remains true if the consumer missed an intervening plan version. Existing
 members keep their access if the organization is over the reduced limit.
 
-| Route                                                      | Organization | Success                    | Refusals                                                                                                                                                  |
-| ---------------------------------------------------------- | ------------ | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /internal/v1/organizations`                          | None         | 201, `Location`, `ETag`    | 400, 404 `user.not-synchronized`, 409 `organization.slug-taken`, 422 `organization.slug-invalid` or `organization.slug-reserved`                          |
-| `GET /internal/v1/organizations`                           | None         | 200                        | 400                                                                                                                                                       |
-| `GET /internal/v1/organization`                            | Required     | 200, `ETag`                | 404 `organization.not-found`                                                                                                                              |
-| `PATCH /internal/v1/organization`                          | Required     | 200, `ETag`                | 400, 403 `organization.role-forbidden`, 404, 409 `organization.slug-taken`, 412 `request.version-mismatch`, 422 `organization.slug-reserved`              |
-| `POST /internal/v1/organization/logo/uploads`              | Required     | 201, `Location`            | 400, 403, 404, 409 key reuse, 422 unsupported declaration or size                                                                                         |
-| `GET /internal/v1/organization/logo/uploads/{uploadId}`    | Required     | 200                        | 400, 403, 404, 409 expired or superseded                                                                                                                  |
-| `PUT /internal/v1/organization/logo`                       | Required     | 204, `ETag`                | 400, 403, 404, 409 expired or superseded, 412 `request.version-mismatch`                                                                                  |
-| `DELETE /internal/v1/organization/logo`                    | Required     | 204, `ETag`                | 400, 403, 404, 412 `request.version-mismatch`                                                                                                             |
-| `GET /internal/v1/members`                                 | Required     | 200                        | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                      |
-| `QUERY /internal/v1/members`                               | Required     | 200                        | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                      |
-| `POST /internal/v1/member-names/lookup`                    | Required     | 200                        | 400, 404 `organization.not-found`                                                                                                                         |
-| `GET /internal/v1/members/{memberId}`                      | Required     | 200, `ETag`                | 400, 403, 404 `member.not-found`                                                                                                                          |
-| `PATCH /internal/v1/members/{memberId}`                    | Required     | 200, `ETag`                | 400, 403, 404, 412 `request.version-mismatch`, 422 `member.owner-protected`                                                                               |
-| `DELETE /internal/v1/members/{memberId}`                   | Required     | 204                        | 400, 403, 404, 422 `member.owner-protected`                                                                                                               |
-| `POST /internal/v1/invitations`                            | Required     | 200                        | 400, 403, 404 `organization.not-found`, 409 `idempotency.request-in-progress`, 422 `idempotency.key-reused`, 429 `invitation.daily-limit-reached`         |
-| `POST /internal/v1/invitation-batches`                     | Required     | 200                        | As above; 400 also without `Idempotency-Key`, which it requires; both, with a key, 429 `invitation.keyed-batch-limit-reached`                             |
-| `GET /internal/v1/invitations`                             | Required     | 200                        | 400, 403, 404                                                                                                                                             |
-| `GET /internal/v1/invitations/{invitationId}`              | Required     | 200, `no-store`, no tag    | 400, 403, 404 `invitation.not-found` or `organization.not-found`                                                                                          |
-| `DELETE /internal/v1/invitations/{invitationId}`           | Required     | 204                        | 400, 403, 404 `invitation.not-found`, 409 `invitation.answered`                                                                                           |
-| `POST /internal/v1/invitations/{invitationId}/resend`      | Required     | 200, `ETag`                | 400, 403, 404, 409 `invitation.revoked`, `invitation.answered`, 429 `invitation.resend-throttled`, `invitation.daily-limit-reached`                       |
-| `GET /internal/v1/users/{userId}/invitations`              | None         | 200                        | 400, 404 `user.not-found`                                                                                                                                 |
-| `GET /internal/v1/users/{userId}/memberships` (Realtime)   | None         | 200, `no-store`            | 400, 403 `auth.actor-not-allowed`, `auth.organization-not-allowed`, 503 `organization.unavailable`                                                        |
-| `POST /internal/v1/users/{userId}/invitations/{id}/accept` | None         | 200                        | 400, 403 `invitation.email-mismatch`, 404 `invitation.not-found`, `user.not-found`, 409 `invitation.revoked`, `invitation.answered`, `invitation.expired` |
-| `POST /internal/v1/users/{userId}/invitations/{id}/refuse` | None         | 204                        | As the acceptance                                                                                                                                         |
-| `GET /internal/v1/audit-log`                               | Required     | 200, `no-store`            | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                      |
-| `GET /internal/v1/audit-log/export`                        | Required     | 200 `text/csv`, `no-store` | 400, 403, 404, 422 `audit-log.export-row-limit-reached`                                                                                                   |
+| Route                                                          | Organization | Success                     | Refusals                                                                                                                                                                                                                    |
+| -------------------------------------------------------------- | ------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /internal/v1/organizations`                              | None         | 201, `Location`, `ETag`     | 400, 404 `user.not-synchronized`, 409 `organization.slug-taken`, 422 `organization.slug-invalid` or `organization.slug-reserved`                                                                                            |
+| `GET /internal/v1/organizations`                               | None         | 200                         | 400                                                                                                                                                                                                                         |
+| `GET /internal/v1/organization`                                | Required     | 200, `ETag`                 | 404 `organization.not-found`                                                                                                                                                                                                |
+| `PATCH /internal/v1/organization`                              | Required     | 200, `ETag`                 | 400, 403 `organization.role-forbidden`, 404, 409 `organization.slug-taken`, 412 `request.version-mismatch`, 422 `organization.slug-reserved`                                                                                |
+| `POST /internal/v1/organization/logo/uploads`                  | Required     | 201, `Location`             | 400, 403, 404, 409 key reuse, 422 unsupported declaration or size                                                                                                                                                           |
+| `GET /internal/v1/organization/logo/uploads/{uploadId}`        | Required     | 200                         | 400, 403, 404, 409 expired or superseded                                                                                                                                                                                    |
+| `PUT /internal/v1/organization/logo`                           | Required     | 204, `ETag`                 | 400, 403, 404, 409 expired or superseded, 412 `request.version-mismatch`                                                                                                                                                    |
+| `DELETE /internal/v1/organization/logo`                        | Required     | 204, `ETag`                 | 400, 403, 404, 412 `request.version-mismatch`                                                                                                                                                                               |
+| `GET /internal/v1/members`                                     | Required     | 200                         | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                                                                                        |
+| `QUERY /internal/v1/members`                                   | Required     | 200                         | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                                                                                        |
+| `POST /internal/v1/member-names/lookup`                        | Required     | 200                         | 400, 404 `organization.not-found`                                                                                                                                                                                           |
+| `GET /internal/v1/members/{memberId}`                          | Required     | 200, `ETag`                 | 400, 403, 404 `member.not-found`                                                                                                                                                                                            |
+| `PATCH /internal/v1/members/{memberId}`                        | Required     | 200, `ETag`                 | 400, 403, 404, 412 `request.version-mismatch`, 422 `member.owner-protected`                                                                                                                                                 |
+| `DELETE /internal/v1/members/{memberId}`                       | Required     | 204                         | 400, 403, 404, 422 `member.owner-protected`                                                                                                                                                                                 |
+| `POST /internal/v1/invitations`                                | Required     | 200                         | 400, 403, 404 `organization.not-found`, 409 `idempotency.request-in-progress`, 422 `idempotency.key-reused`, 429 `invitation.daily-limit-reached`                                                                           |
+| `POST /internal/v1/invitation-batches`                         | Required     | 200                         | As above; 400 also without `Idempotency-Key`, which it requires; both, with a key, 429 `invitation.keyed-batch-limit-reached`                                                                                               |
+| `GET /internal/v1/invitations`                                 | Required     | 200                         | 400, 403, 404                                                                                                                                                                                                               |
+| `GET /internal/v1/invitations/{invitationId}`                  | Required     | 200, `no-store`, no tag     | 400, 403, 404 `invitation.not-found` or `organization.not-found`                                                                                                                                                            |
+| `DELETE /internal/v1/invitations/{invitationId}`               | Required     | 204                         | 400, 403, 404 `invitation.not-found`, 409 `invitation.answered`                                                                                                                                                             |
+| `POST /internal/v1/invitations/{invitationId}/resend`          | Required     | 200, `ETag`                 | 400, 403, 404, 409 `invitation.revoked`, `invitation.answered`, 429 `invitation.resend-throttled`, `invitation.daily-limit-reached`                                                                                         |
+| `GET /internal/v1/users/{userId}/invitations`                  | None         | 200                         | 400, 404 `user.not-found`                                                                                                                                                                                                   |
+| `GET /internal/v1/users/{userId}/memberships` (Realtime)       | None         | 200, `no-store`             | 400, 403 `auth.actor-not-allowed`, `auth.organization-not-allowed`, 503 `organization.unavailable`                                                                                                                          |
+| `POST /internal/v1/users/{userId}/invitations/{id}/accept`     | None         | 200                         | 400, 403 `invitation.email-mismatch`, 404 `invitation.not-found`, `user.not-found`, 409 `invitation.revoked`, `invitation.answered`, `invitation.expired`                                                                   |
+| `POST /internal/v1/users/{userId}/invitations/{id}/refuse`     | None         | 204                         | As the acceptance                                                                                                                                                                                                           |
+| `GET /internal/v1/audit-log`                                   | Required     | 200, `no-store`             | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                                                                                        |
+| `GET /internal/v1/audit-log/export`                            | Required     | 200 `text/csv`, `no-store`  | 400, 403, 404, 422 `audit-log.export-row-limit-reached`                                                                                                                                                                     |
+| `GET /internal/v1/organization/invitation-link`                | Required     | 200, `no-store`             | 400, 403 `organization.role-forbidden`, 404 `invitation-link.not-found` or `organization.not-found`                                                                                                                         |
+| `POST /internal/v1/organization/invitation-link`               | Required     | 201, `Location`, `no-store` | 400 (`Idempotency-Key` required), 403, 404, 409 `invitation-link.replay-superseded` or `idempotency.request-in-progress`, 422 `idempotency.key-reused`                                                                      |
+| `DELETE /internal/v1/organization/invitation-link`             | Required     | 204                         | 400, 403, 404 `organization.not-found`                                                                                                                                                                                      |
+| `POST /internal/v1/organization/invitation-link/regenerate`    | Required     | 200, `no-store`             | As the creation; 404 `invitation-link.not-found` without a link                                                                                                                                                             |
+| `POST /internal/v1/invitation-links/inspection`                | None         | 200, `no-store`             | 400, 404 `invitation-link.not-found`, 409 `invitation-link.expired`; actor `anonymous` or `user`                                                                                                                            |
+| `POST /internal/v1/users/{userId}/invitation-links/acceptance` | None         | 200                         | 400, 403 `invitation-link.email-domain-mismatch`, 404 `invitation-link.not-found`, `user.not-synchronized`, `user.not-found`, 409 `invitation-link.expired`, `organization.seat-quota-exceeded`, 503 `upstream.unavailable` |
 
 `Member` carries `twoStepVerificationEnabled`, from the user directory, only when the actor is the
 owner or an admin: in the list, the reading of a member and the answer of a change of role (which
@@ -458,6 +490,65 @@ A previous release also answers `getInvitation` `404` (`invitation.not-found` is
 there, the route does not exist): the gateway exposes `GET /v1/invitations/{invitationId}` once
 this release runs in the environment.
 
+### Invitation link
+
+The invitation link routes (`@cadenway/contracts` 0.51.0, "Invitation link" and "Invitation link
+retries" of `openapi/internal/organization-service.yaml`) are served only on a replica with
+`INVITATION_LINK_SECRET` (32 bytes, base64url, the same on every replica): without it,
+`InvitationLinksServedGuard` answers the `404 http.not-found` of an unserved route before the
+validation, which the gateway answers `503 upstream.unavailable`, as for a release without them.
+The key cannot change without making every current link unknown (its digest) and unreadable (its
+sealed token): a rotation means the owners create their links again.
+
+- **Reading** (`GetInvitationLink`): the owner and the admins, the link expired or not, its token
+  opened, `createdBy.name` read from the directory (`null` for a deleted account).
+- **Creation and regeneration** (`rotateInvitationLink`), in the order of "Invitation link
+  retries": the actor's directory entry for the audit names, then the actor's active membership in
+  share mode and its owner or admin role (`403`, or `404 organization.not-found`), so a request
+  whose authorization no longer holds answers as a fresh one would; then the lock of the slot;
+  under it the live record of the key: another canonical request (`[role, validityDays,
+allowedEmailDomain]` for a creation, `{}` for a regeneration) answers `422 idempotency.key-reused`,
+  a record whose link is still the current one replays its sealed answer byte for byte (`201` or
+  `200`, its token included), any other `409 invitation-link.replay-superseded` with
+  `details.invitationLinkId`. A fresh request writes the new link (a new id and token, the previous
+  token ends in the same statement), its audit entry and its replay record in one transaction. A
+  retry of a key still running waits for the original on the slot lock, then replays; a wait that
+  reaches the `lock_timeout` of the role (5 s) answers `409 idempotency.request-in-progress`
+  (`OrganizationsUnitOfWork.lockTimedOut`). Only a `201` or `200` is recorded.
+- **Disabling**: the same authorization, then the slot lock; a slot already empty records nothing.
+- **Inspection** (`InspectInvitationLink`): a token that is not 22 to 64 characters of
+  `[A-Za-z0-9_-]` answers `404` without a lookup; otherwise its digest is looked up in one read-only
+  system transaction, then the link must work (`409 invitation-link.expired` with
+  `details.expiresAt`) before the organization is read (`memberCount` counts the seats).
+- **Acceptance** (`AcceptInvitationLink`): the account of the path, the form of the token and the
+  digest lookup (a read-only system transaction that only locates the organization), then, when
+  the link is kept to a domain, the current verified address from Identity, outside any
+  transaction (`503 upstream.unavailable` when it cannot answer). In the tenant transaction of that
+  organization (`runInOrganizationOfLink`, built from the located row): the actor's directory entry
+  in share mode first and the account-deletion fence (`404 invitation-link.not-found` for a reserved
+  account, as an invitation answers `invitation.not-found`); the slot lock, under which the current
+  link must be the one located (`404` once disabled, replaced or regenerated), working (`409`) and
+  open to the domain of the address, compared without regard to case, subdomains excluded (`403
+invitation-link.email-domain-mismatch` with `details.allowedEmailDomain`, also without an
+  address); an active member gets `200` with that membership and nothing changes; an actor missing
+  from the directory answers `404 user.not-synchronized`; with seat admission on, a seat must
+  remain under the seat admission lock (`409 organization.seat-quota-exceeded`). The membership
+  (`invitation_id` null), `member.joined.v1` with `invitationId: null` and `invitationLinkId`, and
+  the `member.joined` audit entry commit together. A person removed earlier joins again with a new
+  membership.
+- **Never logged, never in an event or the audit log**: the token. The audit log names the link by
+  its id; the replay record of a rotation is sealed like the token.
+
+Rollout: additive, no flag beyond the key. Configure `INVITATION_LINK_SECRET` in cadenway-ops
+(`ORGANIZATION_INVITATION_LINK_SECRET` of `deploy/compose.yaml`) on every replica at once; the
+gateway (Cadenway/cadenway-api-gateway#66) already answers `503` while it is not served. Rolling
+back below this release keeps both tables; the previous release answers the routes `404`
+(`503` at the gateway), and its replicas leave the persisted schedule of
+`organization.purge-request-replays` without a worker, which an operator may remove as
+`organization_migrator`:
+`DELETE FROM pgboss.schedule WHERE name = 'organization.purge-request-replays';`. Records the
+purge did not reach then keep their sealed answers until this release runs again.
+
 ### Audit log
 
 `GET /internal/v1/audit-log` (`listAuditLogInternal`, `@cadenway/contracts` 0.51.0) answers a page
@@ -507,16 +598,19 @@ reduced to `[a-z0-9-]`. Both routes, refusals included, answer `Cache-Control: p
 (`application/ports/outbound/persistence/audit/`), in the transaction of the action, next to its
 event when it has one:
 
-| Action                      | Recorded by                                                             | Target, details                        |
-| --------------------------- | ----------------------------------------------------------------------- | -------------------------------------- |
-| `organization.created`      | `CreateOrganization` (system transaction of the creation)               | The organization                       |
-| `organization.updated`      | `UpdateOrganization`, when something moved                              | The organization, `changed`            |
-| `organization.logo-changed` | `PublishOrganizationLogo`, `RemoveOrganizationLogo`, when it moved      | The organization                       |
-| `member.joined`             | `CreateOrganization` (the owner), `AcceptInvitation` (a new member)     | The membership, `role`                 |
-| `member.role-changed`       | `ChangeMemberRole`, when the role moved                                 | The membership, `role`, `previousRole` |
-| `member.removed`            | `RemoveMember`; `RemoveDeletedUser` as `organization-service`           | The membership, `role` it had          |
-| `invitation.issued`         | `CreateOrganization`, `InviteMembers` (both routes), `ResendInvitation` | The invitation and its address, `role` |
-| `invitation.revoked`        | `RevokeInvitation`, when it was pending (it publishes nothing)          | The invitation and its address         |
+| Action                        | Recorded by                                                                                 | Target, details                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `organization.created`        | `CreateOrganization` (system transaction of the creation)                                   | The organization                                             |
+| `organization.updated`        | `UpdateOrganization`, when something moved                                                  | The organization, `changed`                                  |
+| `organization.logo-changed`   | `PublishOrganizationLogo`, `RemoveOrganizationLogo`, when it moved                          | The organization                                             |
+| `member.joined`               | `CreateOrganization` (the owner), `AcceptInvitation`, `AcceptInvitationLink` (a new member) | The membership, `role`                                       |
+| `member.role-changed`         | `ChangeMemberRole`, when the role moved                                                     | The membership, `role`, `previousRole`                       |
+| `member.removed`              | `RemoveMember`; `RemoveDeletedUser` as `organization-service`                               | The membership, `role` it had                                |
+| `invitation.issued`           | `CreateOrganization`, `InviteMembers` (both routes), `ResendInvitation`                     | The invitation and its address, `role`                       |
+| `invitation.revoked`          | `RevokeInvitation`, when it was pending (it publishes nothing)                              | The invitation and its address                               |
+| `invitation-link.created`     | `CreateInvitationLink`, not on a replay (it publishes nothing)                              | The link by id, `role`, `validityDays`, `allowedEmailDomain` |
+| `invitation-link.regenerated` | `RegenerateInvitationLink`, not on a replay                                                 | The link by id (the new one)                                 |
+| `invitation-link.disabled`    | `DisableInvitationLink`, when there was a link                                              | The link by id                                               |
 
 The recorder reads the actor's name and a member target's name from the user directory and an
 organization's name from the organization, in the transaction, so they are the names the action
@@ -535,8 +629,8 @@ table), so the forgetting finds it whatever the spelling of the token or of the 
 of this service is dated by `clock_timestamp()` at its insert, after the locks of its change, not
 by the start of its transaction: two changes that serialize keep the order in which they took
 effect. A replayed keyed batch, a role kept, a patch that moves nothing and a second
-revocation record nothing. The invitation link and the transfer of ownership, later phases, record
-their actions through the same port.
+revocation record nothing; so do a replayed rotation of the invitation link and a second disabling.
+The transfer of ownership, a later phase, records its actions through the same port.
 
 **Client address.** The controllers of the recorded routes pass `toClientAddress(request)`: the
 `X-Forwarded-For` the gateway sends, read only from a verified token of the issuer `api-gateway`,
@@ -634,16 +728,16 @@ schedules may stay without a worker until this release runs again.
 All appended to the outbox in the transaction of the change, with the organization of the change
 and the version of the aggregate after it; none is restricted.
 
-| Event                                   | When                                                             | Actor                    | Version           |
-| --------------------------------------- | ---------------------------------------------------------------- | ------------------------ | ----------------- |
-| `organization.created.v1`               | An organization is created                                       | The creator, its owner   | 1                 |
-| `organization.updated.v1`               | A patch of the organization moves something (`changed`)          | The owner or the admin   | Organization's    |
-| `organization.logo-changed.v1`          | The active logo reference is set, replaced or removed            | The owner or the admin   | Logo generation   |
-| `organization.logo-upload-abandoned.v1` | An unusable pending reservation becomes terminal                 | Organization service     | 1                 |
-| `member.joined.v1`                      | The owner at the creation; an account that accepts an invitation | The account that joined  | 1                 |
-| `member.role-changed.v1`                | A member gets another role                                       | The owner or the admin   | Membership's (2+) |
-| `member.removed.v1`                     | A member is removed, or an account is deleted; its last event    | Owner, admin or system   | Membership's (2+) |
-| `invitation.issued.v1`                  | An invitation is created (batch or creation form) or resent      | The sender, also inviter | Invitation's      |
+| Event                                   | When                                                                                                         | Actor                    | Version           |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------ | ----------------- |
+| `organization.created.v1`               | An organization is created                                                                                   | The creator, its owner   | 1                 |
+| `organization.updated.v1`               | A patch of the organization moves something (`changed`)                                                      | The owner or the admin   | Organization's    |
+| `organization.logo-changed.v1`          | The active logo reference is set, replaced or removed                                                        | The owner or the admin   | Logo generation   |
+| `organization.logo-upload-abandoned.v1` | An unusable pending reservation becomes terminal                                                             | Organization service     | 1                 |
+| `member.joined.v1`                      | The owner at the creation; an account that accepts an invitation or joins with the link (`invitationLinkId`) | The account that joined  | 1                 |
+| `member.role-changed.v1`                | A member gets another role                                                                                   | The owner or the admin   | Membership's (2+) |
+| `member.removed.v1`                     | A member is removed, or an account is deleted; its last event                                                | Owner, admin or system   | Membership's (2+) |
+| `invitation.issued.v1`                  | An invitation is created (batch or creation form) or resent                                                  | The sender, also inviter | Invitation's      |
 
 Revoking and refusing emit nothing; a patch or a role change that moves nothing emits nothing.
 The removals of a deleted account carry the actor `{ type: 'system', id: 'organization-service' }`
@@ -1138,6 +1232,16 @@ with the kit's transaction runners:
   bounded `update` each. Every
   audited use case holds the directory entries of the accounts it names first, in share mode.
 
+- Invitation link: every write (creation, regeneration, disabling) runs in the tenant transaction
+  of the token and takes, in this order, the actor's directory entry (share), the actor's active
+  membership (share), then the slot of the organization (`FOR UPDATE`); the acceptance runs in the
+  tenant transaction of the located organization and takes the actor's directory entry (share),
+  the slot, then the seat admission lock when it is on, before it inserts the membership. A role
+  change or a removal never takes the slot, so no lock order is reversed. The inspection and the
+  digest lookup of the acceptance are read-only system transactions filtered on the digest (a
+  bounded exception of decision 9), and the purge of the replay records system transactions of at
+  most 500 deletes each (`for update skip locked`), 20 per run.
+
 Any failure rolls back the business rows, the audit entries and the outbox rows together
 (`tests/organizations.int-spec.ts` proves it on the creation).
 
@@ -1387,6 +1491,20 @@ Any failure rolls back the business rows, the audit entries and the outbox rows 
     encoding with the backpressure of the response, rather than streaming from the database, so no
     pooled connection waits on the download of a client;
   - an `X-Forwarded-For` that is not exactly one address records `null` rather than a part of it.
+- The invitation link (B12a, `@cadenway/contracts` 0.51.0):
+  - the token is kept sealed (AES-256-GCM) rather than hashed only, because the contract lets the
+    owner and the admins copy it again; it is found by a keyed digest (HMAC-SHA-256), so a database
+    read alone neither reveals a token nor lets one be checked without the key;
+  - the replay of a keyed rotation relies on the slot lock the rotation takes anyway, not on a
+    leased reservation as the invitation batches do: a rotation is one short transaction without
+    external calls, so a retry waits for it and replays, and a wait past the lock timeout answers
+    `409 idempotency.request-in-progress`, the code the contract gives a key still running;
+  - the records of the link and of the transfers share `request_replays`, scoped by operation, and
+    keep the answer itself rather than rebuilding it, as the contract asks for the original body;
+  - the slot row is created on first use rather than backfilled, so organizations created by any
+    release have one as soon as a write or an acceptance needs it;
+  - the routes are served only with `INVITATION_LINK_SECRET`, since a replica without it could
+    neither issue nor recognize a token; no other switch: the gateway already relays them.
 - One module, not four: see Purpose.
 - `organizations` carries its policy on `id` with the predicate of the kit, since its row is the
   organization; the other tenant tables use `organizationPolicy()`.

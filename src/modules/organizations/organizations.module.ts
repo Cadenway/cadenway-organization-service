@@ -44,7 +44,13 @@ import { updateOrganizationProvider } from './composition/providers/use-cases/or
 import { getSearchMembershipProvider } from './composition/providers/use-cases/search/get-search-membership.provider.js';
 import { listSearchOrganizationsProvider } from './composition/providers/use-cases/search/list-search-organizations.provider.js';
 import { searchOrganizationCursorProvider } from './composition/providers/use-cases/search/search-organization-cursor.provider.js';
+import { invitationLinkProviders } from './composition/providers/use-cases/invitation-links/invitation-link.provider.js';
 import { AuditLogController } from './presentation/http/controllers/audit/audit-log.controller.js';
+import {
+  InvitationLinkAcceptanceController,
+  InvitationLinkInspectionController,
+} from './presentation/http/controllers/invitation-links/invitation-link-joins.controller.js';
+import { InvitationLinkController } from './presentation/http/controllers/invitation-links/invitation-link.controller.js';
 import { BillingAuthorityController } from './presentation/http/controllers/billing/billing-authority.controller.js';
 import { AutomationRecipientController } from './presentation/http/controllers/automation/automation-recipient.controller.js';
 import { QuotaNotificationRecipientsController } from './presentation/http/controllers/billing/quota-notification-recipients.controller.js';
@@ -91,10 +97,14 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
     BillingAuthorityController,
     QuotaNotificationRecipientsController,
     AuditLogController,
+    InvitationLinkController,
+    InvitationLinkInspectionController,
+    InvitationLinkAcceptanceController,
   ],
   providers: [
     unitOfWorkProvider,
     clockProvider,
+    ...invitationLinkProviders,
     ...organizationLogoProviders,
     ...billingAuthorityProviders,
     applySeatEntitlementProvider,

@@ -13,6 +13,9 @@ export const PURGE_AUDIT_ENTRIES_QUEUE: string = 'organization.purge-audit-entri
 /** System-only queue that clears the names deleted accounts still carry in the audit log. */
 export const FORGET_DELETED_ACCOUNTS_QUEUE: string = 'organization.forget-deleted-accounts';
 
+/** System-only queue that deletes the expired replay records of the invitation link and transfers. */
+export const PURGE_REQUEST_REPLAYS_QUEUE: string = 'organization.purge-request-replays';
+
 /** Shared by the migrator and the running scheduler and worker. */
 export const jobQueues: readonly JobQueueDeclaration[] = [
   {
@@ -30,5 +33,9 @@ export const jobQueues: readonly JobQueueDeclaration[] = [
   {
     name: FORGET_DELETED_ACCOUNTS_QUEUE,
     expireInSeconds: 300,
+  },
+  {
+    name: PURGE_REQUEST_REPLAYS_QUEUE,
+    expireInSeconds: 120,
   },
 ];
