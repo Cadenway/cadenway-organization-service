@@ -68,6 +68,7 @@ const platformTables = [
 /** The tables of the organizations module, as its schemas name them. */
 const businessTables = [
   'audit_entries',
+  'audit_log_starts',
   'directory_users',
   'invitation_batch_replays',
   'invitation_emails',
@@ -404,6 +405,7 @@ describe('organization-service wiring', () => {
 
     expect(tables.rows).toEqual([
       { relname: 'audit_entries', relrowsecurity: true, relforcerowsecurity: true },
+      { relname: 'audit_log_starts', relrowsecurity: false, relforcerowsecurity: false },
       { relname: 'directory_users', relrowsecurity: false, relforcerowsecurity: false },
       { relname: 'event_versions', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'idempotency_keys', relrowsecurity: true, relforcerowsecurity: true },

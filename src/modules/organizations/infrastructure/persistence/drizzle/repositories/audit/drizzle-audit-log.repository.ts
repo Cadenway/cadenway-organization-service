@@ -9,6 +9,8 @@ import type { AuditLogRepository } from '../../../../../application/ports/outbou
 import type { AuditEntryView } from '../../../../../application/projections/audit/audit-entry-view.projection.js';
 import { toPage } from '../../mappers/pagination/page.mapper.js';
 import { auditEntries } from '../../schemas/audit/audit-entry.schema.js';
+import { auditLogStarts } from '../../schemas/audit/audit-log-start.schema.js';
+import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
 
 /** A row of a page, with its exact sort key. */
 interface AuditEntryRow {
@@ -57,6 +59,45 @@ interface AuditEntryRow {
  * pages.
  */
 const OCCURRED_KEY: SQL<string> = sql<string>`to_char(${auditEntries.occurredAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+/**
+ * Whether the directory holds an account as deleted, by its id; a probe of its primary key.
+ *
+ * @param {SQL} userId - The account id, a `uuid`.
+ * @returns {SQL<boolean>} The condition.
+ */
+function deletedAccount(userId: SQL): SQL<boolean> {
+  return sql<boolean>`exists (select 1 from ${directoryUsers} d where d.user_id = ${userId} and d.deleted)`;
+}
+
+/**
+ * The name of the actor as answered: the stored one, except for an account the directory holds as
+ * deleted, hidden at once even before `user.deleted.v1` or the hourly reconciliation clears it (a
+ * deletion applied by a release without the audit log). The nested `case` guards the cast: only a
+ * user actor holds an account id.
+ */
+const ACTOR_NAME: SQL<string | null> = sql<string | null>`case
+  when ${auditEntries.actorType} <> 'user' or ${auditEntries.actorName} is null
+    then ${auditEntries.actorName}
+  when ${deletedAccount(sql`${auditEntries.actorId}::uuid`)} then null
+  else ${auditEntries.actorName}
+end`;
+
+/** The label of a member target as answered, hidden for a deleted account as `ACTOR_NAME`. */
+const TARGET_LABEL: SQL<string | null> = sql<string | null>`case
+  when ${auditEntries.targetUserId} is null or ${auditEntries.targetLabel} is null
+    then ${auditEntries.targetLabel}
+  when ${deletedAccount(sql`${auditEntries.targetUserId}`)} then null
+  else ${auditEntries.targetLabel}
+end`;
+
+/** The details as answered, `previousOwnerName` hidden for a deleted account as `ACTOR_NAME`. */
+const DETAILS: SQL = sql`case
+  when not ${auditEntries.details} ? 'previousOwnerUserId' then ${auditEntries.details}
+  when ${deletedAccount(sql`(${auditEntries.details} ->> 'previousOwnerUserId')::uuid`)}
+    then jsonb_set(${auditEntries.details}, '{previousOwnerName}', 'null'::jsonb)
+  else ${auditEntries.details}
+end`;
 
 /**
  * The instant of an entry as the contract answers it: UTC, to the microsecond, without the
@@ -130,12 +171,12 @@ export class DrizzleAuditLogRepository implements AuditLogRepository {
         action: auditEntries.action,
         actorType: auditEntries.actorType,
         actorId: auditEntries.actorId,
-        actorName: auditEntries.actorName,
+        actorName: ACTOR_NAME,
         targetType: auditEntries.targetType,
         targetId: auditEntries.targetId,
-        targetLabel: auditEntries.targetLabel,
+        targetLabel: TARGET_LABEL,
         ipAddress: auditEntries.ipAddress,
-        details: auditEntries.details,
+        details: DETAILS,
       })
       .from(auditEntries)
       .where(
@@ -166,13 +207,33 @@ export class DrizzleAuditLogRepository implements AuditLogRepository {
   }
 
   /**
+   * When the audit log started, from its single row.
+   *
+   * @returns {Promise<Date>} The instant.
+   * @throws {Error} When the migration that writes the row did not run.
+   */
+  public async startedAt(): Promise<Date> {
+    const rows: { readonly startedAt: Date }[] = await this.db
+      .select({ startedAt: auditLogStarts.startedAt })
+      .from(auditLogStarts)
+      .limit(1);
+    const start: Date | undefined = rows[0]?.startedAt;
+    if (start === undefined) {
+      throw new Error('The audit log has no start: migration 0016 did not run.');
+    }
+    return start;
+  }
+
+  /**
    * Clears the name of a deleted account from the entries of every organization, in one
    * statement over the three partial indexes that find them; the ids stay.
    *
    * @param {string} userId - The deleted account.
    * @returns {Promise<number>} How many entries changed.
    */
-  public async forgetAccount(userId: string): Promise<number> {
+  public async forgetAccount(accountId: string): Promise<number> {
+    // The log keeps account ids lower-cased, the spelling of a `uuid`.
+    const userId: string = accountId.toLowerCase();
     const rows: { readonly id: string }[] = await this.db
       .update(auditEntries)
       .set({

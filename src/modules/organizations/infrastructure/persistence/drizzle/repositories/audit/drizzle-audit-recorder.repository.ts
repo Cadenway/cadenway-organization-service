@@ -1,5 +1,5 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 
 import type { AuditDetails } from '../../../../../application/models/audit/audit-details.model.js';
 import type { AuditEntryDraft } from '../../../../../application/models/audit/audit-entry-draft.model.js';
@@ -67,7 +67,11 @@ export class DrizzleAuditRecorder implements AuditRecorder {
 
   /**
    * Records one entry; a fact already recorded under its `sourceEventId` in the organization is
-   * ignored by the unique index (`on conflict do nothing`).
+   * ignored by the unique index (`on conflict do nothing`). Every account id is stored lower-cased,
+   * the spelling PostgreSQL gives a `uuid`, so the forgetting of an account finds it whatever the
+   * spelling of the token or the event (checked by the table). An action of this service is dated by
+   * `clock_timestamp()` at the insert, after the locks of its change, so serialized changes keep the
+   * order in which they took effect; a fact of another service keeps its own `occurredAt`.
    *
    * @param {AuditEntryDraft} entry - The entry.
    * @returns {Promise<void>} Resolves once written.
@@ -80,11 +84,11 @@ export class DrizzleAuditRecorder implements AuditRecorder {
       .insert(auditEntries)
       .values({
         organizationId: entry.organizationId,
-        ...(entry.occurredAt === undefined ? {} : { occurredAt: entry.occurredAt }),
+        occurredAt: entry.occurredAt ?? sql<Date>`clock_timestamp()`,
         category: categoryOf(entry.action),
         action: entry.action,
         actorType: entry.actor.type,
-        actorId: entry.actor.id,
+        actorId: entry.actor.type === 'user' ? entry.actor.id.toLowerCase() : entry.actor.id,
         actorName,
         ...target,
         ipAddress: entry.ipAddress,
@@ -130,7 +134,7 @@ export class DrizzleAuditRecorder implements AuditRecorder {
           .limit(1);
         return {
           targetType: 'organization',
-          targetId: target.id,
+          targetId: target.id.toLowerCase(),
           targetLabel: rows[0]?.name ?? null,
           targetUserId: null,
         };
@@ -144,7 +148,7 @@ export class DrizzleAuditRecorder implements AuditRecorder {
         const userId: string | null = rows[0]?.userId ?? null;
         return {
           targetType: 'member',
-          targetId: target.id,
+          targetId: target.id.toLowerCase(),
           targetLabel: userId === null ? null : await this.nameOf(userId),
           targetUserId: userId,
         };
@@ -152,14 +156,14 @@ export class DrizzleAuditRecorder implements AuditRecorder {
       case 'invitation':
         return {
           targetType: 'invitation',
-          targetId: target.id,
+          targetId: target.id.toLowerCase(),
           targetLabel: target.email,
           targetUserId: null,
         };
       case 'invitation-link':
         return {
           targetType: 'invitation-link',
-          targetId: target.id,
+          targetId: target.id.toLowerCase(),
           targetLabel: null,
           targetUserId: null,
         };
@@ -184,7 +188,11 @@ export class DrizzleAuditRecorder implements AuditRecorder {
     if (details.previousOwnerUserId === undefined) {
       return { ...details };
     }
-    return { ...details, previousOwnerName: await this.nameOf(details.previousOwnerUserId) };
+    return {
+      ...details,
+      previousOwnerUserId: details.previousOwnerUserId.toLowerCase(),
+      previousOwnerName: await this.nameOf(details.previousOwnerUserId),
+    };
   }
   // #endregion
 }

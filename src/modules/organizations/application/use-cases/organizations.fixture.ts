@@ -1000,6 +1000,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
       },
       auditLog: {
         page: (): Promise<Page<AuditEntryView>> => Promise.resolve({ items: [], next: null }),
+        startedAt: (): Promise<Date> => Promise.resolve(new Date('2026-01-01T00:00:00Z')),
         forgetAccount: (userId: string): Promise<number> => {
           tables.forgottenAccounts.push(userId);
           return Promise.resolve(0);

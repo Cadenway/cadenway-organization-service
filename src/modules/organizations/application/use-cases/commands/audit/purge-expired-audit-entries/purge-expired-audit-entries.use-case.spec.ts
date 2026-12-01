@@ -8,7 +8,12 @@ import {
   PurgeExpiredAuditEntries,
 } from './purge-expired-audit-entries.use-case.js';
 
-const RULE = { standardDays: 90, extendedPlan: 'enterprise', extendedDays: 730 };
+const RULE = {
+  standardDays: 90,
+  extendedPlan: 'enterprise',
+  extendedDays: 730,
+  unconfirmedDays: 730,
+};
 
 /** A port whose due organizations and deletions the spec chooses, with its mocks. */
 function port(organizations: readonly string[], deletions: (organizationId: string) => number) {

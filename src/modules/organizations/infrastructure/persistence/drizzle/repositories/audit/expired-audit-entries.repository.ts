@@ -6,15 +6,17 @@ import type { ExpiredAuditEntries } from '../../../../../application/ports/outbo
 import { auditEntries } from '../../schemas/audit/audit-entry.schema.js';
 import { organizationSeatEntitlements } from '../../schemas/billing/organization-seat-entitlement.schema.js';
 import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
+import { organizations } from '../../schemas/organizations/organization.schema.js';
 import { seatAdmissionLock } from '../../transactions/billing/seat-admission-lock.transaction.js';
 
 /**
  * `ExpiredAuditEntries` in system transactions, the bounded exception of the maintenance of the
  * audit log, one statement or one locked step each:
  *
- * - the due organizations start from the Billing projection, so an organization without a
- *   confirmed plan is never considered, and probe the oldest entry of each on
- *   `audit_entries_organization_occurred_index`: one index probe per organization with a plan;
+ * - the due organizations are every organization, the Billing projection joined for its plan (the
+ *   longest retention without one), each probing its oldest entry on
+ *   `audit_entries_organization_occurred_index`: one index probe per organization, and every
+ *   organization that holds an entry is found (`audit_entries.organization_id` references it);
  * - a deletion takes the seat admission lock of its organization, reads the plan again under it and
  *   deletes the oldest expired entries by primary key, chosen once in a materialized CTE, since a
  *   `limit` inside an `in (subquery)` may be evaluated again by a semi-join;
@@ -29,7 +31,7 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
 
   // #region Methods
   /**
-   * The organizations with a confirmed plan and an expired entry.
+   * The organizations with an entry older than their retention.
    *
    * @param {AuditRetentionRule} rule - The retention of the plans.
    * @param {number} limit - The most organizations to answer.
@@ -39,17 +41,19 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
     return this.system.run(
       async ({ db }) => {
         const result = await db.execute<{ id: string }>(sql`
-          select s.organization_id as id
-          from ${organizationSeatEntitlements} s
+          select o.id
+          from ${organizations} o
+          left join ${organizationSeatEntitlements} s on s.organization_id = o.id
           where exists (
             select 1 from ${auditEntries} e
-            where e.organization_id = s.organization_id
+            where e.organization_id = o.id
               and e.occurred_at < statement_timestamp() - make_interval(days => case
+                when s.plan is null then ${rule.unconfirmedDays}::int
                 when s.plan = ${rule.extendedPlan} then ${rule.extendedDays}::int
                 else ${rule.standardDays}::int
               end)
           )
-          order by s.organization_id
+          order by o.id
           limit ${limit}`);
         return result.rows.map((row: { id: string }): string => row.id);
       },
@@ -78,10 +82,12 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
         .where(eq(organizationSeatEntitlements.organizationId, organizationId))
         .limit(1);
       const plan: string | undefined = entitlements[0]?.plan;
-      if (plan === undefined) {
-        return 0;
-      }
-      const days: number = plan === rule.extendedPlan ? rule.extendedDays : rule.standardDays;
+      const days: number =
+        plan === undefined
+          ? rule.unconfirmedDays
+          : plan === rule.extendedPlan
+            ? rule.extendedDays
+            : rule.standardDays;
       const result = await db.execute(sql`
         with due as materialized (
           select id from ${auditEntries}

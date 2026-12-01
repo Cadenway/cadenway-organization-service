@@ -5,16 +5,17 @@ import type { AuditRetentionRule } from '../../../../models/audit/audit-retentio
  * deletion of the entries the retention no longer keeps, and the forgetting of the names of the
  * accounts the user directory holds as deleted.
  *
- * Only an organization whose plan is confirmed is purged: one with a row of the Billing projection
- * (`organization_seat_entitlements`). Without one, its plan is unknown (the projection is not
- * enabled, or Billing never sent a snapshot), and its entries are kept until it is known, since an
- * `enterprise` organization would otherwise lose irreversibly the entries older than 90 days.
+ * The retention of an organization is that of its plan when the Billing projection confirms it
+ * (a row of `organization_seat_entitlements`), and otherwise 730 days, the longest: its plan is
+ * unknown (the projection is not enabled, or Billing never sent a snapshot), and the longest
+ * retention neither keeps an entry indefinitely nor deletes the history of an `enterprise`
+ * organization early. Recording the Free baseline from Billing is a later improvement.
  */
 export interface ExpiredAuditEntries {
   // #region Methods
   /**
-   * The organizations with a confirmed plan that hold an entry older than its retention, in id
-   * order, read in one read-only statement.
+   * The organizations that hold an entry older than their retention, with a confirmed plan or not,
+   * in id order, read in one read-only statement.
    *
    * @param {AuditRetentionRule} rule - The retention of the plans.
    * @param {number} limit - The most organizations to answer.
@@ -26,7 +27,7 @@ export interface ExpiredAuditEntries {
    * Deletes, in one transaction, at most `limit` entries of one organization older than the
    * retention of its plan, read again under the seat admission lock that `ApplySeatEntitlement`
    * holds while it applies a Billing snapshot: a change of plan committed meanwhile is honored, and
-   * one being applied waits for the deletion. Deletes nothing once the plan is no longer confirmed.
+   * one being applied waits for the deletion. An organization without a confirmed plan keeps the longest retention.
    *
    * @param {string} organizationId - The organization.
    * @param {AuditRetentionRule} rule - The retention of the plans.

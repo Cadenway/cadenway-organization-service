@@ -16,7 +16,10 @@ import { toAuditCsv, toAuditCsvDisposition } from '../../mappers/audit/audit-csv
 import { toAuditEntryResponse } from '../../mappers/audit/audit-entry-response.mapper.js';
 import { toActorUserId, toOrganizationId } from '../../mappers/context/request-context.mapper.js';
 import { isInstant, toNextCursor, toPagePosition } from '../../mappers/pagination/cursor.mapper.js';
-import { toExactInstant } from '../../validation/audit/audit-instant.validation.js';
+import {
+  compareInstants,
+  toExactInstant,
+} from '../../validation/audit/audit-instant.validation.js';
 import type { ExactInstant } from '../../validation/audit/audit-instant.validation.js';
 
 /** The filters of a request, as the query validator gives them. */
@@ -36,38 +39,71 @@ interface AuditLogQueryFilters {
   // #endregion
 }
 
+/** An account id, which the log keeps lower-cased. */
+const UUID: RegExp = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/**
+ * `400 request.invalid` for a query parameter.
+ *
+ * @param {string} path - The parameter.
+ * @param {string} code - The reason.
+ * @param {string} message - What was expected.
+ * @returns {ProblemException} The problem.
+ */
+function invalidQuery(path: string, code: string, message: string): ProblemException {
+  return new ProblemException({
+    status: 400,
+    code: 'request.invalid',
+    detail: 'The request does not match its contract.',
+    details: { issues: [{ in: 'query', path, code, message }] },
+  });
+}
+
+/**
+ * A period bound read exactly (`toExactInstant`).
+ *
+ * @param {string | undefined} value - The bound, if sent.
+ * @param {string} path - Its parameter.
+ * @returns {ExactInstant | null} The bound, or `null` without one.
+ * @throws {ProblemException} `400 request.invalid` for a year outside 0001 to 9999 in UTC.
+ */
+function boundOf(value: string | undefined, path: string): ExactInstant | null {
+  if (value === undefined) {
+    return null;
+  }
+  const bound: ExactInstant | null = toExactInstant(value);
+  if (bound === null) {
+    throw invalidQuery(path, 'invalid_date', 'Expected an instant of the years 0001 to 9999.');
+  }
+  return bound;
+}
+
 /**
  * The filters of a request, with the categories sorted so that a cursor is bound to the filters
- * whatever their order (the query validator refuses a repeated one), and the period bounds kept to
- * the microsecond the log stores, never rounded through a `Date`, from the range check to the SQL
- * and the cursor. `occurredFrom` later than `occurredTo` answers `400 request.invalid`.
+ * whatever their order (the query validator refuses a repeated one), an account id lower-cased as
+ * the log keeps it, and the period bounds compared exactly as sent, then rounded up to the
+ * microsecond the log stores for the SQL and the cursor (`ExactInstant`), never through a `Date`.
+ * `occurredFrom` later than `occurredTo` answers `400 request.invalid`.
  *
  * @param {AuditLogQueryFilters} query - The validated query.
  * @returns {AuditLogFilters} The filters.
- * @throws {ProblemException} `400 request.invalid` for an inverted period.
+ * @throws {ProblemException} `400 request.invalid` for an inverted period or an unsupported year.
  */
 function toFilters(query: AuditLogQueryFilters): AuditLogFilters {
-  const occurredFrom: ExactInstant | null =
-    query.occurredFrom === undefined ? null : toExactInstant(query.occurredFrom);
-  const occurredTo: ExactInstant | null =
-    query.occurredTo === undefined ? null : toExactInstant(query.occurredTo);
-  if (occurredFrom !== null && occurredTo !== null && occurredFrom.micros > occurredTo.micros) {
-    throw new ProblemException({
-      status: 400,
-      code: 'request.invalid',
-      detail: 'The request does not match its contract.',
-      details: {
-        issues: [
-          {
-            in: 'query',
-            path: 'occurredFrom',
-            code: 'invalid_range',
-            message: 'Expected occurredFrom at or before occurredTo.',
-          },
-        ],
-      },
-    });
+  const occurredFrom: ExactInstant | null = boundOf(query.occurredFrom, 'occurredFrom');
+  const occurredTo: ExactInstant | null = boundOf(query.occurredTo, 'occurredTo');
+  if (
+    occurredFrom !== null &&
+    occurredTo !== null &&
+    compareInstants(occurredFrom, occurredTo) > 0
+  ) {
+    throw invalidQuery(
+      'occurredFrom',
+      'invalid_range',
+      'Expected occurredFrom at or before occurredTo.',
+    );
   }
+  const actorId: string | null = query.actorId ?? null;
   return {
     categories:
       query.category === undefined
@@ -75,7 +111,7 @@ function toFilters(query: AuditLogQueryFilters): AuditLogFilters {
         : query.category.toSorted((left: string, right: string): number =>
             left.localeCompare(right),
           ),
-    actorId: query.actorId ?? null,
+    actorId: actorId !== null && UUID.test(actorId) ? actorId.toLowerCase() : actorId,
     occurredFrom: occurredFrom?.iso ?? null,
     occurredTo: occurredTo?.iso ?? null,
   };

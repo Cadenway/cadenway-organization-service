@@ -54,6 +54,7 @@ providers of the module; no other module imports it.
 | `invitation_batch_replays`       | (`organization_id`, `actor_user_id`, `key_digest`), one per scoped batch key     | `organization_id`, policy forced                       |
 | `directory_users`                | `user_id`, the id identity-service gave the account                              | None: an account belongs to no organization, no policy |
 | `audit_entries`                  | `id` (UUID v7); one per (`organization_id`, `source_event_id`) of a fact         | `organization_id`, policy forced                       |
+| `audit_log_starts`               | `id`, always 1: when the audit log started                                       | None: it belongs to no organization, no policy         |
 
 Created by `migrations/0001_organizations_members_invitations.sql` and
 `migrations/0002_invitation_emails.sql`, with the `FORCE ROW LEVEL SECURITY` statements added by
@@ -249,8 +250,11 @@ previous application working. Deploy the migration before new replicas and keep 
 rollback. Plan fields on existing organization responses retain their current source.
 
 `migrations/0016_audit_log.sql` adds `audit_entries`, with its `FORCE ROW LEVEL SECURITY` added by
-hand. A row is written once and never changed, except for the names `user.deleted.v1` clears, so
-it has no `version` nor `updated_at`. `category`, `action`, `actor_type` and `target_type` are
+hand, and `audit_log_starts`, whose single row, inserted by hand at the end of the migration, keeps
+when the log started (the cutoff of the Billing facts). A row of `audit_entries` is written once
+and never changed, except for the names `user.deleted.v1` clears, so it has no `version` nor
+`updated_at`; `occurred_at` defaults to `clock_timestamp()`, and the account ids of a user actor
+and of `details.previousOwnerUserId` are checked lower-cased UUIDs. `category`, `action`, `actor_type` and `target_type` are
 checked against the values of `components/audit-log.yaml`, the invitation link and transfer of
 ownership actions included, so the phases that record them need no migration; `details` is a JSON
 object. `target_user_id` is the account of a member target, which the contract never answers, kept
@@ -462,14 +466,20 @@ of the entries of the organization of the token, `occurredAt` descending then `i
 non-member). The filters `category` (comma-separated), `actorId`, `occurredFrom` (inclusive) and
 `occurredTo` (exclusive) combine; `occurredFrom` later than `occurredTo` answers
 `400 request.invalid`, as does a category given twice (`uniqueItems` of the contract, which the
-generated validator does not check). The period bounds are read to the microsecond the log stores
-(`toExactInstant`), never rounded through a `Date`: the range check, the cursor binding and the SQL
-all use the same canonical UTC instant with six fractional digits. The cursor is the kit's cursor,
-bound to the filters (categories sorted, instants canonical): sent with other filters it answers
-`400 request.invalid`. Its key is the stored instant with its microseconds, so entries of one
-millisecond never skip or repeat across pages. `occurredAt` answers the stored instant to the
-microsecond, without the trailing zeros of its fraction (`2026-11-07T18:03:00Z`). Only the entries the retention of the current plan keeps are listed, even before the
-purge deletes the older ones. The actor's role, the plan and the page come from one tenant
+generated validator does not check). The period bounds are read exactly (`toExactInstant`), never
+through a `Date`: their year as written, a bound whose UTC year falls outside 0001 to 9999 answering
+`400 request.invalid`; the range check compares every digit sent; the SQL and the cursor binding use
+the bound rounded up to the microsecond the log stores, which keeps `occurredFrom` inclusive and
+`occurredTo` exclusive for any number of digits. An `actorId` spelled as a UUID is lower-cased, the
+spelling the log keeps. The cursor is the kit's cursor, bound to the filters (categories sorted,
+instants canonical): sent with other filters it answers `400 request.invalid`. Its key is the
+stored instant with its microseconds, so entries of one millisecond never skip or repeat across
+pages. `occurredAt` answers the stored instant to the microsecond, without the trailing zeros of
+its fraction (`2026-11-07T18:03:00Z`). The names of an account the directory holds as deleted are
+hidden in the list and the export as soon as the directory forgets it (`null`, « Ancien membre »),
+before `user.deleted.v1` or the hourly reconciliation clears the stored ones: a primary key probe of
+the directory per name. Only the entries the retention of the current plan keeps are listed, even
+before the purge deletes the older ones. The actor's role, the plan and the page come from one tenant
 `REPEATABLE READ READ ONLY` snapshot.
 
 `GET /internal/v1/audit-log/export` (`exportAuditLogInternal`) reads every matching entry in the
@@ -515,7 +525,12 @@ in account id order; the creation and the acceptance already start by holding th
 `RemoveDeletedUser` locks the same entry for update before it touches the memberships, so the two
 always run one after the other, in one lock order: a deletion that commits first leaves no name to
 read, and one that comes second waits for the action and its forgetting sees the entry
-(`tests/audit-log.int-spec.ts` interleaves both orders). A replayed keyed batch, a role kept, a patch that moves nothing and a second
+(`tests/audit-log.int-spec.ts` interleaves both orders). Every account id is stored lower-cased
+(the actor of a user, a member target's account, `details.previousOwnerUserId`, checked by the
+table), so the forgetting finds it whatever the spelling of the token or of the event. An action
+of this service is dated by `clock_timestamp()` at its insert, after the locks of its change, not
+by the start of its transaction: two changes that serialize keep the order in which they took
+effect. A replayed keyed batch, a role kept, a patch that moves nothing and a second
 revocation record nothing. The invitation link and the transfer of ownership, later phases, record
 their actions through the same port.
 
@@ -529,9 +544,10 @@ entries and the facts of billing-service never carry one.
 
 The system schedule `organization.purge-audit-entries` runs every hour at minute 17 in UTC
 (`PurgeExpiredAuditEntries`, queue declared in `src/config/job-queues.ts` and provisioned by the
-migrator). Each run first reads, in one read-only statement, at most 100 organizations **whose plan is
-confirmed** (a row of `organization_seat_entitlements`) and that hold an entry older than the
-retention of that plan (one index probe each on the organization index). Then, for each, one system
+migrator). Each run first reads, in one read-only statement, at most 100 organizations that hold an
+entry older than their retention: every organization, the Billing projection joined for its plan,
+probes its oldest entry on the organization index, so every organization with entries is found (an
+entry references its organization) at one index probe each. Then, for each, one system
 transaction per batch takes the seat admission lock `ApplySeatEntitlement` holds while it applies a
 Billing snapshot (`pg_advisory_xact_lock` of `organization-seat-admission:<id>`), reads the plan
 again under it, and deletes at most 1,000 of the oldest expired entries by primary key, until a
@@ -540,12 +556,13 @@ one being applied waits for the batch. The instant is the database's `statement_
 change of plan applies to the entries already kept: an organization leaving `enterprise` loses its
 entries older than 90 days at the next run.
 
-**An organization without a confirmed plan is never purged**: no row of the projection means the
-plan is unknown (the projection is off, or Billing never sent a snapshot: an organization that
-never changed plan has none, its Free being the legacy version 0), and deleting at 90 days would
-irreversibly lose the history of an `enterprise` organization. Its entries are kept until the
-projection records its plan. The list still answers the 90 days of Free for it, as the rest of the
-service shows its plan, so older kept entries stay hidden until the plan says otherwise.
+**An organization without a confirmed plan keeps 730 days**, the longest retention: no row of the
+projection means the plan is unknown (the projection is off, or Billing never sent a snapshot: an
+organization that never changed plan has none, its Free being the legacy version 0). Deleting at 90
+days would irreversibly lose the history of an `enterprise` organization, and keeping everything
+would keep names, addresses and client addresses indefinitely; the longest retention does neither.
+The list still answers the 90 days of Free for it, as the rest of the service shows its plan, so
+the older kept entries stay hidden until the plan says otherwise.
 
 The same run then reconciles the log with the tombstones of the user directory
 (`ForgetDeletedAccounts`): it clears the names that accounts the directory holds as deleted still
@@ -562,9 +579,9 @@ next tick drains the backlog.
 **The plan comes from the Billing seat projection**, the one source of the plan in this service
 (`organization_seat_entitlements`, written by `organization-service__project-seat-entitlement`,
 see Billing seat entitlement). While `ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED` is off, no
-organization has a confirmed plan and nothing is purged: the log only grows. Recording the Free
-baseline of the organizations that never changed plan (for example through the signed
-`getBillingEntitlementInternal` read) is an open rollout step.
+organization has a confirmed plan and every one keeps 730 days. Recording the Free baseline of the
+organizations that never changed plan (for example through the signed `getBillingEntitlementInternal`
+read), so they keep 90 days, is a later improvement.
 
 ## Events emitted
 
@@ -741,7 +758,13 @@ projection's consumer of the same subject. Each starts from what `EVENTS` still 
 (`deliverPolicy: 'all'`: an entry keeps the `occurredAt` of the fact) and runs in the tenant
 transaction of the event's organization, where the deduplicator records the event id with the
 entry; the entry is also unique per (`organization_id`, `source_event_id`), so a delivery the
-deduplicator missed records nothing more. The schema and the `system` actor `billing-service` are
+deduplicator missed records nothing more. **Release cutoff**: a fact whose `occurredAt` precedes the
+start of the log is acknowledged and not recorded (`RecordBillingFact`), as the contract says the
+log holds nothing from before the release that records it. The start is the single row of
+`audit_log_starts`, written once by migration `0016` (`now()` of the migration) and read in the
+transaction of the delivery, so it is stable across replicas, restarts and recreated consumers; the
+consumers still start from what `EVENTS` holds, so the facts committed after the release are caught
+up whenever the switch is turned on (within the 7 days of the stream). The schema and the `system` actor `billing-service` are
 validated first: anything else is a dead letter. The entry keeps the plan, or the metric and the
 threshold (the metric is also the target), never the limits nor the usage, with the actor
 `billing-service`, no name and no address. A failure retries on the directory schedule (32
@@ -1278,14 +1301,20 @@ Any failure rolls back the business rows, the audit entries and the outbox rows 
 - The audit log (B11, `@cadenway/contracts` 0.51.0):
   - the plan of the retention is the Billing seat projection, the one place this service keeps the
     plan (see Audit log purge), rather than a second projection of `subscription.changed.v1`;
-  - the entries of this service's own actions start at `now()` of their transaction (its start,
-    the closest the database gives to its commit); the facts of billing-service keep their
+  - the entries of this service's own actions are dated by `clock_timestamp()` at their insert,
+    after the locks of the change, so serialized changes keep the order they took effect in; the facts of billing-service keep their
     `occurredAt`;
   - the creation records `member.joined` for its owner and `invitation.issued` for each address it
     invites, as it publishes those events, besides `organization.created`;
-  - the purge deletes only for a plan the Billing projection confirms, under the seat admission
-    lock, and keeps every entry of an organization without one: a lost history cannot be restored,
-    while a log that grows until the plan is known costs only storage;
+  - the purge applies the retention of the plan the Billing projection confirms, under the seat
+    admission lock, and 730 days, the longest, to an organization without one: never an early
+    deletion of an `enterprise` history, never an indefinite retention of personal data;
+  - the Billing facts are cut at the start of the log recorded by its migration, rather than by the
+    deliver policy of the consumers (the kit offers `all` and `new` only), so a consumer created
+    late still catches up the facts after the release and none before it;
+  - account ids are stored lower-cased and checked, and the list and the export hide the names of a
+    deleted account at read time, so neither a spelling nor a reconciliation still to run exposes
+    them;
   - every audited use case holds the directory entries of the accounts it names before any other
     lock, the order the deletion of an account takes, rather than reading the names without a lock,
     which let an action overlapping a deletion record a name after its forgetting;

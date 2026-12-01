@@ -46,6 +46,11 @@ const hugo: Person = { id: newId(), name: 'Hugo Dubois', email: 'hugo.dubois@ate
 const lea: Person = { id: newId(), name: 'Léa Petit', email: 'lea.petit@ateliernord.fr' };
 const nadia: Person = { id: newId(), name: 'Nadia Garnier', email: 'nadia@cabinet-garnier.fr' };
 const theo: Person = { id: newId(), name: 'Théo Bernard', email: 'theo.bernard@ateliernord.fr' };
+const lucas: Person = {
+  id: newId(),
+  name: 'Lucas Fontaine',
+  email: 'lucas.fontaine@ateliernord.fr',
+};
 
 /** A stored entry, for the seeding of the log. */
 interface SeededEntry {
@@ -172,7 +177,7 @@ describe('audit log', () => {
       `insert into directory_users (user_id, name, name_key, email, email_verified)
        select (p->>'id')::uuid, p->>'name', lower(p->>'name'), p->>'email', true
        from jsonb_array_elements($1::jsonb) as p`,
-      [JSON.stringify([camille, ines, hugo, lea, nadia, theo])],
+      [JSON.stringify([camille, ines, hugo, lea, nadia, theo, lucas])],
     );
     await addOrganization(atelierSud, 'Atelier Sud', 'atelier-sud');
     await addOrganization(lumen, 'Coopérative Lumen', 'cooperative-lumen');
@@ -194,6 +199,8 @@ describe('audit log', () => {
     await addMember(atelierNord, lea, 'member');
     await addMember(atelierNord, nadia, 'guest');
     await addMember(atelierNord, theo, 'admin');
+    await addMember(atelierNord, lucas, 'admin');
+    await addMember(atelierSud, lucas, 'admin');
   });
 
   afterAll(async () => {
@@ -519,6 +526,31 @@ describe('audit log', () => {
       expect(inverted.status).toBe(400);
       expect(inverted.body).toMatchObject({ code: 'request.invalid' });
 
+      // Bounds with more digits keep their meaning: at or after .0001004 starts at .000101, before
+      // .0003001 ends after .0003.
+      const finer = await list(camille, micro, {
+        occurredFrom: instant('0001004'),
+        occurredTo: instant('0003001'),
+      });
+      expect(times(finer)).toEqual([instant('0003'), instant('0002')]);
+      const before = await list(camille, micro, { occurredTo: instant('0001004') });
+      expect(times(before)).toEqual([instant('0001')]);
+      // Two bounds of one microsecond compare by every digit: .0000016 before .0000014 is inverted.
+      const invertedFiner = await list(camille, micro, {
+        occurredFrom: instant('0000016'),
+        occurredTo: instant('0000014'),
+      });
+      expect(invertedFiner.status).toBe(400);
+      // A year is read as written, and one the database cannot take as written is refused.
+      const ancient = await list(camille, micro, {
+        occurredFrom: '0001-01-01T00:00:00Z',
+        occurredTo: '1800-01-01T00:00:00Z',
+      });
+      expect(ancient.status).toBe(200);
+      expect(times(ancient)).toEqual([]);
+      const beyond = await list(camille, micro, { occurredTo: '9999-12-31T23:30:00-01:00' });
+      expect(beyond.status).toBe(400);
+
       // A cursor of the same millisecond resumes at the next microsecond, nothing skipped or repeated.
       const seen: string[] = [];
       let cursor: string | null = null;
@@ -719,12 +751,12 @@ describe('audit log', () => {
         .map((row) => row.id)
         .toSorted();
 
-    it('purges by the confirmed plan only, enterprise keeping two years, unknown plans everything', async () => {
+    it('purges by the confirmed plan, enterprise and unknown plans keeping two years', async () => {
       await entitle(enterprise, 'enterprise');
       await entitle(equipe, 'team');
-      // Coopérative Lumen has no Billing projection: its plan is unknown and it keeps everything.
-      const unknownOld = await seed(lumen, entry(91));
-      const unknownOlder = await seed(lumen, entry(800));
+      // Coopérative Lumen has no Billing projection: its plan is unknown and it keeps 730 days.
+      const unknownOld = await seed(lumen, entry(120));
+      const unknownOlder = await seed(lumen, entry(731));
       const teamOld = await seed(equipe, entry(91));
       const teamKept = await seed(equipe, entry(89));
       const enterpriseKept = await seed(enterprise, entry(400));
@@ -732,7 +764,7 @@ describe('audit log', () => {
 
       const deleted = await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
 
-      expect(deleted).toBe(2);
+      expect(deleted).toBe(3);
       expect(
         await remaining([
           unknownOld,
@@ -742,7 +774,7 @@ describe('audit log', () => {
           enterpriseKept,
           enterpriseOld,
         ]),
-      ).toEqual([unknownOld, unknownOlder, teamKept, enterpriseKept].toSorted());
+      ).toEqual([unknownOld, teamKept, enterpriseKept].toSorted());
       const page = await list(camille, enterprise);
       expect((page.body as AuditEntryPage).retentionDays).toBe(730);
       expect((page.body as AuditEntryPage).items.map((item) => item.id)).toContain(enterpriseKept);
@@ -789,9 +821,25 @@ describe('audit log', () => {
     });
   });
   it('records each fact of billing-service once, without address, at the instant of the fact', async () => {
-    const yesterday = new Date(Math.floor(Date.now() / 1000) * 1000 - 86_400_000);
-    const subscriptionAt = yesterday.toISOString();
-    const quotaAt = new Date(yesterday.getTime() - 60_000).toISOString();
+    const start = (
+      await stack.system<{ started_at: Date }>('select started_at from audit_log_starts')
+    )[0]?.started_at;
+    if (start === undefined) throw new Error('The audit log has no start.');
+    const second = new Date(Math.floor(Date.now() / 1000) * 1000);
+    const subscriptionAt = second.toISOString();
+    const quotaAt = new Date(second.getTime() - 1_000).toISOString();
+    expect(new Date(quotaAt) > start).toBe(true);
+    // A fact committed before the log started is outside it, even delivered after.
+    const beforeStart = subscriptionChangedV1Schema.parse({
+      id: newId(),
+      occurredAt: new Date(start.getTime() - 86_400_000).toISOString(),
+      organizationId: atelierNord,
+      actor: { type: 'system', id: 'billing-service' },
+      version: 1,
+      plan: 'enterprise',
+      seatLimit: 18,
+      storageByteLimit: 100_000_000_000,
+    });
     const subscription = subscriptionChangedV1Schema.parse({
       id: newId(),
       occurredAt: subscriptionAt,
@@ -813,13 +861,14 @@ describe('audit log', () => {
       used: 1_600_000_000,
       limit: 2_000_000_000,
     });
+    stack.publish(SUBSCRIPTION_CHANGED_V1, beforeStart);
     stack.publish(SUBSCRIPTION_CHANGED_V1, subscription);
     // A redelivery under another message id, which the broker does not deduplicate.
     stack.publish(SUBSCRIPTION_CHANGED_V1, subscription, newId());
     stack.publish(QUOTA_THRESHOLD_REACHED_V1, quota);
     stack.publish(QUOTA_THRESHOLD_REACHED_V1, quota, newId());
 
-    await drained('record-subscription-change', 2);
+    await drained('record-subscription-change', 3);
     await drained('record-quota-threshold', 2);
 
     const billing = (await entriesOf(atelierNord)).filter((item) => item.category === 'billing');
@@ -927,6 +976,121 @@ describe('audit log', () => {
         { timeout: 3_000, interval: 25 },
       );
     }
+
+    it('dates an action when it takes effect, not when its transaction started', async () => {
+      // Camille's request starts first and waits for her directory entry, as behind an update of
+      // her profile; Lucas's change of the same profile commits meanwhile.
+      const client = await stack.migrator.connect();
+      let first: Promise<Response> | undefined;
+      try {
+        await client.query('begin');
+        await client.query('select 1 from directory_users where user_id = $1 for update', [
+          camille.id,
+        ]);
+        const authorization = await stack.bearer(camille.id, atelierSud);
+        first = request(app.getHttpServer())
+          .patch('/internal/v1/organization')
+          .set('Authorization', authorization)
+          .send({ description: 'Studio Sud, dernière version' })
+          .then((response) => response);
+        await waiting(1);
+        const second = await request(app.getHttpServer())
+          .patch('/internal/v1/organization')
+          .set('Authorization', await stack.bearer(lucas.id, atelierSud))
+          .send({ description: 'Studio Sud' });
+        expect(second.status).toBe(200);
+        await client.query('commit');
+      } finally {
+        client.release();
+      }
+      expect((await first).status).toBe(200);
+
+      const updates = (await entriesOf(atelierSud)).filter(
+        (item) =>
+          item.action === 'organization.updated' &&
+          (item.actor.id === camille.id || item.actor.id === lucas.id) &&
+          item.ipAddress === null,
+      );
+      // The newest first: Camille's change, which took effect last, then Lucas's.
+      expect(updates.slice(0, 2).map((item) => item.actor.id)).toEqual([camille.id, lucas.id]);
+      expect(
+        (
+          await request(app.getHttpServer())
+            .get('/internal/v1/organization')
+            .set('Authorization', await stack.bearer(camille.id, atelierSud))
+        ).body,
+      ).toMatchObject({ description: 'Studio Sud, dernière version' });
+    });
+
+    it('forgets an actor whatever the spelling of the account id in the token', async () => {
+      const changed = await request(app.getHttpServer())
+        .patch('/internal/v1/organization')
+        .set('Authorization', await stack.bearer(lucas.id.toUpperCase(), atelierNord))
+        .send({ description: 'Atelier de Lucas' })
+        .then((response) => response);
+      expect(changed.status).toBe(200);
+      const recorded = (await entriesOf(atelierNord))[0];
+      expect(recorded).toMatchObject({
+        action: 'organization.updated',
+        actor: { id: lucas.id, name: 'Lucas Fontaine' },
+      });
+      const deletion = identityEvents['user.deleted.v1'].parse({
+        id: newId(),
+        occurredAt: new Date().toISOString(),
+        organizationId: null,
+        actor: { type: 'system', id: 'identity-service' },
+        version: 5,
+        userId: lucas.id,
+      });
+
+      stack.publish('user.deleted.v1', deletion);
+      await vi.waitFor(
+        async () => {
+          expect(
+            await stack.system('select 1 from processed_events where event_id = $1', [deletion.id]),
+          ).toHaveLength(1);
+        },
+        { timeout: 20_000, interval: 250 },
+      );
+
+      expect(
+        await stack.system('select actor_id, actor_name from audit_entries where id = $1', [
+          recorded?.id,
+        ]),
+      ).toEqual([{ actor_id: lucas.id, actor_name: null }]);
+    });
+
+    it('hides at once the names of an account the directory holds as deleted', async () => {
+      const zoe = newId();
+      const entry = await seed(atelierSud, {
+        occurredAt: new Date().toISOString(),
+        category: 'members',
+        action: 'member.removed',
+        actorId: zoe,
+        actorName: 'Zoé Lambert',
+        targetType: 'member',
+        targetId: newId(),
+        targetLabel: 'Zoé Lambert',
+        targetUserId: zoe,
+        details: { role: 'member' },
+      });
+      // A deletion applied by a release without the audit log: the directory forgets the account,
+      // the log is not reconciled yet.
+      await stack.system(`insert into directory_users (user_id, deleted) values ($1, true)`, [zoe]);
+
+      const listed = (await entriesOf(atelierSud)).find((item) => item.id === entry);
+      expect(listed).toMatchObject({ actor: { id: zoe, name: null }, target: { label: null } });
+      const exported = await request(app.getHttpServer())
+        .get('/internal/v1/audit-log/export')
+        .query({ actorId: zoe.toUpperCase() })
+        .set('Authorization', await stack.bearer(camille.id, atelierSud));
+      expect(exported.text.split('\r\n')[1]).toMatch(
+        /;"Ancien membre";"a retiré Ancien membre";"Membre";"—"$/u,
+      );
+      expect(
+        await stack.system('select actor_name from audit_entries where id = $1', [entry]),
+      ).toEqual([{ actor_name: 'Zoé Lambert' }]);
+    });
 
     it('records no name when the deletion commits while the action waits for it', async () => {
       const client = await stack.migrator.connect();

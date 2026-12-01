@@ -1,5 +1,5 @@
 {
-  "id": "3ed815c5-8021-4064-9a80-19d92864ce8d",
+  "id": "e8bdb056-fc18-4af8-911a-cb33f6e3c698",
   "prevId": "5d4a7415-ef0e-4908-aee7-f5eb61d117fc",
   "version": "7",
   "dialect": "postgresql",
@@ -26,7 +26,7 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true,
-          "default": "now()"
+          "default": "clock_timestamp()"
         },
         "category": {
           "name": "category",
@@ -294,6 +294,42 @@
         "audit_entries_details_check": {
           "name": "audit_entries_details_check",
           "value": "jsonb_typeof(\"audit_entries\".\"details\") = 'object'"
+        },
+        "audit_entries_account_ids_check": {
+          "name": "audit_entries_account_ids_check",
+          "value": "(\"audit_entries\".\"actor_type\" <> 'user' or \"audit_entries\".\"actor_id\" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') and (not \"audit_entries\".\"details\" ? 'previousOwnerUserId' or \"audit_entries\".\"details\" ->> 'previousOwnerUserId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.audit_log_starts": {
+      "name": "audit_log_starts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "smallint",
+          "primaryKey": true,
+          "notNull": true,
+          "default": 1
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "audit_log_starts_single_row_check": {
+          "name": "audit_log_starts_single_row_check",
+          "value": "\"audit_log_starts\".\"id\" = 1"
         }
       },
       "isRLSEnabled": false

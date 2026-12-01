@@ -26,6 +26,14 @@ export interface AuditLogRepository {
   ): Promise<Page<AuditEntryView>>;
 
   /**
+   * When the audit log started: the instant the migration that created it ran, the cutoff of the
+   * release before which no fact of another service is recorded.
+   *
+   * @returns {Promise<Date>} The instant.
+   */
+  startedAt(): Promise<Date>;
+
+  /**
    * Clears the name of an account deleted by identity-service from every entry of every
    * organization: as actor, as the account of a member target and as the previous owner of a
    * transfer. Keeps the ids. Runs in a system transaction; repeating it changes nothing.

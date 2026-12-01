@@ -9,5 +9,11 @@ export interface AuditRetentionRule {
 
   /** The days kept on that plan. */
   readonly extendedDays: number;
+
+  /**
+   * The days kept while the plan of an organization is not confirmed: the longest retention, so an
+   * unknown plan never keeps an entry indefinitely nor deletes the history of an extended plan.
+   */
+  readonly unconfirmedDays: number;
   // #endregion
 }

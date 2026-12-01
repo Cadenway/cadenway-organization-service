@@ -20,14 +20,14 @@ const RULE: AuditRetentionRule = {
   standardDays: STANDARD_AUDIT_RETENTION_DAYS,
   extendedPlan: ENTERPRISE_PLAN,
   extendedDays: ENTERPRISE_AUDIT_RETENTION_DAYS,
+  unconfirmedDays: ENTERPRISE_AUDIT_RETENTION_DAYS,
 };
 
 /**
  * Deletes the audit entries older than the retention of their organization's current plan: 90
  * days, or 730 on `enterprise` (`openapi/public/organizations.yaml`, "Audit log"; a change of plan
- * applies to the entries already kept). Only the organizations whose plan is confirmed by the
- * Billing projection are purged; the others keep every entry until their plan is known
- * (`ExpiredAuditEntries`). Bounded: at most 100 organizations a run, batches of 1,000 entries of
+ * applies to the entries already kept). An organization whose plan the Billing projection does not
+ * confirm keeps 730 days, the longest retention, until its plan is known (`ExpiredAuditEntries`). Bounded: at most 100 organizations a run, batches of 1,000 entries of
  * one organization, each in its own transaction under the seat admission lock, at most 50 batches
  * a run. Idempotent: an entry is deleted once, and a run that stops early leaves the rest to the
  * next one.

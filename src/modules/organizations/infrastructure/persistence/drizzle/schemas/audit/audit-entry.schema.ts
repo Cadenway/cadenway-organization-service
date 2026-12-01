@@ -24,6 +24,10 @@ import { organizations } from '../organizations/organization.schema.js';
  *   account; the contract never answers it.
  * - `source_event_id` is the id of the event of another service a row records, unique in its
  *   organization, so a redelivery records nothing more.
+ * - Account ids are lower-cased (`actor_id` of a user, `details.previousOwnerUserId`), checked,
+ *   so the forgetting of an account compares one spelling.
+ * - `occurred_at` of an action of this service is `clock_timestamp()` at the insert, after the
+ *   locks of the change, not the start of its transaction.
  * - The actions, categories and types are checked against the values of the contract, the
  *   invitation link and the transfer of ownership included, so the phases that record them need
  *   no migration; a later value is an ordinary expand migration.
@@ -37,7 +41,9 @@ export const auditEntries = pgTable(
     organizationId: uuid('organization_id')
       .notNull()
       .references(() => organizations.id),
-    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
     category: text('category').notNull(),
     action: text('action').notNull(),
     actorType: text('actor_type').notNull(),
@@ -105,6 +111,10 @@ export const auditEntries = pgTable(
       sql`${table.ipAddress} is null or char_length(${table.ipAddress}) between 1 and 45`,
     ),
     check('audit_entries_details_check', sql`jsonb_typeof(${table.details}) = 'object'`),
+    check(
+      'audit_entries_account_ids_check',
+      sql`(${table.actorType} <> 'user' or ${table.actorId} ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') and (not ${table.details} ? 'previousOwnerUserId' or ${table.details} ->> 'previousOwnerUserId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')`,
+    ),
     organizationPolicy('audit_entries_organization_isolation'),
   ],
 );
