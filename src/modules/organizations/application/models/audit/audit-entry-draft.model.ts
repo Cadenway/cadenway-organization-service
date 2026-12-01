@@ -31,10 +31,11 @@ export interface AuditEntryDraft {
   readonly details: AuditDetails;
 
   /**
-   * When the fact was committed, for a fact of another service (its `occurredAt`); absent for this
-   * service's own actions, recorded at the start of their transaction.
+   * When the fact was committed, for a fact of another service: its `occurredAt` as the event
+   * carries it, every fractional digit kept (never through a `Date`); absent for this service's own
+   * actions, dated by the database when the entry is written.
    */
-  readonly occurredAt?: Date;
+  readonly occurredAt?: string;
 
   /**
    * The id of the event a fact of another service came from: one entry per event id and

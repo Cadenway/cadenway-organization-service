@@ -11,7 +11,7 @@ import type { RecordBillingFactInput } from './record-billing-fact.input.js';
  * which records its id with the entry. Idempotent: the entry is keyed by the event id in its
  * organization, so a delivery that the deduplicator did not catch records nothing more.
  * `subscription.changed` has no target; a quota has its metric as target. A fact committed before
- * the log started (`AuditLogRepository.startedAt`, the migration that created it) is not recorded:
+ * the log started (`AuditLogRepository.precedesStart`, the migration that created it) is not recorded:
  * the log holds nothing from before its release, while the consumers start from what `EVENTS`
  * still holds, so the facts published after the release and before the switch is on are caught up.
  */
@@ -51,7 +51,7 @@ export class RecordBillingFact {
     return this.unitOfWork.runInRequestOrganization(
       async (store: OrganizationsStore): Promise<void> => {
         // A fact committed before the log started is outside it, whenever it is delivered.
-        if (input.occurredAt < (await store.auditLog.startedAt())) {
+        if (await store.auditLog.precedesStart(input.occurredAt)) {
           return;
         }
         await store.audit.record(entry);

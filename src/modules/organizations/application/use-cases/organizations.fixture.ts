@@ -143,9 +143,6 @@ interface Tables {
   /** The fake audit log, the drafts as recorded. */
   audit: AuditEntryDraft[];
 
-  /** The deleted accounts the audit log was asked to forget, in order. */
-  forgottenAccounts: string[];
-
   /** The accounts each transaction held the directory entries of for its audit entries. */
   heldNames: string[][];
   // #endregion
@@ -193,7 +190,6 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
     replays: new Map(),
     events: [],
     audit: [],
-    forgottenAccounts: [],
     heldNames: [],
   };
 
@@ -339,7 +335,6 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
       replays: new Map(this.tables.replays),
       events: [...this.tables.events],
       audit: [...this.tables.audit],
-      forgottenAccounts: [...this.tables.forgottenAccounts],
       heldNames: [...this.tables.heldNames],
     };
     this.onCheckout?.();
@@ -550,6 +545,12 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           }
           tables.seatEntitlements.set(organizationId, entitlement);
           return Promise.resolve(true);
+        },
+        writeBaseline: (organizationId: string, baseline: SeatEntitlement): Promise<void> => {
+          if (!tables.seatEntitlements.has(organizationId)) {
+            tables.seatEntitlements.set(organizationId, baseline);
+          }
+          return Promise.resolve();
         },
       },
       invitations: {
@@ -1000,11 +1001,8 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
       },
       auditLog: {
         page: (): Promise<Page<AuditEntryView>> => Promise.resolve({ items: [], next: null }),
-        startedAt: (): Promise<Date> => Promise.resolve(new Date('2026-01-01T00:00:00Z')),
-        forgetAccount: (userId: string): Promise<number> => {
-          tables.forgottenAccounts.push(userId);
-          return Promise.resolve(0);
-        },
+        precedesStart: (instant: string): Promise<boolean> =>
+          Promise.resolve(instant < '2026-01-01T00:00:00Z'),
       },
     };
   }

@@ -69,13 +69,15 @@ function labelOf(labels: Readonly<Record<string, string>>, value: unknown): stri
 }
 
 /**
- * The person an entry names, or « Ancien membre » once the account is deleted.
+ * The person an entry names: « Ancien membre » for an account the directory holds as deleted,
+ * "—" for a name never known (an account never synchronized), the recorded name otherwise.
  *
  * @param {string | null} name - The recorded name.
+ * @param {boolean} deleted - Whether the account is deleted.
  * @returns {string} The name to show.
  */
-function personOf(name: string | null): string {
-  return name ?? FORMER_MEMBER;
+function personOf(name: string | null, deleted: boolean): string {
+  return deleted ? FORMER_MEMBER : (name ?? NONE);
 }
 
 /**
@@ -90,6 +92,7 @@ function personOf(name: string | null): string {
 function describe(entry: AuditEntryView): readonly [string, string] {
   const { details } = entry;
   const label: string | null = entry.target?.label ?? null;
+  const targetDeleted: boolean = entry.target?.deleted ?? false;
   switch (entry.action) {
     case 'organization.created':
       return ['a créé l’organisation', label ?? NONE];
@@ -105,25 +108,25 @@ function describe(entry: AuditEntryView): readonly [string, string] {
     case 'organization.logo-changed':
       return ['a changé le logo de l’organisation', label ?? NONE];
     case 'ownership-transfer.requested':
-      return [`a proposé la propriété de l’organisation à ${personOf(label)}`, NONE];
+      return [`a proposé la propriété de l’organisation à ${personOf(label, targetDeleted)}`, NONE];
     case 'ownership-transfer.cancelled':
       return ['a annulé le transfert de propriété', labelOf(REASONS, details.reason)];
     case 'organization.ownership-transferred': {
       const previous: unknown = details.previousOwnerName;
       return [
         'a transféré la propriété de l’organisation',
-        `${personOf(typeof previous === 'string' ? previous : null)} → ${personOf(label)}`,
+        `${personOf(typeof previous === 'string' ? previous : null, entry.previousOwnerDeleted)} → ${personOf(label, targetDeleted)}`,
       ];
     }
     case 'member.joined':
       return ['a rejoint l’organisation', labelOf(ROLES, details.role)];
     case 'member.role-changed':
       return [
-        `a changé le rôle de ${personOf(label)}`,
+        `a changé le rôle de ${personOf(label, targetDeleted)}`,
         `${labelOf(ROLES, details.previousRole)} → ${labelOf(ROLES, details.role)}`,
       ];
     case 'member.removed':
-      return [`a retiré ${personOf(label)}`, labelOf(ROLES, details.role)];
+      return [`a retiré ${personOf(label, targetDeleted)}`, labelOf(ROLES, details.role)];
     case 'invitation.issued':
       return ['a invité', label ?? NONE];
     case 'invitation.revoked':
@@ -154,8 +157,8 @@ function describe(entry: AuditEntryView): readonly [string, string] {
 }
 
 /**
- * The "Auteur" cell: the recorded name of a person, « Ancien membre » once deleted, "Cadenway"
- * for the system.
+ * The "Auteur" cell: the recorded name of a person, « Ancien membre » for a deleted account, "—"
+ * for a name never known, "Cadenway" for the system.
  *
  * @param {AuditEntryView} entry - The entry.
  * @returns {string} The author.
@@ -164,7 +167,7 @@ function authorOf(entry: AuditEntryView): string {
   if (entry.actor.type === 'system') {
     return SYSTEM_AUTHOR;
   }
-  return entry.actor.type === 'user' ? personOf(entry.actor.name) : (entry.actor.name ?? NONE);
+  return personOf(entry.actor.name, entry.actor.deleted);
 }
 
 /**

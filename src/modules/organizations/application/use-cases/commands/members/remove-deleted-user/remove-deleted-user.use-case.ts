@@ -94,23 +94,28 @@ export class RemoveDeletedUser {
             input.userId,
           );
           assertOwnsNoOrganization(memberships);
+          const removals: Member[] = [];
           for (const membership of memberships) {
             const removed: Member = membership.remove(now);
             await store.members.update(removed);
             await store.events.memberRemovedBySystem(removed);
+            removals.push(removed);
+          }
+          await store.directory.save(entry.applyDeletion(input.version));
+          // Recorded after the directory forgot the account, so the entries name nobody. The names
+          // the account left in the log are hidden at once when read, and the hourly
+          // reconciliation clears them in bounded batches (`ForgetDeletedAccounts`): no unbounded
+          // update across organizations runs in this transaction.
+          for (const removed of removals) {
             await store.audit.record({
               organizationId: removed.snapshot.organizationId,
               action: 'member.removed',
               actor: { type: 'system', id: 'organization-service' },
               target: { type: 'member', id: removed.id },
               ipAddress: null,
-              details: { role: membership.role },
+              details: { role: removed.role },
             });
           }
-          await store.directory.save(entry.applyDeletion(input.version));
-          // The directory has forgotten the name: clear it from the audit log too, the entries
-          // just recorded included, keeping the ids (`user.deleted.v1`, "Audit log").
-          await store.auditLog.forgetAccount(input.userId);
         },
       );
     } catch (error) {

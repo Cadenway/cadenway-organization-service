@@ -15,6 +15,8 @@ function port(...counts: readonly number[]) {
   const entries: ExpiredAuditEntries = {
     listDueOrganizations: () => Promise.resolve([]),
     deleteExpiredOf: () => Promise.resolve(0),
+    purgeCursor: () => Promise.resolve(null),
+    savePurgeCursor: () => Promise.resolve(),
     forgetDeletedAccounts,
   };
   return { entries, forgetDeletedAccounts };

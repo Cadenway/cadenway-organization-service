@@ -54,7 +54,7 @@ providers of the module; no other module imports it.
 | `invitation_batch_replays`       | (`organization_id`, `actor_user_id`, `key_digest`), one per scoped batch key     | `organization_id`, policy forced                       |
 | `directory_users`                | `user_id`, the id identity-service gave the account                              | None: an account belongs to no organization, no policy |
 | `audit_entries`                  | `id` (UUID v7); one per (`organization_id`, `source_event_id`) of a fact         | `organization_id`, policy forced                       |
-| `audit_log_starts`               | `id`, always 1: when the audit log started                                       | None: it belongs to no organization, no policy         |
+| `audit_log_states`               | `id`, always 1: when the log started, where the purge resumes                    | None: it belongs to no organization, no policy         |
 
 Created by `migrations/0001_organizations_members_invitations.sql` and
 `migrations/0002_invitation_emails.sql`, with the `FORCE ROW LEVEL SECURITY` statements added by
@@ -250,8 +250,8 @@ previous application working. Deploy the migration before new replicas and keep 
 rollback. Plan fields on existing organization responses retain their current source.
 
 `migrations/0016_audit_log.sql` adds `audit_entries`, with its `FORCE ROW LEVEL SECURITY` added by
-hand, and `audit_log_starts`, whose single row, inserted by hand at the end of the migration, keeps
-when the log started (the cutoff of the Billing facts). A row of `audit_entries` is written once
+hand, and `audit_log_states`, whose single row, inserted by hand at the end of the migration, keeps
+when the log started (the cutoff of the Billing facts) and where the next run of the purge resumes. A row of `audit_entries` is written once
 and never changed, except for the names `user.deleted.v1` clears, so it has no `version` nor
 `updated_at`; `occurred_at` defaults to `clock_timestamp()`, and the account ids of a user actor
 and of `details.previousOwnerUserId` are checked lower-cased UUIDs. `category`, `action`, `actor_type` and `target_type` are
@@ -261,12 +261,22 @@ object. `target_user_id` is the account of a member target, which the contract n
 to find the entries of a deleted account; `source_event_id` is the event id of a fact of
 billing-service, unique per organization. Indexes: (`organization_id`, `occurred_at`, `id`) for the
 newest-first pages, the period filter and the purge of an organization; (`organization_id`,
-`actor_id`, `occurred_at`, `id`) for the actor filter; three partial indexes on `actor_id` (user
+`actor_id`, `occurred_at`, `id`) for the actor filter; (`organization_id`, `category`,
+`occurred_at`, `id`) for the category filter; three partial indexes on `actor_id` (user
 actors), `target_user_id` and `details ->> 'previousOwnerUserId'` for the forgetting of a deleted
 account across organizations. The table is new and empty, so the indexes are built in the migration
 transaction. Additive: the previous release never reads it, and a rollback keeps it (its entries
 then miss the actions the previous release does not record). The foreign key to `organizations` is
 `no action`: the deletion of an organization, a later phase, deletes its entries first.
+
+The same migration lets `organization_seat_entitlements.version` be 0 (its check was 1 or more):
+the legacy Free baseline the purge reads from Billing is stored as version 0, and a snapshot of
+version 1 or more replaces it as it replaces no row (`writeNext`, an upsert guarded by version 0).
+**Rollback**: a previous release treats a stored version 0 as a conflict when a Billing snapshot
+arrives (its insert expects no row) and retries it until the dead letter; before rolling back
+below this release, delete those rows as `organization_migrator`, which loses nothing since no row
+means the same Free: `DELETE FROM organization_seat_entitlements WHERE version = 0;` (under the
+system access of the policy, as for the invitation batch replays).
 
 ## API
 
@@ -544,44 +554,57 @@ entries and the facts of billing-service never carry one.
 
 The system schedule `organization.purge-audit-entries` runs every hour at minute 17 in UTC
 (`PurgeExpiredAuditEntries`, queue declared in `src/config/job-queues.ts` and provisioned by the
-migrator). Each run first reads, in one read-only statement, at most 100 organizations that hold an
-entry older than their retention: every organization, the Billing projection joined for its plan,
-probes its oldest entry on the organization index, so every organization with entries is found (an
-entry references its organization) at one index probe each. Then, for each, one system
-transaction per batch takes the seat admission lock `ApplySeatEntitlement` holds while it applies a
-Billing snapshot (`pg_advisory_xact_lock` of `organization-seat-admission:<id>`), reads the plan
-again under it, and deletes at most 1,000 of the oldest expired entries by primary key, until a
-batch deletes fewer, at most 50 batches a run: a change of plan committed meanwhile is honored, and
-one being applied waits for the batch. The instant is the database's `statement_timestamp()`. A
-change of plan applies to the entries already kept: an organization leaving `enterprise` loses its
-entries older than 90 days at the next run.
+migrator).
 
-**An organization without a confirmed plan keeps 730 days**, the longest retention: no row of the
-projection means the plan is unknown (the projection is off, or Billing never sent a snapshot: an
-organization that never changed plan has none, its Free being the legacy version 0). Deleting at 90
-days would irreversibly lose the history of an `enterprise` organization, and keeping everything
-would keep names, addresses and client addresses indefinitely; the longest retention does neither.
-The list still answers the 90 days of Free for it, as the rest of the service shows its plan, so
-the older kept entries stay hidden until the plan says otherwise.
+1. **Fair start.** A run resumes after the organization the previous run handled last
+   (`audit_log_states.purge_after_organization_id`) and reads, in one read-only statement, at most
+   100 organizations, in id order, that hold an entry the purge may delete: every organization, the
+   Billing projection joined for its plan, probes its oldest entry on the organization index (one
+   index probe each; an entry references its organization, so none is missed). With a confirmed
+   plan, an entry past its retention makes it due; without one, an entry past 90 days, since
+   confirming the plan may allow its deletion.
+2. **Confirmed plan.** For an organization the projection holds no row for, the run first reads
+   Billing's signed `getBillingEntitlementInternal` (`HttpBillingEntitlements`, outside any
+   transaction, `BILLING_SERVICE_URL` and the Organization signing key; the client's circuit
+   breaker fails fast after 5 consecutive failures) and stores the answer through
+   `ApplySeatEntitlement`, in the tenant context of the organization and under its seat admission
+   lock: the legacy Free baseline as version 0, a newer snapshot as any missed one, never over a
+   stored newer version. An unavailable Billing (`503 billing.unavailable`, a timeout, an open
+   circuit, an answer outside the contract) or a snapshot the projection refuses leaves the plan
+   unconfirmed for this run.
+3. **Deletion.** Then one system transaction per batch takes the seat admission lock
+   `ApplySeatEntitlement` holds while it applies a Billing snapshot (`pg_advisory_xact_lock` of
+   `organization-seat-admission:<id>`), reads the plan again under it, and deletes at most 1,000 of
+   the oldest expired entries by primary key: a change of plan committed meanwhile is honored, and
+   one being applied waits for the batch. At most 5 batches for one organization a visit and 50 a
+   run; a large backlog drains over several visits and never starves the organizations after it.
+   The run records the last organization it handled, or `null` after the last one (it wraps
+   around). The instant is the database's `statement_timestamp()`. A change of plan applies to the
+   entries already kept: an organization leaving `enterprise` loses its entries older than 90 days
+   at the next run.
+
+**Retention by plan**: 90 days on a confirmed plan other than `enterprise` (the Free baseline
+included), 730 on `enterprise`, and **730 days while the plan is unconfirmed** (Billing not
+configured or unavailable), the longest retention: deleting at 90 days could irreversibly lose the
+history of an `enterprise` organization, and keeping everything would keep names, addresses and
+client addresses indefinitely. The list answers the 90 days of Free for an unconfirmed plan, as the
+rest of the service shows it, so the older kept entries stay hidden until the plan is known.
 
 The same run then reconciles the log with the tombstones of the user directory
 (`ForgetDeletedAccounts`): it clears the names that accounts the directory holds as deleted still
 carry, as actor, as the account of a member target or as previous owner, in system transactions of
-at most 1,000 entries, at most 10 a run. It catches what `RemoveDeletedUser` could not: a deletion
-applied by a release without the audit log during a rollout or a rollback, and the entries such a
-release recorded afterwards. Each run walks the deleted entries of the directory (one scan of it)
-and probes, for each, the three partial indexes of the entries that still carry a name, which
-forgotten entries leave; revisit if the tombstones grow large. A failed run is retried by its queue (the defaults of
-`@cadenway/nest-jobs`) and the next hour continues; deleting expired entries again is harmless. An
-exhausted run goes to the dead-letter queue: an operator checks its error, fixes the cause, and the
-next tick drains the backlog.
+at most 1,000 entries, at most 10 a run. `user.deleted.v1` leaves all of them to it (the names are
+hidden when read from the moment the directory forgets the account), and it also catches a deletion
+applied by a release without the audit log. Each run walks the deleted entries of the directory
+(one scan of it) and probes, for each, the three partial indexes of the entries that still carry a
+name, which forgotten entries leave; revisit if the tombstones grow large. A failed run is retried
+by its queue (the defaults of `@cadenway/nest-jobs`) and the next hour continues; deleting expired
+entries or clearing names again is harmless. An exhausted run goes to the dead-letter queue: an
+operator checks its error, fixes the cause, and the next tick drains the backlog.
 
 **The plan comes from the Billing seat projection**, the one source of the plan in this service
-(`organization_seat_entitlements`, written by `organization-service__project-seat-entitlement`,
-see Billing seat entitlement). While `ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED` is off, no
-organization has a confirmed plan and every one keeps 730 days. Recording the Free baseline of the
-organizations that never changed plan (for example through the signed `getBillingEntitlementInternal`
-read), so they keep 90 days, is a later improvement.
+(`organization_seat_entitlements`, written by `organization-service__project-seat-entitlement`
+and by the purge's reads of Billing above).
 
 ## Events emitted
 
@@ -669,12 +692,11 @@ Ops protects the stream between the Organization exporter and the Task importer.
   `two_step_verification_enabled` as it was: the entry has no membership left, so the flag is never
   answered; a later release may clear such rows in batches.
 - `user.deleted.v1` also records one `member.removed` audit entry per removed membership, with the
-  system actor `organization-service` and no address, then clears the name of the account from
-  every audit entry of every organization in the same system transaction: `actor.name` where it is
-  the actor, `target.label` where it is the account of a member target and
-  `details.previousOwnerName` where it is `details.previousOwnerUserId`, keeping the ids (one
-  `update` over the three partial indexes of `audit_entries`). A deletion applied again changes
-  nothing. An action that names the account holds its directory entry in share mode from the start
+  system actor `organization-service` and no address, after the directory forgot the account (so it
+  names nobody). It updates no other audit entry: its transaction stays bounded by the memberships
+  of the account. From its commit, the list and the export hide the account's name wherever it
+  appears (actor, member target, previous owner), and the hourly reconciliation clears the stored
+  names in bounded batches (see Audit log purge), keeping the ids. An action that names the account holds its directory entry in share mode from the start
   of its transaction (see Audit log, Recording), so it either commits before the deletion locks the
   entry, and the forgetting sees its entry, or reads no name after it. What a release without the
   audit log left named is reconciled by the hourly job (see Audit log purge).
@@ -761,8 +783,9 @@ entry; the entry is also unique per (`organization_id`, `source_event_id`), so a
 deduplicator missed records nothing more. **Release cutoff**: a fact whose `occurredAt` precedes the
 start of the log is acknowledged and not recorded (`RecordBillingFact`), as the contract says the
 log holds nothing from before the release that records it. The start is the single row of
-`audit_log_starts`, written once by migration `0016` (`now()` of the migration) and read in the
-transaction of the delivery, so it is stable across replicas, restarts and recreated consumers; the
+`audit_log_states.started_at`, written once by migration `0016` (`now()` of the migration) and
+compared by the database with the `occurredAt` string of the event, every fractional digit kept
+(never through a `Date`, which also reaches the insert), in the transaction of the delivery, so it is stable across replicas, restarts and recreated consumers; the
 consumers still start from what `EVENTS` holds, so the facts committed after the release are caught
 up whenever the switch is turned on (within the 7 days of the stream). The schema and the `system` actor `billing-service` are
 validated first: anything else is a dead letter. The entry keeps the plan, or the metric and the
@@ -1307,8 +1330,16 @@ Any failure rolls back the business rows, the audit entries and the outbox rows 
   - the creation records `member.joined` for its owner and `invitation.issued` for each address it
     invites, as it publishes those events, besides `organization.created`;
   - the purge applies the retention of the plan the Billing projection confirms, under the seat
-    admission lock, and 730 days, the longest, to an organization without one: never an early
-    deletion of an `enterprise` history, never an indefinite retention of personal data;
+    admission lock; it confirms a missing plan from Billing's `getBillingEntitlementInternal` and
+    stores the legacy Free baseline as version 0, and keeps 730 days, the longest, while Billing does
+    not answer: never an early deletion of an `enterprise` history, never an indefinite retention of
+    personal data; it resumes after the organization handled last, a few batches per organization a
+    visit, so no backlog starves the others;
+  - `user.deleted.v1` updates no audit entry: an update of every entry of the account across
+    organizations is unbounded and would roll the deletion back on a timeout; the names are hidden
+    at read time from the commit and cleared by the bounded hourly reconciliation;
+  - the CSV shows « Ancien membre » for an account the directory holds as deleted only, and "—" for
+    a name never known;
   - the Billing facts are cut at the start of the log recorded by its migration, rather than by the
     deliver policy of the consumers (the kit offers `all` and `new` only), so a consumer created
     late still catches up the facts after the release and none before it;

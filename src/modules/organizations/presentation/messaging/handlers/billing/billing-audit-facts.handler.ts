@@ -80,7 +80,7 @@ export class BillingAuditFactsHandler implements OnApplicationBootstrap {
           fact: 'subscription.changed',
           eventId: id,
           organizationId,
-          occurredAt: new Date(occurredAt),
+          occurredAt,
           plan,
         });
       },
@@ -96,7 +96,7 @@ export class BillingAuditFactsHandler implements OnApplicationBootstrap {
           fact: 'quota.threshold-reached',
           eventId: id,
           organizationId,
-          occurredAt: new Date(occurredAt),
+          occurredAt,
           metric,
           thresholdPercent,
         });

@@ -9,7 +9,7 @@ import type { AuditLogRepository } from '../../../../../application/ports/outbou
 import type { AuditEntryView } from '../../../../../application/projections/audit/audit-entry-view.projection.js';
 import { toPage } from '../../mappers/pagination/page.mapper.js';
 import { auditEntries } from '../../schemas/audit/audit-entry.schema.js';
-import { auditLogStarts } from '../../schemas/audit/audit-log-start.schema.js';
+import { auditLogStates } from '../../schemas/audit/audit-log-state.schema.js';
 import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
 
 /** A row of a page, with its exact sort key. */
@@ -50,6 +50,15 @@ interface AuditEntryRow {
 
   /** `details`, a JSON object. */
   readonly details: unknown;
+
+  /** Whether the actor is a deleted account. */
+  readonly actorDeleted: boolean;
+
+  /** Whether the account of a member target is deleted. */
+  readonly targetDeleted: boolean;
+
+  /** Whether the previous owner of a transfer is deleted. */
+  readonly previousOwnerDeleted: boolean;
   // #endregion
 }
 
@@ -71,32 +80,26 @@ function deletedAccount(userId: SQL): SQL<boolean> {
 }
 
 /**
- * The name of the actor as answered: the stored one, except for an account the directory holds as
- * deleted, hidden at once even before `user.deleted.v1` or the hourly reconciliation clears it (a
- * deletion applied by a release without the audit log). The nested `case` guards the cast: only a
- * user actor holds an account id.
+ * Whether the actor is an account the directory holds as deleted: its name is then hidden at once,
+ * even before the hourly reconciliation clears the stored one (`user.deleted.v1` leaves it to it,
+ * as does a deletion applied by a release without the audit log). The nested `case` guards the
+ * cast: only a user actor holds an account id.
  */
-const ACTOR_NAME: SQL<string | null> = sql<string | null>`case
-  when ${auditEntries.actorType} <> 'user' or ${auditEntries.actorName} is null
-    then ${auditEntries.actorName}
-  when ${deletedAccount(sql`${auditEntries.actorId}::uuid`)} then null
-  else ${auditEntries.actorName}
+const ACTOR_DELETED: SQL<boolean> = sql<boolean>`case
+  when ${auditEntries.actorType} <> 'user' then false
+  else ${deletedAccount(sql`${auditEntries.actorId}::uuid`)}
 end`;
 
-/** The label of a member target as answered, hidden for a deleted account as `ACTOR_NAME`. */
-const TARGET_LABEL: SQL<string | null> = sql<string | null>`case
-  when ${auditEntries.targetUserId} is null or ${auditEntries.targetLabel} is null
-    then ${auditEntries.targetLabel}
-  when ${deletedAccount(sql`${auditEntries.targetUserId}`)} then null
-  else ${auditEntries.targetLabel}
+/** Whether the account of a member target is deleted, as `ACTOR_DELETED`. */
+const TARGET_DELETED: SQL<boolean> = sql<boolean>`case
+  when ${auditEntries.targetUserId} is null then false
+  else ${deletedAccount(sql`${auditEntries.targetUserId}`)}
 end`;
 
-/** The details as answered, `previousOwnerName` hidden for a deleted account as `ACTOR_NAME`. */
-const DETAILS: SQL = sql`case
-  when not ${auditEntries.details} ? 'previousOwnerUserId' then ${auditEntries.details}
-  when ${deletedAccount(sql`(${auditEntries.details} ->> 'previousOwnerUserId')::uuid`)}
-    then jsonb_set(${auditEntries.details}, '{previousOwnerName}', 'null'::jsonb)
-  else ${auditEntries.details}
+/** Whether the previous owner of a transfer is deleted, as `ACTOR_DELETED`. */
+const PREVIOUS_OWNER_DELETED: SQL<boolean> = sql<boolean>`case
+  when not ${auditEntries.details} ? 'previousOwnerUserId' then false
+  else ${deletedAccount(sql`(${auditEntries.details} ->> 'previousOwnerUserId')::uuid`)}
 end`;
 
 /**
@@ -117,21 +120,33 @@ export function toOccurredAt(key: string): string {
  * @returns {AuditEntryView} The entry.
  */
 function toView(row: AuditEntryRow): AuditEntryView {
+  const details: Readonly<Record<string, unknown>> =
+    typeof row.details === 'object' && row.details !== null && !Array.isArray(row.details)
+      ? (row.details as Readonly<Record<string, unknown>>)
+      : {};
   return {
     id: row.id,
     occurredAt: toOccurredAt(row.occurredKey),
     category: row.category,
     action: row.action,
-    actor: { type: row.actorType, id: row.actorId, name: row.actorName },
+    actor: {
+      type: row.actorType,
+      id: row.actorId,
+      name: row.actorDeleted ? null : row.actorName,
+      deleted: row.actorDeleted,
+    },
     target:
       row.targetType === null
         ? null
-        : { type: row.targetType, id: row.targetId, label: row.targetLabel },
+        : {
+            type: row.targetType,
+            id: row.targetId,
+            label: row.targetDeleted ? null : row.targetLabel,
+            deleted: row.targetDeleted,
+          },
     ipAddress: row.ipAddress,
-    details:
-      typeof row.details === 'object' && row.details !== null && !Array.isArray(row.details)
-        ? (row.details as Readonly<Record<string, unknown>>)
-        : {},
+    details: row.previousOwnerDeleted ? { ...details, previousOwnerName: null } : details,
+    previousOwnerDeleted: row.previousOwnerDeleted,
   };
 }
 
@@ -171,12 +186,15 @@ export class DrizzleAuditLogRepository implements AuditLogRepository {
         action: auditEntries.action,
         actorType: auditEntries.actorType,
         actorId: auditEntries.actorId,
-        actorName: ACTOR_NAME,
+        actorName: auditEntries.actorName,
         targetType: auditEntries.targetType,
         targetId: auditEntries.targetId,
-        targetLabel: TARGET_LABEL,
+        targetLabel: auditEntries.targetLabel,
         ipAddress: auditEntries.ipAddress,
-        details: DETAILS,
+        details: auditEntries.details,
+        actorDeleted: ACTOR_DELETED,
+        targetDeleted: TARGET_DELETED,
+        previousOwnerDeleted: PREVIOUS_OWNER_DELETED,
       })
       .from(auditEntries)
       .where(
@@ -207,47 +225,22 @@ export class DrizzleAuditLogRepository implements AuditLogRepository {
   }
 
   /**
-   * When the audit log started, from its single row.
+   * Whether an instant precedes the start of the log, compared by the database.
    *
-   * @returns {Promise<Date>} The instant.
-   * @throws {Error} When the migration that writes the row did not run.
+   * @param {string} instant - An ISO 8601 instant.
+   * @returns {Promise<boolean>} `true` before the start.
+   * @throws {Error} When the migration that writes the state did not run.
    */
-  public async startedAt(): Promise<Date> {
-    const rows: { readonly startedAt: Date }[] = await this.db
-      .select({ startedAt: auditLogStarts.startedAt })
-      .from(auditLogStarts)
+  public async precedesStart(instant: string): Promise<boolean> {
+    const rows: { readonly before: boolean }[] = await this.db
+      .select({ before: sql<boolean>`${instant}::timestamptz < ${auditLogStates.startedAt}` })
+      .from(auditLogStates)
       .limit(1);
-    const start: Date | undefined = rows[0]?.startedAt;
-    if (start === undefined) {
-      throw new Error('The audit log has no start: migration 0016 did not run.');
+    const row: { readonly before: boolean } | undefined = rows[0];
+    if (row === undefined) {
+      throw new Error('The audit log has no state: migration 0016 did not run.');
     }
-    return start;
-  }
-
-  /**
-   * Clears the name of a deleted account from the entries of every organization, in one
-   * statement over the three partial indexes that find them; the ids stay.
-   *
-   * @param {string} userId - The deleted account.
-   * @returns {Promise<number>} How many entries changed.
-   */
-  public async forgetAccount(accountId: string): Promise<number> {
-    // The log keeps account ids lower-cased, the spelling of a `uuid`.
-    const userId: string = accountId.toLowerCase();
-    const rows: { readonly id: string }[] = await this.db
-      .update(auditEntries)
-      .set({
-        actorName: sql`case when ${auditEntries.actorType} = 'user' and ${auditEntries.actorId} = ${userId} then null else ${auditEntries.actorName} end`,
-        targetLabel: sql`case when ${auditEntries.targetUserId} = ${userId}::uuid then null else ${auditEntries.targetLabel} end`,
-        details: sql`case when ${auditEntries.details} ->> 'previousOwnerUserId' = ${userId} then jsonb_set(${auditEntries.details}, '{previousOwnerName}', 'null'::jsonb) else ${auditEntries.details} end`,
-      })
-      .where(
-        sql`((${auditEntries.actorType} = 'user' and ${auditEntries.actorId} = ${userId} and ${auditEntries.actorName} is not null)
-          or (${auditEntries.targetUserId} = ${userId}::uuid and ${auditEntries.targetLabel} is not null)
-          or (${auditEntries.details} ? 'previousOwnerUserId' and ${auditEntries.details} ->> 'previousOwnerUserId' = ${userId} and ${auditEntries.details} ->> 'previousOwnerName' is not null))`,
-      )
-      .returning({ id: auditEntries.id });
-    return rows.length;
+    return row.before;
   }
   // #endregion
 }

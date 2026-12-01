@@ -66,7 +66,7 @@ describe('RemoveDeletedUser', () => {
     });
   });
 
-  it('records each removal as the system without address, then forgets the account in the audit log', async () => {
+  it('records each removal as the system without address, after the directory forgot the account', async () => {
     scenario.store.tables.audit = [];
 
     await remove.execute({ userId: INES.id, version: 7 });
@@ -81,7 +81,6 @@ describe('RemoveDeletedUser', () => {
         details: { role: 'admin' },
       },
     ]);
-    expect(scenario.store.tables.forgottenAccounts).toEqual([INES.id]);
   });
 
   it('keeps the pending invitations the account sent, from « Ancien membre »', async () => {

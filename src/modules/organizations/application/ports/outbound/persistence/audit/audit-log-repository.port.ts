@@ -3,7 +3,7 @@ import type { PagePosition } from '../../../../models/pagination/page-position.m
 import type { Page } from '../../../../models/pagination/page.model.js';
 import type { AuditEntryView } from '../../../../projections/audit/audit-entry-view.projection.js';
 
-/** Reads the audit log of an organization and forgets the names of a deleted account. */
+/** Reads the audit log of an organization and when it started. */
 export interface AuditLogRepository {
   // #region Methods
   /**
@@ -26,21 +26,13 @@ export interface AuditLogRepository {
   ): Promise<Page<AuditEntryView>>;
 
   /**
-   * When the audit log started: the instant the migration that created it ran, the cutoff of the
-   * release before which no fact of another service is recorded.
+   * Whether an instant precedes the start of the audit log (the migration that created it ran
+   * then), the cutoff of the release before which no fact of another service is recorded. The
+   * database compares the instant as given, every fractional digit included.
    *
-   * @returns {Promise<Date>} The instant.
+   * @param {string} instant - An ISO 8601 instant, as an event carries it.
+   * @returns {Promise<boolean>} `true` before the start.
    */
-  startedAt(): Promise<Date>;
-
-  /**
-   * Clears the name of an account deleted by identity-service from every entry of every
-   * organization: as actor, as the account of a member target and as the previous owner of a
-   * transfer. Keeps the ids. Runs in a system transaction; repeating it changes nothing.
-   *
-   * @param {string} userId - The deleted account.
-   * @returns {Promise<number>} How many entries changed.
-   */
-  forgetAccount(userId: string): Promise<number>;
+  precedesStart(instant: string): Promise<boolean>;
   // #endregion
 }

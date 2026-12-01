@@ -1,5 +1,5 @@
 {
-  "id": "e8bdb056-fc18-4af8-911a-cb33f6e3c698",
+  "id": "f1dcf526-2961-45aa-95db-bba1ccb2c68e",
   "prevId": "5d4a7415-ef0e-4908-aee7-f5eb61d117fc",
   "version": "7",
   "dialect": "postgresql",
@@ -115,6 +115,39 @@
           "columns": [
             {
               "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "audit_entries_organization_category_index": {
+          "name": "audit_entries_organization_category_index",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "category",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -302,8 +335,8 @@
       },
       "isRLSEnabled": false
     },
-    "public.audit_log_starts": {
-      "name": "audit_log_starts",
+    "public.audit_log_states": {
+      "name": "audit_log_states",
       "schema": "",
       "columns": {
         "id": {
@@ -319,6 +352,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "purge_after_organization_id": {
+          "name": "purge_after_organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},
@@ -327,9 +366,9 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "audit_log_starts_single_row_check": {
-          "name": "audit_log_starts_single_row_check",
-          "value": "\"audit_log_starts\".\"id\" = 1"
+        "audit_log_states_single_row_check": {
+          "name": "audit_log_states_single_row_check",
+          "value": "\"audit_log_states\".\"id\" = 1"
         }
       },
       "isRLSEnabled": false
@@ -418,7 +457,7 @@
         },
         "organization_seat_entitlements_version_check": {
           "name": "organization_seat_entitlements_version_check",
-          "value": "\"organization_seat_entitlements\".\"version\" between 1 and 9007199254740991"
+          "value": "\"organization_seat_entitlements\".\"version\" between 0 and 9007199254740991"
         }
       },
       "isRLSEnabled": false

@@ -2,8 +2,10 @@ import type { SystemTransactionRunner } from '@cadenway/nest-common/database';
 import { eq, sql } from 'drizzle-orm';
 
 import type { AuditRetentionRule } from '../../../../../application/models/audit/audit-retention-rule.model.js';
+import type { DueOrganization } from '../../../../../application/models/audit/due-organization.model.js';
 import type { ExpiredAuditEntries } from '../../../../../application/ports/outbound/persistence/audit/expired-audit-entries.port.js';
 import { auditEntries } from '../../schemas/audit/audit-entry.schema.js';
+import { auditLogStates } from '../../schemas/audit/audit-log-state.schema.js';
 import { organizationSeatEntitlements } from '../../schemas/billing/organization-seat-entitlement.schema.js';
 import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
 import { organizations } from '../../schemas/organizations/organization.schema.js';
@@ -13,10 +15,12 @@ import { seatAdmissionLock } from '../../transactions/billing/seat-admission-loc
  * `ExpiredAuditEntries` in system transactions, the bounded exception of the maintenance of the
  * audit log, one statement or one locked step each:
  *
- * - the due organizations are every organization, the Billing projection joined for its plan (the
- *   longest retention without one), each probing its oldest entry on
+ * - the due organizations are the organizations after the cursor of the purge, the Billing
+ *   projection joined for their plan, each probing its oldest entry on
  *   `audit_entries_organization_occurred_index`: one index probe per organization, and every
  *   organization that holds an entry is found (`audit_entries.organization_id` references it);
+ *   without a confirmed plan, an entry past the shortest retention makes it due, so the purge asks
+ *   Billing for its plan;
  * - a deletion takes the seat admission lock of its organization, reads the plan again under it and
  *   deletes the oldest expired entries by primary key, chosen once in a materialized CTE, since a
  *   `limit` inside an `in (subquery)` may be evaluated again by a semi-join;
@@ -31,34 +35,72 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
 
   // #region Methods
   /**
-   * The organizations with an entry older than their retention.
+   * The organizations after a position with work for the purge.
    *
    * @param {AuditRetentionRule} rule - The retention of the plans.
+   * @param {string | null} after - The organization to start after, or `null`.
    * @param {number} limit - The most organizations to answer.
-   * @returns {Promise<readonly string[]>} Their ids, in order.
+   * @returns {Promise<readonly DueOrganization[]>} The organizations, in id order.
    */
-  public listDueOrganizations(rule: AuditRetentionRule, limit: number): Promise<readonly string[]> {
+  public listDueOrganizations(
+    rule: AuditRetentionRule,
+    after: string | null,
+    limit: number,
+  ): Promise<readonly DueOrganization[]> {
     return this.system.run(
       async ({ db }) => {
-        const result = await db.execute<{ id: string }>(sql`
-          select o.id
+        const result = await db.execute<{ id: string; confirmed: boolean }>(sql`
+          select o.id, s.organization_id is not null as confirmed
           from ${organizations} o
           left join ${organizationSeatEntitlements} s on s.organization_id = o.id
-          where exists (
-            select 1 from ${auditEntries} e
-            where e.organization_id = o.id
-              and e.occurred_at < statement_timestamp() - make_interval(days => case
-                when s.plan is null then ${rule.unconfirmedDays}::int
-                when s.plan = ${rule.extendedPlan} then ${rule.extendedDays}::int
-                else ${rule.standardDays}::int
-              end)
-          )
+          where (${after}::uuid is null or o.id > ${after}::uuid)
+            and exists (
+              select 1 from ${auditEntries} e
+              where e.organization_id = o.id
+                and e.occurred_at < statement_timestamp() - make_interval(days => case
+                  when s.plan = ${rule.extendedPlan} then ${rule.extendedDays}::int
+                  else ${rule.standardDays}::int
+                end)
+            )
           order by o.id
           limit ${limit}`);
-        return result.rows.map((row: { id: string }): string => row.id);
+        return result.rows.map((row: { id: string; confirmed: boolean }): DueOrganization => ({
+          organizationId: row.id,
+          confirmed: row.confirmed,
+        }));
       },
       { readOnly: true },
     );
+  }
+
+  /**
+   * Where the next run of the purge starts.
+   *
+   * @returns {Promise<string | null>} The organization to start after, or `null`.
+   */
+  public purgeCursor(): Promise<string | null> {
+    return this.system.run(
+      async ({ db }) => {
+        const rows: { readonly after: string | null }[] = await db
+          .select({ after: auditLogStates.purgeAfterOrganizationId })
+          .from(auditLogStates)
+          .limit(1);
+        return rows[0]?.after ?? null;
+      },
+      { readOnly: true },
+    );
+  }
+
+  /**
+   * Records where the next run of the purge starts.
+   *
+   * @param {string | null} after - The organization handled last, or `null`.
+   * @returns {Promise<void>} Resolves once committed.
+   */
+  public async savePurgeCursor(after: string | null): Promise<void> {
+    await this.system.run(async ({ db }) => {
+      await db.update(auditLogStates).set({ purgeAfterOrganizationId: after });
+    });
   }
 
   /**

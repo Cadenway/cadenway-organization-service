@@ -10,7 +10,7 @@ const freeStorageByteLimit = 2_000_000_000;
 const teamStorageByteLimit = 100_000_000_000;
 
 describe('ApplySeatEntitlement', () => {
-  it('uses version zero without a row and advances the plan when the limits are unchanged', async () => {
+  it('stores the Free baseline of version zero once, then advances the plan when the limits are unchanged', async () => {
     const { organizationId, store } = await atelierNord();
     const projection = new ApplySeatEntitlement(store);
     await expect(
@@ -19,8 +19,15 @@ describe('ApplySeatEntitlement', () => {
         entitlement: FREE_SEAT_ENTITLEMENT,
         storageByteLimit: freeStorageByteLimit,
       }),
+    ).resolves.toBe('applied');
+    expect(store.tables.seatEntitlements.get(organizationId)).toEqual(FREE_SEAT_ENTITLEMENT);
+    await expect(
+      projection.execute({
+        organizationId,
+        entitlement: FREE_SEAT_ENTITLEMENT,
+        storageByteLimit: freeStorageByteLimit,
+      }),
     ).resolves.toBe('unchanged');
-    expect(store.tables.seatEntitlements.has(organizationId)).toBe(false);
 
     const entitlement = { version: 1, plan: 'team', seatLimit: 5 };
     const input = { organizationId, entitlement, storageByteLimit: teamStorageByteLimit };

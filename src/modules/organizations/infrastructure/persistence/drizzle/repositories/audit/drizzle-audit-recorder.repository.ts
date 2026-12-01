@@ -84,7 +84,10 @@ export class DrizzleAuditRecorder implements AuditRecorder {
       .insert(auditEntries)
       .values({
         organizationId: entry.organizationId,
-        occurredAt: entry.occurredAt ?? sql<Date>`clock_timestamp()`,
+        occurredAt:
+          entry.occurredAt === undefined
+            ? sql<Date>`clock_timestamp()`
+            : sql<Date>`${entry.occurredAt}::timestamptz`,
         category: categoryOf(entry.action),
         action: entry.action,
         actorType: entry.actor.type,

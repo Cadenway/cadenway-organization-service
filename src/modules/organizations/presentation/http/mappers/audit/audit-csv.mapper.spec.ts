@@ -13,10 +13,16 @@ function entry(overrides: Partial<AuditEntryView>): AuditEntryView {
     occurredAt: '2026-11-07T18:03:00Z',
     category: 'members',
     action: 'member.role-changed',
-    actor: { type: 'user', id: CAMILLE, name: 'Camille Martin' },
-    target: { type: 'member', id: '019a5f3d-1a2b-7c3d-8e4f-5a6b7c8d9e41', label: 'Inès Robert' },
+    actor: { type: 'user', id: CAMILLE, name: 'Camille Martin', deleted: false },
+    target: {
+      type: 'member',
+      id: '019a5f3d-1a2b-7c3d-8e4f-5a6b7c8d9e41',
+      label: 'Inès Robert',
+      deleted: false,
+    },
     ipAddress: '192.0.2.14',
     details: { role: 'admin', previousRole: 'member' },
+    previousOwnerDeleted: false,
     ...overrides,
   };
 }
@@ -47,8 +53,8 @@ describe('audit log CSV', () => {
         occurredAt: '2026-11-07T11:47:00Z',
         category: 'billing',
         action: 'quota.threshold-reached',
-        actor: { type: 'system', id: 'billing-service', name: null },
-        target: { type: 'quota', id: 'storage', label: null },
+        actor: { type: 'system', id: 'billing-service', name: null, deleted: false },
+        target: { type: 'quota', id: 'storage', label: null, deleted: false },
         ipAddress: null,
         details: { metric: 'storage', thresholdPercent: 80 },
       }),
@@ -56,8 +62,8 @@ describe('audit log CSV', () => {
         occurredAt: '2026-11-06T16:20:00Z',
         category: 'invitations',
         action: 'invitation.issued',
-        actor: { type: 'user', id: INES, name: 'Inès Robert' },
-        target: { type: 'invitation', id: 'x', label: 'marc.roux@ateliernord.fr' },
+        actor: { type: 'user', id: INES, name: 'Inès Robert', deleted: false },
+        target: { type: 'invitation', id: 'x', label: 'marc.roux@ateliernord.fr', deleted: false },
         ipAddress: '198.51.100.23',
         details: { role: 'member' },
       }),
@@ -74,15 +80,15 @@ describe('audit log CSV', () => {
   it('renders formula-like text literally and doubles embedded quotes', () => {
     const csv: string = toAuditCsv([
       entry({
-        actor: { type: 'user', id: CAMILLE, name: '=HYPERLINK("http://x")' },
-        target: { type: 'member', id: 'x', label: '+33 "Ines"' },
+        actor: { type: 'user', id: CAMILLE, name: '=HYPERLINK("http://x")', deleted: false },
+        target: { type: 'member', id: 'x', label: '+33 "Ines"', deleted: false },
         action: 'member.removed',
         details: { role: 'member' },
       }),
       entry({
         action: 'invitation.revoked',
-        target: { type: 'invitation', id: 'y', label: '@evil' },
-        actor: { type: 'user', id: CAMILLE, name: '-1' },
+        target: { type: 'invitation', id: 'y', label: '@evil', deleted: false },
+        actor: { type: 'user', id: CAMILLE, name: '-1', deleted: false },
       }),
     ]);
 
@@ -94,8 +100,14 @@ describe('audit log CSV', () => {
 
   it('names a deleted account « Ancien membre » and shows an unknown later action by its code', () => {
     const csv: string = toAuditCsv([
-      entry({ actor: { type: 'user', id: CAMILLE, name: null }, target: null }),
-      entry({ action: 'api-token.created', target: { type: 'api-token', id: null, label: 'CI' } }),
+      entry({
+        actor: { type: 'user', id: CAMILLE, name: null, deleted: true },
+        target: { type: 'member', id: 'm', label: null, deleted: true },
+      }),
+      entry({
+        action: 'api-token.created',
+        target: { type: 'api-token', id: null, label: 'CI', deleted: false },
+      }),
     ]);
 
     expect(rowsOf(csv).slice(1)).toEqual([
@@ -104,24 +116,45 @@ describe('audit log CSV', () => {
     ]);
   });
 
+  it('shows a dash for a name never known, « Ancien membre » only for a deleted account', () => {
+    const csv: string = toAuditCsv([
+      entry({
+        actor: { type: 'user', id: CAMILLE, name: null, deleted: false },
+        target: { type: 'member', id: 'm', label: null, deleted: false },
+      }),
+      entry({
+        action: 'organization.ownership-transferred',
+        target: { type: 'member', id: 'm', label: 'Inès Robert', deleted: false },
+        details: { previousOwnerUserId: CAMILLE, previousOwnerName: null },
+        previousOwnerDeleted: false,
+      }),
+    ]);
+
+    expect(rowsOf(csv).slice(1)).toEqual([
+      '"2026-11-07T18:03:00Z";"—";"a changé le rôle de —";"Membre → Administrateur";"192.0.2.14"',
+      '"2026-11-07T18:03:00Z";"Camille Martin";"a transféré la propriété de l’organisation";"— → Inès Robert";"192.0.2.14"',
+    ]);
+  });
+
   it('labels the profile fields, the plans and the transfers of ownership', () => {
     const csv: string = toAuditCsv([
       entry({
         action: 'organization.updated',
-        target: { type: 'organization', id: 'o', label: 'Atelier Nord' },
+        target: { type: 'organization', id: 'o', label: 'Atelier Nord', deleted: false },
         details: { changed: ['name', 'slug'] },
       }),
       entry({
         action: 'subscription.changed',
-        actor: { type: 'system', id: 'billing-service', name: null },
+        actor: { type: 'system', id: 'billing-service', name: null, deleted: false },
         target: null,
         ipAddress: null,
         details: { plan: 'team' },
       }),
       entry({
         action: 'organization.ownership-transferred',
-        target: { type: 'member', id: 'm', label: 'Inès Robert' },
+        target: { type: 'member', id: 'm', label: 'Inès Robert', deleted: false },
         details: { previousOwnerUserId: CAMILLE, previousOwnerName: null },
+        previousOwnerDeleted: true,
       }),
     ]);
 

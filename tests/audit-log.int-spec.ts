@@ -1,3 +1,6 @@
+import { createServer } from 'node:http';
+import type { Server } from 'node:http';
+
 import {
   QUOTA_THRESHOLD_REACHED_V1,
   quotaThresholdReachedV1Schema,
@@ -171,7 +174,46 @@ describe('audit log', () => {
     );
   }
 
+  const gratuit: string = newId();
+  const indisponible: string = newId();
+  const billingAnswers = new Map<string, Record<string, unknown>>([
+    [gratuit, { plan: 'free', seatLimit: 5, storageByteLimit: 2_000_000_000, version: 0 }],
+  ]);
+  const billingCalls: string[] = [];
+  // Billing's `getBillingEntitlementInternal`: the entitlement of the organization the signed token
+  // names, if the scenario gives one.
+  const billing: Server = createServer((incoming, outgoing) => {
+    const token = (incoming.headers.authorization ?? '').replace(/^Bearer /u, '');
+    const claims = Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8');
+    const organizationId = [...billingAnswers.keys(), indisponible].find((id) =>
+      claims.includes(id),
+    );
+    billingCalls.push(organizationId ?? 'unknown');
+    const answer = organizationId === undefined ? undefined : billingAnswers.get(organizationId);
+    outgoing.setHeader('Cache-Control', 'private, no-store');
+    if (incoming.url !== '/internal/v1/billing/entitlement' || answer === undefined) {
+      // Only Atelier Hors Ligne meets an unavailable Billing; the other organizations of the file
+      // get an answer that confirms nothing, so the breaker of the client stays closed.
+      const unavailable = organizationId === indisponible;
+      outgoing.writeHead(unavailable ? 503 : 409, { 'Content-Type': 'application/problem+json' });
+      outgoing.end(
+        JSON.stringify(
+          unavailable
+            ? { status: 503, code: 'billing.unavailable' }
+            : { status: 409, code: 'test.unconfirmed' },
+        ),
+      );
+      return;
+    }
+    outgoing.writeHead(200, { 'Content-Type': 'application/json' });
+    outgoing.end(JSON.stringify(answer));
+  });
+
   beforeAll(async () => {
+    await new Promise<void>((resolve) => billing.listen(0, '127.0.0.1', resolve));
+    const address = billing.address();
+    if (address === null || typeof address === 'string') throw new Error('No Billing address.');
+    vi.stubEnv('BILLING_SERVICE_URL', `http://127.0.0.1:${String(address.port)}`);
     stack = await ServiceStack.start('audit-log');
     await stack.system(
       `insert into directory_users (user_id, name, name_key, email, email_verified)
@@ -184,6 +226,8 @@ describe('audit log', () => {
     await addOrganization(enterprise, 'Atelier Grand Compte', 'atelier-grand-compte');
     await addOrganization(ouest, 'Atelier Ouest', 'atelier-ouest');
     await addOrganization(equipe, 'Atelier Équipe', 'atelier-equipe');
+    await addOrganization(gratuit, 'Atelier Gratuit', 'atelier-gratuit');
+    await addOrganization(indisponible, 'Atelier Hors Ligne', 'atelier-hors-ligne');
     vi.stubEnv('AUDIT_LOG_BILLING_EVENTS_ENABLED', 'true');
     app = await stack.startApplication();
 
@@ -204,6 +248,11 @@ describe('audit log', () => {
   });
 
   afterAll(async () => {
+    await new Promise<void>((resolve) => {
+      billing.close(() => {
+        resolve();
+      });
+    });
     await stack.stop();
   });
 
@@ -721,6 +770,11 @@ describe('audit log', () => {
           expect(byActor).not.toContain('Seq Scan');
           expect(byActor).not.toContain('"Node Type":"Sort"');
         }
+        // No billing entry in Atelier Ouest: the category index finds none at once.
+        const byCategory = await plan(ouest, `and category = 'billing'`);
+        expect(byCategory).toContain('audit_entries_organization_category_index');
+        expect(byCategory).not.toContain('Seq Scan');
+        expect(byCategory).not.toContain('"Node Type":"Sort"');
       } finally {
         await pool.end();
       }
@@ -819,10 +873,74 @@ describe('audit log', () => {
       await purge;
       expect(await remaining([old])).toEqual([old]);
     });
+
+    it('confirms an unknown plan with Billing before deleting, keeping 730 days while it is down', async () => {
+      const freeOld = await seed(gratuit, entry(91));
+      const freeKept = await seed(gratuit, entry(89));
+      const downOld = await seed(indisponible, entry(91));
+
+      await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
+
+      expect(billingCalls).toEqual(expect.arrayContaining([gratuit, indisponible]));
+      // The legacy Free baseline is stored as the confirmed plan, and the 90 days apply at once.
+      expect(
+        await stack.system<{ plan: string; version: number; seat_limit: number }>(
+          `select plan, version::int, seat_limit::int from organization_seat_entitlements
+           where organization_id = $1`,
+          [gratuit],
+        ),
+      ).toEqual([{ plan: 'free', version: 0, seat_limit: 5 }]);
+      expect(await remaining([freeOld, freeKept, downOld])).toEqual([freeKept, downOld].toSorted());
+      expect(
+        await stack.system(
+          'select 1 from organization_seat_entitlements where organization_id = $1',
+          [indisponible],
+        ),
+      ).toEqual([]);
+
+      // A confirmed plan is not asked again.
+      billingCalls.length = 0;
+      await seed(gratuit, entry(95));
+      await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
+      expect(billingCalls).not.toContain(gratuit);
+    });
+
+    it('reaches every organization in turn, whatever the backlog of the first', async () => {
+      const large = '00000000-0000-7000-8000-000000000001';
+      const small = 'ffffffff-ffff-7fff-bfff-fffffffffffe';
+      await addOrganization(large, 'Atelier Volumineux', 'atelier-volumineux');
+      await addOrganization(small, 'Atelier Discret', 'atelier-discret');
+      await entitle(large, 'team');
+      await entitle(small, 'team');
+      await stack.system(
+        `insert into audit_entries (organization_id, occurred_at, category, action, actor_type, actor_id)
+         select $1, now() - interval '100 days' - make_interval(secs => n), 'members', 'member.joined',
+                'user', $2
+         from generate_series(1, 6000) as n`,
+        [large, camille.id],
+      );
+      const smallOld = await seed(small, entry(91));
+      await stack.system('update audit_log_states set purge_after_organization_id = null');
+      const left = async (): Promise<number> =>
+        (
+          await stack.system<{ count: number }>(
+            'select count(*)::int as count from audit_entries where organization_id = $1',
+            [large],
+          )
+        )[0]?.count ?? 0;
+
+      await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
+
+      // Five batches for the first organization, then the others in the same run.
+      expect(await left()).toBe(1_000);
+      expect(await remaining([smallOld])).toEqual([]);
+      await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
+      expect(await left()).toBe(0);
+    });
   });
   it('records each fact of billing-service once, without address, at the instant of the fact', async () => {
     const start = (
-      await stack.system<{ started_at: Date }>('select started_at from audit_log_starts')
+      await stack.system<{ started_at: Date }>('select started_at from audit_log_states')
     )[0]?.started_at;
     if (start === undefined) throw new Error('The audit log has no start.');
     const second = new Date(Math.floor(Date.now() / 1000) * 1000);
@@ -1053,11 +1171,70 @@ describe('audit log', () => {
         { timeout: 20_000, interval: 250 },
       );
 
+      // Hidden at once, then cleared by the reconciliation, which finds the lower-cased id.
+      const listed = (await entriesOf(atelierNord)).find((item) => item.id === recorded?.id);
+      expect(listed).toMatchObject({ actor: { id: lucas.id, name: null } });
+      await app.get(ForgetDeletedAccounts).execute(new AbortController().signal);
       expect(
         await stack.system('select actor_id, actor_name from audit_entries where id = $1', [
           recorded?.id,
         ]),
       ).toEqual([{ actor_id: lucas.id, actor_name: null }]);
+    });
+
+    it('deletes an account without clearing its entries in the same transaction', async () => {
+      const manon = newId();
+      await stack.system(
+        `insert into directory_users (user_id, name, name_key, email, email_verified)
+         values ($1, 'Manon Leroy', 'manon leroy', 'manon.leroy@ateliernord.fr', true)`,
+        [manon],
+      );
+      await stack.system(
+        `insert into audit_entries
+           (organization_id, occurred_at, category, action, actor_type, actor_id, actor_name)
+         select $1, now() - make_interval(secs => n), 'invitations', 'invitation.revoked', 'user',
+                $2, 'Manon Leroy'
+         from generate_series(1, 2500) as n`,
+        [atelierSud, manon],
+      );
+      const named = async (): Promise<number> =>
+        (
+          await stack.system<{ count: number }>(
+            `select count(*)::int as count from audit_entries
+             where actor_id = $1 and actor_name is not null`,
+            [manon],
+          )
+        )[0]?.count ?? 0;
+      const deletion = identityEvents['user.deleted.v1'].parse({
+        id: newId(),
+        occurredAt: new Date().toISOString(),
+        organizationId: null,
+        actor: { type: 'system', id: 'identity-service' },
+        version: 3,
+        userId: manon,
+      });
+
+      stack.publish('user.deleted.v1', deletion);
+      await vi.waitFor(
+        async () => {
+          expect(
+            await stack.system('select 1 from processed_events where event_id = $1', [deletion.id]),
+          ).toHaveLength(1);
+        },
+        { timeout: 20_000, interval: 250 },
+      );
+
+      // The deletion committed the tombstone alone: the 2,500 names stay stored, hidden when read.
+      expect(await named()).toBe(2_500);
+      const page = await list(camille, atelierSud, { actorId: manon, limit: 100 });
+      expect((page.body as AuditEntryPage).items.every((item) => item.actor.name === null)).toBe(
+        true,
+      );
+      // The reconciliation clears them in batches of 1,000.
+      expect(
+        await app.get(ForgetDeletedAccounts).execute(new AbortController().signal),
+      ).toBeGreaterThanOrEqual(2_500);
+      expect(await named()).toBe(0);
     });
 
     it('hides at once the names of an account the directory holds as deleted', async () => {

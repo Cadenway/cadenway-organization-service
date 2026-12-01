@@ -52,6 +52,10 @@ const optionalCursorSecret = z.preprocess(
  *   respective export cursors, as 32 bytes in canonical base64url.
  * - `ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED`: enables the Billing durable independently of
  *   seat admission enforcement. Defaults to false until the broker permissions are deployed.
+ * - `BILLING_SERVICE_URL`: Billing, whose signed `getBillingEntitlementInternal` the audit purge
+ *   reads to confirm the plan of an organization without a projected one; it signs with
+ *   `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`. Without it, such an organization keeps the
+ *   longest retention.
  * - `AUDIT_LOG_BILLING_EVENTS_ENABLED`: subscribes the two audit log consumers of the Billing facts.
  *   Defaults to false until the broker grants them.
  * - `INVITATION_BATCH_BUDGET_ENFORCED`: enforces the replay record budget of keyed invitation
@@ -67,6 +71,7 @@ export type AppConfig = BaseConfig &
     readonly SEARCH_PROJECTION_CURSOR_SECRET?: string;
     readonly BILLING_AUTHORITY_CURSOR_SECRET?: string;
     readonly IDENTITY_SERVICE_URL?: string;
+    readonly BILLING_SERVICE_URL?: string;
     readonly ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK?: InternalTokenSignerConfig['INTERNAL_TOKEN_PRIVATE_JWK'];
     readonly ORGANIZATION_SEAT_QUOTA_ENABLED: boolean;
     readonly ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: boolean;
@@ -92,6 +97,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
     ...messagingConfigShape,
     ...internalTokenVerifierConfigShape,
     IDENTITY_SERVICE_URL: z.url({ protocol: /^https?$/u }).optional(),
+    BILLING_SERVICE_URL: z.url({ protocol: /^https?$/u }).optional(),
     ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK:
       internalTokenSignerConfigShape.INTERNAL_TOKEN_PRIVATE_JWK.optional(),
     SEARCH_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: z.string().trim().optional(),
@@ -126,6 +132,15 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
     {
       path: ['IDENTITY_SERVICE_URL'],
       error: 'Configure the Identity URL and Organization signing key together.',
+    },
+  )
+  .refine(
+    (config) =>
+      config.BILLING_SERVICE_URL === undefined ||
+      config.ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK !== undefined,
+    {
+      path: ['BILLING_SERVICE_URL'],
+      error: 'Configure the Organization signing key with the Billing URL.',
     },
   )
   .transform(

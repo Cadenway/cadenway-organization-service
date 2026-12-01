@@ -5,8 +5,8 @@ import type { AuditEntryDraft } from '../../../../models/audit/audit-entry-draft
  * provides it, so an entry commits or rolls back with the action it describes. The recorder reads
  * the names the entry keeps (the actor, a member target, the previous owner of a transfer) from
  * the user directory and the label of an organization target from the organization, as they are
- * in that transaction. An entry is never changed once recorded, except for the names that
- * `AuditLogRepository.forgetAccount` clears.
+ * in that transaction. An entry is never changed once recorded, except for the names of a deleted
+ * account, which the hourly reconciliation clears (`ExpiredAuditEntries.forgetDeletedAccounts`).
  */
 export interface AuditRecorder {
   // #region Methods

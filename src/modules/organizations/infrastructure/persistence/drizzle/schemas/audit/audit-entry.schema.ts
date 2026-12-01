@@ -68,6 +68,13 @@ export const auditEntries = pgTable(
       table.occurredAt,
       table.id,
     ),
+    // The category filter of an organization.
+    index('audit_entries_organization_category_index').on(
+      table.organizationId,
+      table.category,
+      table.occurredAt,
+      table.id,
+    ),
     // The actor filter of an organization.
     index('audit_entries_organization_actor_index').on(
       table.organizationId,

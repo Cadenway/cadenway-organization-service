@@ -11,8 +11,8 @@ export type RecordBillingFactInput = {
   /** The organization of the event, the one of the tenant transaction of the delivery. */
   readonly organizationId: string;
 
-  /** When billing-service committed the fact. */
-  readonly occurredAt: Date;
+  /** When billing-service committed the fact, as its event carries it (ISO 8601, never a `Date`). */
+  readonly occurredAt: string;
 } & (
   | { readonly fact: 'subscription.changed'; readonly plan: string }
   | {
