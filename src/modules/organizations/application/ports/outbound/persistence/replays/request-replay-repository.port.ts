@@ -1,3 +1,5 @@
+import type { RecentReplayWrites } from '../../../../models/replays/recent-replay-writes.model.js';
+import type { ReplayOperation } from '../../../../models/replays/replay-operation.model.js';
 import type { ReplayRecord } from '../../../../models/replays/replay-record.model.js';
 import type { ReplayScope } from '../../../../models/replays/replay-scope.model.js';
 
@@ -22,6 +24,19 @@ export interface RequestReplayRepository {
    * @returns {Promise<boolean>} `true` once held; `false` while the request of the same key holds it.
    */
   lockKey(scope: ReplayScope): Promise<boolean>;
+
+  /**
+   * Method recentWrites
+   *
+   * @description
+   * How many records of one operation an organization wrote in the last hour, on the database
+   * clock, and when the oldest of them was written.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @param {ReplayOperation} operation - The keyed write.
+   * @returns {Promise<RecentReplayWrites>} The count and the oldest instant.
+   */
+  recentWrites(organizationId: string, operation: ReplayOperation): Promise<RecentReplayWrites>;
 
   /**
    * Method findLive

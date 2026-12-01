@@ -220,6 +220,37 @@ describe('the transfer of ownership', () => {
     expect(scenario.store.tables.members.get(memberId)?.role).toBe('admin');
   });
 
+  it('never revives an offer whose recipient changed out of band, then was promoted', async () => {
+    const transfer: OwnershipTransferView = await ask(INES.id, 'key-1');
+    const memberId: string = scenario.memberIds.get(INES.id) ?? '';
+    const stored = scenario.store.tables.members.get(memberId);
+    if (stored === undefined) throw new Error('The member fixture is missing.');
+    // A release without transfers made Inès a guest without cancelling the offer.
+    scenario.store.tables.members.set(memberId, {
+      ...stored,
+      role: 'guest',
+      version: stored.version + 1,
+    });
+
+    await new ChangeMemberRole(scenario.store, scenario.clock).execute({
+      actorUserId: CAMILLE.id,
+      organizationId: scenario.organizationId,
+      memberId,
+      role: 'admin',
+      expectedVersion: null,
+    });
+
+    expect(scenario.store.tables.transfers.get(transfer.id)).toMatchObject({
+      status: 'cancelled',
+      reason: 'recipient-ineligible',
+    });
+    await expect(
+      accept.execute({ actorUserId: INES.id, userId: INES.id, transferId: transfer.id }),
+    ).rejects.toMatchObject({
+      refusal: { reason: 'ownership-transfer-not-pending', status: 'cancelled' },
+    });
+  });
+
   it('follows a change of the recipient between admin and member, then accepts', async () => {
     const transfer: OwnershipTransferView = await ask(INES.id, 'key-1');
     await new ChangeMemberRole(scenario.store, scenario.clock).execute({

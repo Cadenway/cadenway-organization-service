@@ -8,7 +8,10 @@ import type { InvitationLinkSecrets } from '../../../../ports/outbound/security/
 import type { Clock } from '../../../../ports/outbound/time/organizations/clock.port.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import type { InvitationLinkView } from '../../../../projections/invitation-links/invitation-link-view.projection.js';
-import { invitationLinkViewOf } from '../../../../services/invitation-links/invitation-link-view.service.js';
+import {
+  asLinkRouteRefusal,
+  invitationLinkViewOf,
+} from '../../../../services/invitation-links/invitation-link-view.service.js';
 import { requireActorMembership } from '../../../../services/members/actor-membership.service.js';
 import type { GetInvitationLinkInput } from './get-invitation-link.input.js';
 
@@ -67,10 +70,14 @@ export class GetInvitationLink {
           const stored: StoredInvitationLink | null = await store.invitationLinks.find(
             input.organizationId,
           );
-          if (stored === null) {
+          // A token sealed with a retired key cannot be shown again: the link is gone until it is
+          // created again.
+          const token: string | null =
+            stored === null ? null : this.secrets.open(stored.sealedToken);
+          if (stored === null || token === null) {
             throw new OrganizationRefusal({ reason: 'invitation-link-not-found' });
           }
-          return invitationLinkViewOf(store, stored, this.secrets.open(stored.sealedToken), now);
+          return invitationLinkViewOf(store, stored, token, now);
         },
         // One snapshot for the role and the token: a demotion and a rotation that commit while the
         // read runs are either both seen (403) or neither (the previous token, which the actor was
@@ -78,7 +85,7 @@ export class GetInvitationLink {
         { readOnly: true, isolationLevel: 'repeatable read' },
       );
     } catch (error) {
-      throw toOrganizationRefusal(error);
+      throw asLinkRouteRefusal(toOrganizationRefusal(error));
     }
   }
   // #endregion

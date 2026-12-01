@@ -45,12 +45,12 @@ export interface InvitationLinkSecrets {
    * Method open
    *
    * @description
-   * Decrypts a text `seal` produced.
+   * Decrypts a text `seal` produced with the current key.
    *
    * @param {string} sealed - The sealed form.
-   * @returns {string} The text.
-   * @throws {Error} When the sealed form was altered or sealed with another key.
+   * @returns {string | null} The text, or `null` when it was sealed with another key, a retired
+   * `INVITATION_LINK_SECRET`, or altered: the caller treats it as gone.
    */
-  open(sealed: string): string;
+  open(sealed: string): string | null;
   // #endregion
 }

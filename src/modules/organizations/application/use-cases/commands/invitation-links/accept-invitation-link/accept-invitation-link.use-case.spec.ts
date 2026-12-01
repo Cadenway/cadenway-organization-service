@@ -43,9 +43,9 @@ class FakeSecrets implements InvitationLinkSecrets {
     return `sealed:${text}`;
   }
 
-  /** Opens a readable seal. */
-  public open(sealed: string): string {
-    return sealed.slice('sealed:'.length);
+  /** Opens a readable seal; anything else was sealed with a retired key. */
+  public open(sealed: string): string | null {
+    return sealed.startsWith('sealed:') ? sealed.slice('sealed:'.length) : null;
   }
   // #endregion
 }
@@ -212,6 +212,61 @@ describe('the invitation link', () => {
     await expect(
       accept.execute({ actorUserId: MARC.id, userId: LEA.id, token: link.token }),
     ).rejects.toMatchObject({ refusal: { reason: 'user-not-found' } });
+  });
+
+  it('treats a link and a replay sealed with a retired key as gone', async () => {
+    const link: InvitationLinkView = await createLink('key');
+    for (const [key, row] of scenario.store.tables.links) {
+      scenario.store.tables.links.set(key, { ...row, sealedToken: 'retired-key' });
+    }
+    for (const [key, record] of scenario.store.tables.requestReplays) {
+      scenario.store.tables.requestReplays.set(key, { ...record, response: 'retired-key' });
+    }
+
+    await expect(
+      new GetInvitationLink(scenario.store, scenario.clock, secrets).execute({
+        actorUserId: INES.id,
+        organizationId: scenario.organizationId,
+      }),
+    ).rejects.toMatchObject({ refusal: { reason: 'invitation-link-not-found' } });
+    await expect(createLink('key')).rejects.toMatchObject({
+      refusal: { reason: 'invitation-link-replay-superseded', invitationLinkId: link.id },
+    });
+  });
+
+  it('answers a non-member reading or regenerating the link as a missing link', async () => {
+    await createLink('key');
+    const outsider = '019a5f3c-dddd-7ddd-8ddd-dddddddddddd';
+
+    await expect(
+      new GetInvitationLink(scenario.store, scenario.clock, secrets).execute({
+        actorUserId: outsider,
+        organizationId: scenario.organizationId,
+      }),
+    ).rejects.toMatchObject({ refusal: { reason: 'invitation-link-not-found' } });
+    await expect(
+      regenerate.execute({
+        actorUserId: outsider,
+        organizationId: scenario.organizationId,
+        idempotencyKey: 'outsider-key',
+      }),
+    ).rejects.toMatchObject({ refusal: { reason: 'invitation-link-not-found' } });
+  });
+
+  it('refuses fresh rotations beyond the hourly allowance, never a replay', async () => {
+    await createLink('key');
+    scenario.store.recentReplayWrites = {
+      count: 60,
+      oldest: new Date('2026-11-08T08:30:00Z'),
+    };
+
+    await expect(createLink('key')).resolves.toMatchObject({ role: 'member' });
+    await expect(createLink('other-key')).rejects.toMatchObject({
+      refusal: {
+        reason: 'keyed-write-rate-limited',
+        nextAvailableAt: new Date('2026-11-08T09:30:00Z'),
+      },
+    });
   });
 
   it('reads the link and the role of the actor in one snapshot', async () => {

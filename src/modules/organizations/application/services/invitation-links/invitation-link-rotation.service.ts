@@ -10,6 +10,7 @@ import type { InvitationLinkSecrets } from '../../ports/outbound/security/invita
 import type { Clock } from '../../ports/outbound/time/organizations/clock.port.js';
 import type { InvitationLinkView } from '../../projections/invitation-links/invitation-link-view.projection.js';
 import { userAction } from '../audit/user-action.service.js';
+import { assertFreshKeyedWriteAvailable } from '../replays/fresh-keyed-write.service.js';
 import { invitationLinkViewOf, requireLinkManager } from './invitation-link-view.service.js';
 
 /**
@@ -64,15 +65,20 @@ export async function rotateInvitationLink(
     if (!replay.sameRequest) {
       throw new OrganizationRefusal({ reason: 'idempotency-key-reused' });
     }
-    if (current?.link.id !== replay.resourceId) {
+    // A record sealed with a retired key can no longer be answered: its token is unreadable, and
+    // the link it named is no longer one a token of the current key can reach.
+    const answer: string | null =
+      current?.link.id === replay.resourceId ? secrets.open(replay.response) : null;
+    if (answer === null) {
       throw new OrganizationRefusal({
         reason: 'invitation-link-replay-superseded',
         invitationLinkId: replay.resourceId,
       });
     }
-    return JSON.parse(secrets.open(replay.response)) as InvitationLinkView;
+    return JSON.parse(answer) as InvitationLinkView;
   }
   const draft: InvitationLinkDraft = rotation.next(current?.link ?? null, now);
+  await assertFreshKeyedWriteAvailable(store, scope);
   const issued: IssuedInvitationLinkToken = secrets.issue();
   const stored: StoredInvitationLink = await store.invitationLinks.replace(draft, issued);
   await store.audit.record(

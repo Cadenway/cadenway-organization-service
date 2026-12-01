@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { eventSchemas as identityEvents } from '@cadenway/contracts/events/identity-service';
 import type { OwnershipTransfer } from '@cadenway/contracts/types/internal/organization-service';
 import {
@@ -570,6 +572,103 @@ describe('ownership transfer', () => {
       newOwner: { userId: camille.id, previousRole: 'member' },
       previousOwner: { userId: ines.id, role: 'admin' },
     });
+  });
+
+  it('cancels, never revives, an offer whose recipient a release without transfers demoted', async () => {
+    const toInes = (await ask(camille, ines, 'camille-key-1')).body as OwnershipTransfer;
+    await stack.system(`update members set role = 'guest', version = version + 1 where id = $1`, [
+      memberIds.get(ines.id),
+    ]);
+
+    const promoted = await request(app.getHttpServer())
+      .patch(`/internal/v1/members/${memberIds.get(ines.id) ?? ''}`)
+      .set('Authorization', await stack.bearer(camille.id, atelierNord))
+      .send({ role: 'admin' });
+
+    expect(promoted.status).toBe(200);
+    await lastEventMatches('organization.ownership-transfer-cancelled.v1', {
+      actor: { type: 'user', id: camille.id },
+      transferId: toInes.id,
+      reason: 'recipient-ineligible',
+    });
+    expect((await answer(ines, toInes.id, 'accept')).body).toMatchObject({
+      status: 409,
+      code: 'ownership-transfer.not-pending',
+      details: { status: 'cancelled' },
+    });
+  });
+
+  it('judges If-Match on the version a concurrent profile update commits', async () => {
+    const before = await stack.system<{ version: number }>(
+      `select version from organizations where id = $1`,
+      [atelierNord],
+    );
+    const version: number = before[0]?.version ?? 0;
+    const holder = new pg.Client({
+      connectionString: (stack.migrator.options as { connectionString: string }).connectionString,
+    });
+    await holder.connect();
+    try {
+      await holder.query('begin');
+      await holder.query(`select set_config('app.system_access', 'on', true)`);
+      await holder.query(`select id from organizations where id = $1 for update`, [atelierNord]);
+      await holder.query(`update organizations set version = version + 1 where id = $1`, [
+        atelierNord,
+      ]);
+      const requested = ask(camille, ines, 'camille-key-2', `"${String(version)}"`);
+      await vi.waitFor(async () => {
+        const waits = await stack.system<{ count: string }>(
+          `select count(distinct pid) from pg_locks where not granted`,
+        );
+        expect(Number(waits[0]?.count)).toBe(1);
+      });
+      await holder.query('commit');
+
+      expect((await requested).body).toMatchObject({
+        status: 412,
+        code: 'request.version-mismatch',
+        details: { version: version + 1 },
+      });
+    } finally {
+      await holder.end();
+    }
+    expect((await read(camille)).body).toMatchObject({ code: 'ownership-transfer.not-found' });
+  });
+
+  it('judges the owner before answering a held key as in progress', async () => {
+    const keyLock = (actor: Person, key: string): string =>
+      [
+        'request-replay',
+        atelierNord,
+        actor.id,
+        'ownership-transfer.request',
+        createHash('sha256').update(key, 'utf8').digest('hex'),
+      ].join(':');
+    const holder = new pg.Client({
+      connectionString: (stack.migrator.options as { connectionString: string }).connectionString,
+    });
+    await holder.connect();
+    try {
+      for (const [actor, key] of [
+        [ines, 'held-key'],
+        [camille, 'camille-key-3'],
+      ] as const) {
+        await holder.query(`select pg_advisory_lock(hashtextextended($1, 0))`, [
+          keyLock(actor, key),
+        ]);
+      }
+
+      expect((await ask(ines, hugo, 'held-key')).body).toMatchObject({
+        status: 403,
+        code: 'organization.role-forbidden',
+      });
+      expect((await ask(camille, hugo, 'camille-key-3')).body).toMatchObject({
+        status: 409,
+        code: 'idempotency.request-in-progress',
+      });
+    } finally {
+      await holder.end();
+    }
   });
 
   it('cancels the transfer to an account deleted by identity-service, from the system', async () => {

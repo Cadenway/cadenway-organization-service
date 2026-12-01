@@ -2,6 +2,7 @@ import type { Member } from '../../../domain/aggregates/member/member.aggregate.
 import type { OwnershipTransfer } from '../../../domain/aggregates/ownership-transfer/ownership-transfer.aggregate.js';
 import type { TransferEventActor } from '../../models/ownership-transfers/transfer-event-actor.model.js';
 import type { OrganizationsStore } from '../../models/transactions/organizations-store.model.js';
+import type { Clock } from '../../ports/outbound/time/organizations/clock.port.js';
 
 /**
  * Function followTransferRecipient
@@ -9,41 +10,50 @@ import type { OrganizationsStore } from '../../models/transactions/organizations
  * @description
  * In the transaction that changes or removes a membership, applies that change to the pending
  * transfer of its organization proposed to it (`openapi/internal/organization-service.yaml`,
- * "Transfer of ownership"):
+ * "Transfer of ownership"). The transfer is locked after the membership, the order of the
+ * acceptance, and its status is judged at the instant read once it is held:
  *
- * - removed or made a guest: the transfer is cancelled, with
- *   `organization.ownership-transfer-cancelled.v1` (`reason: recipient-ineligible`) and the
- *   `ownership-transfer.cancelled` audit entry, with the actor of the change, or the system for a
- *   deleted account;
- * - made an admin or a member: the contract keeps the transfer, which follows the new version of
- *   the membership (`followRecipient`), so that only a change this release did not follow makes it
- *   unacceptable.
+ * - a change between admin and member from the very version the transfer follows: the contract
+ *   keeps the transfer, which follows the new version (`followRecipient`);
+ * - anything else (a removal, a change to `guest`, or a membership whose version already diverged
+ *   from the transfer's, which only a release without transfers leaves, a guest promoted back
+ *   included): the transfer is cancelled, with `organization.ownership-transfer-cancelled.v1`
+ *   (`reason: recipient-ineligible`) and the `ownership-transfer.cancelled` audit entry, with the
+ *   actor of the change, or the system for a deleted account. A diverged offer is never revived.
  *
- * A transfer already expired ends without an event and stays as stored. Its lock is taken after the
- * membership's, the order of the acceptance.
+ * A transfer already expired ends without an event and stays as stored.
  *
  * @param {OrganizationsStore} store - The store of the transaction of the change.
- * @param {Member} member - The membership after its change or its removal.
+ * @param {Member} before - The membership as locked, before the change.
+ * @param {Member} after - The membership after its change or its removal.
  * @param {TransferEventActor} actor - Who changed it.
  * @param {string | null} clientAddress - The client address of the request, for the audit log.
- * @param {Date} now - When it changed.
+ * @param {Clock} clock - The time, read once the transfer is held.
  * @returns {Promise<void>} Resolves once applied, or at once without such a transfer.
  */
 export async function followTransferRecipient(
   store: OrganizationsStore,
-  member: Member,
+  before: Member,
+  after: Member,
   actor: TransferEventActor,
   clientAddress: string | null,
-  now: Date,
+  clock: Clock,
 ): Promise<void> {
-  const organizationId: string = member.snapshot.organizationId;
+  const organizationId: string = after.snapshot.organizationId;
   const pending: OwnershipTransfer | null =
-    await store.ownershipTransfers.findPendingOfRecipientForUpdate(organizationId, member.id);
+    await store.ownershipTransfers.findPendingOfRecipientForUpdate(organizationId, after.id);
+  const now: Date = clock.now();
   if (pending?.isPendingAt(now) !== true) {
     return;
   }
-  if (member.snapshot.removedAt === null && member.role !== 'guest') {
-    await store.ownershipTransfers.saveRecipientVersion(pending.followRecipient(member));
+  const eligible = (member: Member): boolean =>
+    member.snapshot.removedAt === null && (member.role === 'admin' || member.role === 'member');
+  if (
+    eligible(before) &&
+    eligible(after) &&
+    before.snapshot.version === pending.snapshot.toMemberVersion
+  ) {
+    await store.ownershipTransfers.saveRecipientVersion(pending.followRecipient(after));
     return;
   }
   const cancelled: OwnershipTransfer = pending.cancel('recipient-ineligible', now);
@@ -53,7 +63,7 @@ export async function followTransferRecipient(
     organizationId,
     action: 'ownership-transfer.cancelled',
     actor,
-    target: { type: 'member', id: member.id },
+    target: { type: 'member', id: after.id },
     ipAddress: actor.type === 'user' ? clientAddress : null,
     details: { reason: 'recipient-ineligible' },
   });

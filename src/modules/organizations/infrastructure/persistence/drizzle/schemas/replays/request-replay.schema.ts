@@ -38,6 +38,11 @@ export const requestReplays = pgTable(
       columns: [table.organizationId, table.actorUserId, table.operation, table.keyDigest],
     }),
     index('request_replays_expiry_index').on(table.expiresAt),
+    index('request_replays_organization_recent_index').on(
+      table.organizationId,
+      table.operation,
+      table.createdAt,
+    ),
     check(
       'request_replays_operation_check',
       sql`${table.operation} in ('invitation-link.create', 'invitation-link.regenerate', 'ownership-transfer.request')`,

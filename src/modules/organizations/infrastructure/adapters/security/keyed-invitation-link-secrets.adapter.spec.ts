@@ -33,17 +33,17 @@ describe('the keyed invitation link secrets', () => {
     ).not.toBe(new KeyedInvitationLinkSecrets(SECRET).digestOf(token));
   });
 
-  it('refuses a sealed value that was altered or sealed with another key', () => {
+  it('opens nothing from a value altered or sealed with another key', () => {
     const secrets = new KeyedInvitationLinkSecrets(SECRET);
     const sealed: string = secrets.seal('{"token":"ExampleOnlyInvitationLinkToken0000"}');
     const [prefix, iv, body] = sealed.split('.');
     const altered: string = `${prefix ?? ''}.${iv ?? ''}.${(body ?? '').slice(0, -2)}AA`;
 
-    expect(() => secrets.open(altered)).toThrow();
-    expect(() =>
+    expect(secrets.open(altered)).toBeNull();
+    expect(
       new KeyedInvitationLinkSecrets(randomBytes(32).toString('base64url')).open(sealed),
-    ).toThrow();
-    expect(() => secrets.open('plain text')).toThrow();
+    ).toBeNull();
+    expect(secrets.open('plain text')).toBeNull();
   });
 
   it('refuses a key that is not 32 bytes', () => {

@@ -56,10 +56,10 @@ export class UnconfiguredInvitationLinkSecrets implements InvitationLinkSecrets 
    * @description
    * Refuses: no key.
    *
-   * @returns {string} Never.
+   * @returns {string | null} Never.
    * @throws {Error} Always.
    */
-  public open(): string {
+  public open(): string | null {
     throw UnconfiguredInvitationLinkSecrets.missing();
   }
 

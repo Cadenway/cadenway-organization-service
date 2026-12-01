@@ -3,6 +3,7 @@ import { assertManagesOrganization } from '../../../domain/policies/members/memb
 import type { Member } from '../../../domain/aggregates/member/member.aggregate.js';
 import type { InvitationLinkState } from '../../../domain/value-objects/invitation-links/invitation-link-state.value-object.js';
 import type { StoredInvitationLink } from '../../models/invitation-links/stored-invitation-link.model.js';
+import { OrganizationRefusal } from '../../models/refusals/organization-refusal.model.js';
 import type { OrganizationsStore } from '../../models/transactions/organizations-store.model.js';
 import type { InvitationLinkView } from '../../projections/invitation-links/invitation-link-view.projection.js';
 import { requireActorMembership } from '../members/actor-membership.service.js';
@@ -29,6 +30,24 @@ export async function requireLinkManager(
   const actor: Member = await requireActorMembership(store, organizationId, actorUserId, 'share');
   assertManagesOrganization(actor.role);
   return actor;
+}
+
+/**
+ * Function asLinkRouteRefusal
+ *
+ * @description
+ * The refusal the reading and the regeneration of the link answer for an actor who is not a member
+ * of the organization of the token: `404 invitation-link.not-found`, the only `404` those two routes
+ * declare (`openapi/internal/organization-service.yaml`), still a `404` that tells nothing about
+ * the organization. Any other error passes through.
+ *
+ * @param {unknown} error - What the use case caught, already mapped to a refusal.
+ * @returns {unknown} The refusal to answer, or the error itself.
+ */
+export function asLinkRouteRefusal(error: unknown): unknown {
+  return error instanceof OrganizationRefusal && error.refusal.reason === 'organization-not-found'
+    ? new OrganizationRefusal({ reason: 'invitation-link-not-found' })
+    : error;
 }
 
 /**

@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
 import { and, eq, sql } from 'drizzle-orm';
 
+import type { RecentReplayWrites } from '../../../../../application/models/replays/recent-replay-writes.model.js';
+import type { ReplayOperation } from '../../../../../application/models/replays/replay-operation.model.js';
 import type { ReplayRecord } from '../../../../../application/models/replays/replay-record.model.js';
 import type { ReplayScope } from '../../../../../application/models/replays/replay-scope.model.js';
 import type { RequestReplayRepository } from '../../../../../application/ports/outbound/persistence/replays/request-replay-repository.port.js';
@@ -83,6 +85,39 @@ export class DrizzleRequestReplayRepository implements RequestReplayRepository {
       sql`select pg_try_advisory_xact_lock(hashtextextended(${lockKey}, 0)) as locked`,
     );
     return result.rows[0]?.locked === true;
+  }
+
+  /**
+   * Method recentWrites
+   *
+   * @description
+   * Counts the records of an organization and an operation written in the last hour, by
+   * `request_replays_organization_recent_index`.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @param {ReplayOperation} operation - The keyed write.
+   * @returns {Promise<RecentReplayWrites>} The count and the oldest instant.
+   */
+  public async recentWrites(
+    organizationId: string,
+    operation: ReplayOperation,
+  ): Promise<RecentReplayWrites> {
+    const rows: { count: number; oldest: Date | null }[] = await this.db
+      .select({
+        count: sql<number>`count(*)::int`,
+        oldest: sql<Date | null>`min(${requestReplays.createdAt})`.mapWith(
+          (value: string | Date | null): Date | null => (value === null ? null : new Date(value)),
+        ),
+      })
+      .from(requestReplays)
+      .where(
+        and(
+          eq(requestReplays.organizationId, organizationId),
+          eq(requestReplays.operation, operation),
+          sql`${requestReplays.createdAt} > clock_timestamp() - interval '1 hour'`,
+        ),
+      );
+    return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
   }
 
   /**

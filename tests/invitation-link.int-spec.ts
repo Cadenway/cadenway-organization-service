@@ -695,6 +695,68 @@ describe('invitation link', () => {
     expect(memberships).toEqual([]);
   });
 
+  it('answers a non-member of the organization as if the link did not exist', async () => {
+    expect((await read(zoe)).body).toMatchObject({
+      status: 404,
+      code: 'invitation-link.not-found',
+    });
+    expect((await regenerate(zoe, 'zoe-key')).body).toMatchObject({
+      status: 404,
+      code: 'invitation-link.not-found',
+    });
+  });
+
+  it('reads a link sealed with a retired key as no link, until the next regeneration', async () => {
+    const rows = await stack.system<{ sealed_token: string }>(
+      `select sealed_token from invitation_links where organization_id = $1`,
+      [atelierNord],
+    );
+    const sealed: string = rows[0]?.sealed_token ?? '';
+    await stack.system(`update invitation_links set sealed_token = $2 where organization_id = $1`, [
+      atelierNord,
+      new KeyedInvitationLinkSecrets(randomBytes(32).toString('base64url')).seal(link.token),
+    ]);
+    try {
+      expect((await read(camille)).body).toMatchObject({
+        status: 404,
+        code: 'invitation-link.not-found',
+      });
+      expect((await inspect(link.token)).status).toBe(200);
+    } finally {
+      await stack.system(
+        `update invitation_links set sealed_token = $2 where organization_id = $1`,
+        [atelierNord, sealed],
+      );
+    }
+    expect((await read(camille)).body).toMatchObject({ token: link.token });
+  });
+
+  it('refuses a fresh keyed write beyond the hourly allowance of the organization', async () => {
+    const flood: string = newId();
+    await stack.system(
+      `insert into request_replays (organization_id, actor_user_id, operation, key_digest,
+         request_digest, resource_id, response, expires_at)
+       select $1, $2, 'invitation-link.regenerate', encode(sha256(('flood-' || n)::bytea), 'hex'),
+         encode(sha256(('flood-' || n)::bytea), 'hex'), uuidv7(), 'sealed', now() + interval '1 day'
+       from generate_series(1, 60) as n`,
+      [atelierNord, flood],
+    );
+    try {
+      const refused = await request(app.getHttpServer())
+        .post('/internal/v1/organization/invitation-link/regenerate')
+        .set('Authorization', await stack.bearer(camille.id, atelierNord))
+        .set('Idempotency-Key', 'regenerate-flooded')
+        .send({});
+
+      expect(refused.status).toBe(429);
+      expect(refused.body).toMatchObject({ code: 'rate-limit.exceeded' });
+      expect(refused.headers['retry-after']).toBeDefined();
+      expect((await read(camille)).body).toMatchObject({ token: link.token });
+    } finally {
+      await stack.system(`delete from request_replays where actor_user_id = $1`, [flood]);
+    }
+  });
+
   it('expires the link with its days, then disables it once', async () => {
     await stack.system(
       `update invitation_links set expires_at = now() - interval '1 second' where organization_id = $1`,
@@ -726,11 +788,20 @@ describe('invitation link', () => {
     expect(actions.filter((action) => action === 'invitation-link.regenerated')).toHaveLength(4);
   });
 
-  it('purges the replay records past their 24 hours only', async () => {
+  it('purges the replay records past their 24 hours only, beyond one batch', async () => {
     await stack.system(
       `update request_replays set expires_at = now() - interval '1 minute'
        where organization_id = $1 and operation = 'invitation-link.create'`,
       [atelierNord],
+    );
+    // More expired records than one batch of the purge, in another organization.
+    await stack.system(
+      `insert into request_replays (organization_id, actor_user_id, operation, key_digest,
+         request_digest, resource_id, response, expires_at)
+       select $1, $2, 'invitation-link.regenerate', encode(sha256(('old-' || n)::bytea), 'hex'),
+         encode(sha256(('old-' || n)::bytea), 'hex'), uuidv7(), 'sealed', now() - interval '1 hour'
+       from generate_series(1, 2500) as n`,
+      [atelierSud, newId()],
     );
     const before = await stack.system<{ operation: string }>(
       `select operation from request_replays where organization_id = $1`,
@@ -745,8 +816,11 @@ describe('invitation link', () => {
       `select operation from request_replays where organization_id = $1`,
       [atelierNord],
     );
-    expect(deleted).toBe(1);
+    expect(deleted).toBe(2501);
     expect(after).toHaveLength(before.length - 1);
+    expect(
+      await stack.system(`select 1 from request_replays where organization_id = $1`, [atelierSud]),
+    ).toEqual([]);
     expect(after.every(({ operation }) => operation === 'invitation-link.regenerate')).toBe(true);
   });
 

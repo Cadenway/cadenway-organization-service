@@ -13,6 +13,7 @@ import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transac
 import type { MemberView } from '../../../../projections/members/member-view.projection.js';
 import type { OwnershipTransferView } from '../../../../projections/ownership-transfers/ownership-transfer-view.projection.js';
 import { userAction } from '../../../../services/audit/user-action.service.js';
+import { assertFreshKeyedWriteAvailable } from '../../../../services/replays/fresh-keyed-write.service.js';
 import { senderNameOf } from '../../../../services/invitations/sender-name.service.js';
 import { ownershipTransferViewOf } from '../../../../services/ownership-transfers/ownership-transfer-view.service.js';
 import { retryOnStaleLockSet } from '../../../../services/transactions/stale-lock-retry.service.js';
@@ -35,11 +36,12 @@ import type { RequestOwnershipTransferInput } from './request-ownership-transfer
  * event. The transfer, `organization.ownership-transfer-requested.v1`, the audit entries and the
  * replay record commit together. The recent authentication of the session is the gateway's.
  *
- * Locks, in the global order of the module: the scoped key (tried once: a retry while the request
- * of the same key runs answers `409 idempotency.request-in-progress` at once), the directory entries
- * of the accounts it names (share), the memberships of the actor and the recipient (`FOR UPDATE`:
- * the owner's serializes the requests of one organization), then the pending transfer; the
- * organization is read without a lock, its version only checked against `If-Match`. The transfer
+ * Locks, in the global order of the module: the directory entries of the accounts it names
+ * (share), the memberships of the actor and the recipient (`FOR UPDATE`: the owner's serializes the
+ * requests of one organization), the scoped key once the owner is checked (tried once: a retry while
+ * the request of the same key runs answers `409 idempotency.request-in-progress` at once), the
+ * organization (`FOR NO KEY UPDATE`, whose locked version `If-Match` is judged on), then the
+ * pending transfer. The transfer
  * keeps the versions of both memberships (`fromMemberVersion`, `toMemberVersion`). The time of the
  * request is read once all are held. A pending transfer whose recipient was not among the entries
  * held runs the work again (`StaleLockSetError`).
@@ -115,9 +117,6 @@ export class RequestOwnershipTransfer {
             operation: 'ownership-transfer.request',
             key,
           };
-    if (scope !== null && !(await store.requestReplays.lockKey(scope))) {
-      throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
-    }
     const target: MemberView | null = await store.members.view(organizationId, input.memberId);
     const seen: OwnershipTransfer | null = await store.ownershipTransfers.findPending(
       organizationId,
@@ -128,17 +127,16 @@ export class RequestOwnershipTransfer {
       .map((userId: string): string => userId.toLowerCase());
     await store.audit.holdNames(held);
     // The memberships serialize the requests of one organization (each locks its only owner's), as
-    // the acceptance, the role changes and the logo writes lock them, before any organization lock.
+    // the acceptance, the role changes and the logo writes lock them, before the organization.
     const rows: readonly Member[] = await store.members.lockActorAndTarget(
       organizationId,
       input.actorUserId,
       input.memberId,
     );
-    const organization: Organization | null = await store.organizations.find(organizationId);
     const actor: Member | undefined = rows.find(
       (row: Member): boolean => row.userId === input.actorUserId.toLowerCase(),
     );
-    if (organization === null || actor === undefined) {
+    if (actor === undefined) {
       throw new OrganizationRefusal({ reason: 'organization-not-found' });
     }
     if (actor.role !== 'owner') {
@@ -151,6 +149,19 @@ export class RequestOwnershipTransfer {
         code:
           typeof input.idempotencyKey === 'string' ? 'invalid_type' : input.idempotencyKey.issue,
       });
+    }
+    // Tried without waiting, once the actor is known to be the owner: a retry while the request of
+    // its key runs is told so at once (that request holds the owner's membership too, so a retry
+    // that reaches this point finds it committed and replays).
+    if (!(await store.requestReplays.lockKey(scope))) {
+      throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
+    }
+    // Locked before the pending transfer and held until the commit, so `If-Match` is judged on the
+    // version the transfer commits against, and the name the event carries is current.
+    const organization: Organization | null =
+      await store.organizations.findForChange(organizationId);
+    if (organization === null) {
+      throw new OrganizationRefusal({ reason: 'organization-not-found' });
     }
     const pending: OwnershipTransfer | null = await store.ownershipTransfers.findPending(
       organizationId,
@@ -187,6 +198,7 @@ export class RequestOwnershipTransfer {
       throw new OrganizationRefusal({ reason: 'member-not-found' });
     }
     const draft = OwnershipTransfer.request(actor, recipient, now);
+    await assertFreshKeyedWriteAvailable(store, scope);
     if (pending !== null) {
       await this.endPrevious(store, pending, input, now);
     }

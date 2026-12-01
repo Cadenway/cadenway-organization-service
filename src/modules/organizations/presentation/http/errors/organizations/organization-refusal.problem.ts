@@ -182,6 +182,13 @@ function shapeOf(refusal: Refusal): ProblemShape {
         code: 'invitation-link.replay-superseded',
         details: { invitationLinkId: refusal.invitationLinkId },
       };
+    case 'keyed-write-rate-limited':
+      return {
+        status: 429,
+        code: 'rate-limit.exceeded',
+        details: { nextAvailableAt: refusal.nextAvailableAt.toISOString() },
+        retryAt: refusal.nextAvailableAt,
+      };
     case 'ownership-transfer-not-found':
       return { status: 404, code: 'ownership-transfer.not-found' };
     case 'ownership-transfer-not-pending':

@@ -110,15 +110,17 @@ export class OwnershipTransferController {
     @Res({ passthrough: true }) response: Response,
     @Req() request: Request,
   ): Promise<OwnershipTransfer> {
-    const view: OwnershipTransferView = await answerRefusals(() =>
-      this.requestOwnershipTransfer.execute({
-        actorUserId: toActorUserId(),
-        organizationId: toOrganizationId(),
-        clientAddress: toClientAddress(request),
-        idempotencyKey: transferRequestKey(requestKey),
-        expectedVersion: transferVersionCondition(ifMatch),
-        memberId: body.memberId,
-      }),
+    const view: OwnershipTransferView = await answerRefusals(
+      () =>
+        this.requestOwnershipTransfer.execute({
+          actorUserId: toActorUserId(),
+          organizationId: toOrganizationId(),
+          clientAddress: toClientAddress(request),
+          idempotencyKey: transferRequestKey(requestKey),
+          expectedVersion: transferVersionCondition(ifMatch),
+          memberId: body.memberId,
+        }),
+      response,
     );
     response.setHeader('Location', '/internal/v1/organization/ownership-transfer');
     return toOwnershipTransferResponse(view);

@@ -8,6 +8,7 @@ import type { Clock } from '../../../../ports/outbound/time/organizations/clock.
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import type { InvitationLinkView } from '../../../../projections/invitation-links/invitation-link-view.projection.js';
 import { rotateInvitationLink } from '../../../../services/invitation-links/invitation-link-rotation.service.js';
+import { asLinkRouteRefusal } from '../../../../services/invitation-links/invitation-link-view.service.js';
 import type { RegenerateInvitationLinkInput } from './regenerate-invitation-link.input.js';
 
 /**
@@ -79,7 +80,7 @@ export class RegenerateInvitationLink {
           ),
       );
     } catch (error) {
-      throw toOrganizationRefusal(error);
+      throw asLinkRouteRefusal(toOrganizationRefusal(error));
     }
   }
   // #endregion

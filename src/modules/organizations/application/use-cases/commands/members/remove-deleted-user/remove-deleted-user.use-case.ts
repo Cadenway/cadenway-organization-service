@@ -106,13 +106,14 @@ export class RemoveDeletedUser {
           // The pending transfers proposed to the account end with it, as for any removal of the
           // proposed owner (`reason: recipient-ineligible`, the system as actor), recorded once the
           // directory forgot the account, like the removals below.
-          for (const removed of removals) {
+          for (const [index, removed] of removals.entries()) {
             await followTransferRecipient(
               store,
+              memberships[index] ?? removed,
               removed,
               { type: 'system', id: 'organization-service' },
               null,
-              this.clock.now(),
+              this.clock,
             );
           }
           // Recorded after the directory forgot the account, so the entries name nobody. The names

@@ -110,16 +110,18 @@ export class InvitationLinkController {
     @Req() request: Request,
   ): Promise<InvitationLink> {
     const idempotencyKey: string = creationKey(requestKey);
-    const view: InvitationLinkView = await answerRefusals(() =>
-      this.createInvitationLink.execute({
-        actorUserId: toActorUserId(),
-        organizationId: toOrganizationId(),
-        clientAddress: toClientAddress(request),
-        idempotencyKey,
-        role: body.role ?? 'member',
-        validityDays: body.validityDays ?? 7,
-        allowedEmailDomain: body.allowedEmailDomain ?? null,
-      }),
+    const view: InvitationLinkView = await answerRefusals(
+      () =>
+        this.createInvitationLink.execute({
+          actorUserId: toActorUserId(),
+          organizationId: toOrganizationId(),
+          clientAddress: toClientAddress(request),
+          idempotencyKey,
+          role: body.role ?? 'member',
+          validityDays: body.validityDays ?? 7,
+          allowedEmailDomain: body.allowedEmailDomain ?? null,
+        }),
+      response,
     );
     response.setHeader('Location', '/internal/v1/organization/invitation-link');
     return toInvitationLinkResponse(view);
@@ -134,6 +136,7 @@ export class InvitationLinkController {
    *
    * @param {EmptyBody} _body - The empty object of the contract, validated only.
    * @param {string | undefined} requestKey - The `Idempotency-Key`.
+   * @param {Response} response - The response, for `Retry-After`.
    * @param {Request} request - The request, for the client address of the audit log.
    * @returns {Promise<InvitationLink>} The link.
    */
@@ -142,16 +145,19 @@ export class InvitationLinkController {
   public async regenerate(
     @Body() _body: EmptyBody,
     @Headers('idempotency-key') requestKey: string | undefined,
+    @Res({ passthrough: true }) response: Response,
     @Req() request: Request,
   ): Promise<InvitationLink> {
     const idempotencyKey: string = regenerationKey(requestKey);
-    const view: InvitationLinkView = await answerRefusals(() =>
-      this.regenerateInvitationLink.execute({
-        actorUserId: toActorUserId(),
-        organizationId: toOrganizationId(),
-        clientAddress: toClientAddress(request),
-        idempotencyKey,
-      }),
+    const view: InvitationLinkView = await answerRefusals(
+      () =>
+        this.regenerateInvitationLink.execute({
+          actorUserId: toActorUserId(),
+          organizationId: toOrganizationId(),
+          clientAddress: toClientAddress(request),
+          idempotencyKey,
+        }),
+      response,
     );
     return toInvitationLinkResponse(view);
   }

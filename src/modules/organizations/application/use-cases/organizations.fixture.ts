@@ -258,6 +258,9 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
     requestReplays: new Map(),
   };
 
+  /** What the fake database answers for the keyed writes of the last hour. */
+  public recentReplayWrites: { count: number; oldest: Date | null } = { count: 0, oldest: null };
+
   /** The clock of the fake database, which the replay records are written and read on. */
   public databaseClock: Clock | null = null;
 
@@ -1255,6 +1258,8 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
       },
       requestReplays: {
         lockKey: (): Promise<boolean> => Promise.resolve(true),
+        recentWrites: (): Promise<{ count: number; oldest: Date | null }> =>
+          Promise.resolve(this.recentReplayWrites),
         findLive: (scope: ReplayScope, request: string): Promise<ReplayRecord | null> => {
           const stored = tables.requestReplays.get(requestReplayKeyOf(scope));
           return Promise.resolve(

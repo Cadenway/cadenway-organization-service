@@ -102,10 +102,11 @@ export class ChangeMemberRole {
             );
             await followTransferRecipient(
               store,
+              member,
               changed,
               { type: 'user', id: input.actorUserId },
               input.clientAddress ?? null,
-              this.clock.now(),
+              this.clock,
             );
           }
           const view: MemberView | null = await store.members.view(

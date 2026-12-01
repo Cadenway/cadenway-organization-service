@@ -96,10 +96,11 @@ export class RemoveMember {
           );
           await followTransferRecipient(
             store,
+            member,
             removed,
             { type: 'user', id: input.actorUserId },
             input.clientAddress ?? null,
-            this.clock.now(),
+            this.clock,
           );
         },
       );

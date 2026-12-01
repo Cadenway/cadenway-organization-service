@@ -1,5 +1,7 @@
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
 
+import { Logger } from '@nestjs/common';
+
 import type { IssuedInvitationLinkToken } from '../../../application/models/invitation-links/issued-invitation-link-token.model.js';
 import type { InvitationLinkSecrets } from '../../../application/ports/outbound/security/invitation-links/invitation-link-secrets.port.js';
 
@@ -40,6 +42,27 @@ function derive(secret: Buffer, purpose: string): Buffer {
  */
 export class KeyedInvitationLinkSecrets implements InvitationLinkSecrets {
   // #region Properties
+  /**
+   * Property logger
+   *
+   * @description
+   * Logger of the adapter, routed to the JSON logs of the kit; it never writes a sealed value.
+   *
+   * @type {Logger}
+   * @readonly
+   */
+  private static readonly logger: Logger = new Logger(KeyedInvitationLinkSecrets.name);
+
+  /**
+   * Property reported
+   *
+   * @description
+   * Whether this process already logged a value it could not open.
+   *
+   * @type {boolean}
+   */
+  private static reported: boolean = false;
+
   /**
    * Property digestKey
    *
@@ -135,31 +158,51 @@ export class KeyedInvitationLinkSecrets implements InvitationLinkSecrets {
    * Method open
    *
    * @description
-   * Decrypts and authenticates a text `seal` produced.
+   * Decrypts and authenticates a text `seal` produced with the current key. A value sealed under a
+   * retired key (or altered) does not authenticate: it answers `null`, and the first such value of
+   * the process is logged at `warn`, without the value, so a key rotation shows in the logs once.
    *
    * @param {string} sealed - The sealed form.
-   * @returns {string} The text.
-   * @throws {Error} When the form is not one of `seal`, or its tag does not authenticate it.
+   * @returns {string | null} The text, or `null` when it does not authenticate.
    */
-  public open(sealed: string): string {
+  public open(sealed: string): string | null {
     const [prefix, iv, body] = sealed.split('.');
-    if (prefix !== SEALED_PREFIX || iv === undefined || body === undefined) {
-      throw new Error('The sealed value has an unknown format.');
+    const bytes: Buffer = Buffer.from(body ?? '', 'base64url');
+    if (prefix !== SEALED_PREFIX || iv === undefined || bytes.length < 16) {
+      return this.unreadable();
     }
-    const bytes: Buffer = Buffer.from(body, 'base64url');
-    if (bytes.length < 16) {
-      throw new Error('The sealed value is truncated.');
+    try {
+      const decipher = createDecipheriv(
+        'aes-256-gcm',
+        this.encryptionKey,
+        Buffer.from(iv, 'base64url'),
+      );
+      decipher.setAuthTag(bytes.subarray(bytes.length - 16));
+      return Buffer.concat([
+        decipher.update(bytes.subarray(0, bytes.length - 16)),
+        decipher.final(),
+      ]).toString('utf8');
+    } catch {
+      return this.unreadable();
     }
-    const decipher = createDecipheriv(
-      'aes-256-gcm',
-      this.encryptionKey,
-      Buffer.from(iv, 'base64url'),
-    );
-    decipher.setAuthTag(bytes.subarray(bytes.length - 16));
-    return Buffer.concat([
-      decipher.update(bytes.subarray(0, bytes.length - 16)),
-      decipher.final(),
-    ]).toString('utf8');
+  }
+
+  /**
+   * Method unreadable
+   *
+   * @description
+   * Reports, once per process, a sealed value the current key cannot open.
+   *
+   * @returns {null} Always.
+   */
+  private unreadable(): null {
+    if (!KeyedInvitationLinkSecrets.reported) {
+      KeyedInvitationLinkSecrets.reported = true;
+      KeyedInvitationLinkSecrets.logger.warn(
+        'A sealed invitation link value does not open with INVITATION_LINK_SECRET; it is treated as gone.',
+      );
+    }
+    return null;
   }
   // #endregion
 }
