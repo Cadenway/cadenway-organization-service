@@ -200,11 +200,15 @@ order on the organization: the new index starts each page at the cursor's organi
 `limit + 1` entries in order, from the index alone once the pages are all-visible, with no sort.
 Like `0013`, the file holds no statement: `src/migrate.ts` builds the new index concurrently
 (`finishMemberUserOrganizationIndex`, the same idempotent build as `0013`), and only once it is
-valid drops the older one with `drop index concurrently if exists`. Each concurrent statement
-first waits for a lock on `members` under the migrator's `lock_timeout` (5 s): a wait that reaches
-it (`55P03`, a long transaction on the table) runs the whole step again, catalog read included,
-after 1, 2, 4 then 8 seconds, five attempts in all, each retry logged; any other error, and the
-fifth timeout, stop the migration (`finishConcurrentIndex`, which `0013` shares). The older index cannot stay:
+valid drops the older one with `drop index concurrently if exists`. Since `if not exists` skips
+the build when an index of that name appeared after the catalog read, the catalog is read again
+after the build: anything but the expected definition, valid, stops the migration and keeps the
+older index. Each concurrent statement first waits for a lock on `members` under the migrator's
+`lock_timeout` (5 s): a wait that reaches it (`55P03`, a long transaction on the table) runs the
+whole step again, catalog read included, after 1, 2, 4 then 8 seconds, five attempts in all, each
+retry logged (`finishConcurrentIndex`, which `0013` shares). The fifth timeout keeps the older
+index and ends the migrator with exit code `75`, transient and retryable as-is
+(`docs/development.md`); any other error ends it with `1`. The older index cannot stay:
 the row-level security predicate makes the planner expect a few rows per account, so with both
 present it kept scanning and sorting every active membership of the account for the first page.
 Every query that used it (an equality on `user_id` of the active rows: the organizations of an

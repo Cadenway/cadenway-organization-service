@@ -11,6 +11,8 @@ import pg from 'pg';
 import { migrationConfigSchema } from './config/app-config.js';
 import type { MigrationConfig } from './config/app-config.js';
 import { jobQueues } from './config/job-queues.js';
+import { ConcurrentIndexLockTimeoutError } from './infrastructure/database/concurrent-index.js';
+import type { LockTimeoutRetry } from './infrastructure/database/concurrent-index.js';
 import { finishInvitationBatchReservationIndex } from './infrastructure/database/invitation-batch-reservation-index.js';
 import { finishMemberUserOrganizationIndex } from './infrastructure/database/member-user-organization-index.js';
 
@@ -28,7 +30,9 @@ import { finishMemberUserOrganizationIndex } from './infrastructure/database/mem
 // (0010), the reservation index of the invitation batch replays (0013) and the account and
 // organization index of the active members (0015), which then drops the index it replaces. A lock
 // wait of these concurrent statements that reaches the role's lock_timeout is retried with backoff,
-// each retry logged.
+// each retry logged. When it times out on every attempt, the migrator logs why on the standard
+// error and exits with LOCK_TIMEOUT_EXIT_CODE (75, EX_TEMPFAIL of sysexits.h): a transient failure,
+// which the deployment may retry by running the migrator again. Every other failure exits with 1.
 //
 // The migrator also provisions pg-boss and grants its runtime privileges to organization_app.
 /**
@@ -41,9 +45,22 @@ import { finishMemberUserOrganizationIndex } from './infrastructure/database/mem
  */
 const migrationsFolder: string = fileURLToPath(new URL('../migrations', import.meta.url));
 
-if (!existsSync(`${migrationsFolder}/meta/_journal.json`)) {
-  console.log('No migration has been generated yet: nothing to apply.');
-} else {
+/**
+ * Exit code of a run whose concurrent index finalization timed out on its lock waits on every
+ * attempt: `EX_TEMPFAIL` of sysexits.h, a transient failure to retry. Documented in
+ * `docs/development.md`; no other path of the service exits with it.
+ */
+const LOCK_TIMEOUT_EXIT_CODE = 75;
+
+/** Logs a lock timeout retry of an index finalization. */
+function logRetry(retry: LockTimeoutRetry): void {
+  console.log(
+    `A lock wait timed out while finishing ${retry.index}; attempt ${String(retry.nextAttempt)} of ${String(retry.attempts)} in ${String(retry.delayMs)} ms.`,
+  );
+}
+
+/** Applies the migrations, finishes the concurrent indexes and provisions the job queues. */
+async function applyMigrations(): Promise<void> {
   const migration: Readonly<MigrationConfig> = loadConfig(migrationConfigSchema);
   const pool: pg.Pool = new pg.Pool({
     connectionString: migration.MIGRATION_DATABASE_URL,
@@ -57,11 +74,8 @@ if (!existsSync(`${migrationsFolder}/meta/_journal.json`)) {
       );
       await migrate(drizzle({ client }), { migrationsFolder });
       await finishOutboxLeaseMigration(client);
-      const report = (message: string): void => {
-        console.log(message);
-      };
-      await finishInvitationBatchReservationIndex(client, report);
-      await finishMemberUserOrganizationIndex(client, report);
+      await finishInvitationBatchReservationIndex(client, logRetry);
+      await finishMemberUserOrganizationIndex(client, logRetry);
       console.log('Migrations applied.');
     } finally {
       client.release(true);
@@ -75,4 +89,16 @@ if (!existsSync(`${migrationsFolder}/meta/_journal.json`)) {
     queues: jobQueues,
   });
   console.log('Job queues provisioned.');
+}
+
+if (!existsSync(`${migrationsFolder}/meta/_journal.json`)) {
+  console.log('No migration has been generated yet: nothing to apply.');
+} else {
+  try {
+    await applyMigrations();
+  } catch (error) {
+    if (!(error instanceof ConcurrentIndexLockTimeoutError)) throw error;
+    console.error(error.message);
+    process.exitCode = LOCK_TIMEOUT_EXIT_CODE;
+  }
 }

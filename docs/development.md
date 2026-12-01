@@ -138,6 +138,17 @@ before it is merged, then never edit it again. `pnpm migration:run` builds and r
 version; it connects as the migrator role of `MIGRATION_DATABASE_URL` and applies what the journal
 does not list yet.
 
+The migrator exits with one of these codes:
+
+| Code | Meaning                                                                                                                                                                                                                                                       | Retry                                       |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| 0    | Migrations applied, concurrent indexes finished, job queues provisioned                                                                                                                                                                                       | None needed                                 |
+| 75   | `EX_TEMPFAIL`: the lock waits of a concurrent index finalization reached the migrator's `lock_timeout` on all five attempts (a long transaction held the table). The journal is committed, the replaced index is kept, the job queues are not provisioned yet | Transient: run the migrator again unchanged |
+| 1    | Any other failure: configuration, SQL, an index of an unexpected definition                                                                                                                                                                                   | Fix the cause first                         |
+
+A deployment that requeues the migration on `75` (cadenway-ops) finishes it without a new commit:
+every step is idempotent.
+
 The tables of the service kit reach the migrations through the platform module: the outbox,
 processed-ids and versions tables of `@cadenway/nest-messaging/outbox` and `idempotency_keys` of
 `@cadenway/nest-common/database` are re-exported from

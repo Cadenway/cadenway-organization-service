@@ -39,8 +39,43 @@ export interface ConcurrentIndex {
   // #endregion
 }
 
-/** Reports a lock timeout that the finalization of an index waits out before its next attempt. */
-export type LockTimeoutRetryReporter = (message: string) => void;
+/** A lock timeout that the finalization of an index waits out before its next attempt. */
+export interface LockTimeoutRetry {
+  // #region Properties
+  /** Name of the index being finished. */
+  readonly index: string;
+
+  /** The attempt about to run, from 2. */
+  readonly nextAttempt: number;
+
+  /** Attempts in all, the first included. */
+  readonly attempts: number;
+
+  /** Pause before the next attempt, in milliseconds. */
+  readonly delayMs: number;
+  // #endregion
+}
+
+/** Receives each lock timeout retry of a finalization, for the migrator to log it. */
+export type LockTimeoutRetryReporter = (retry: LockTimeoutRetry) => void;
+
+/**
+ * The lock waits of a finalization reached the role's `lock_timeout` on every attempt: a transient
+ * failure (a long transaction held the table), worth running the migrator again. Nothing was
+ * dropped. `cause` is the last `55P03` error.
+ */
+export class ConcurrentIndexLockTimeoutError extends Error {
+  // #region Constructor
+  /** Names the index and the attempts made. */
+  public constructor(index: string, attempts: number, cause: unknown) {
+    super(
+      `The lock waits of the ${index} finalization timed out on all ${String(attempts)} attempts; run the migrator again.`,
+      { cause },
+    );
+    this.name = 'ConcurrentIndexLockTimeoutError';
+  }
+  // #endregion
+}
 
 /** SQLSTATE `lock_not_available`, raised when a lock wait reaches the role's `lock_timeout`. */
 const LOCK_NOT_AVAILABLE = '55P03';
@@ -62,12 +97,18 @@ const FIRST_RETRY_DELAY_MS = 1_000;
  * Each concurrent statement first waits for a lock on the table, bounded by the role's
  * `lock_timeout` (5 s for the migrator). A wait that reaches it (`55P03`, a long transaction on the
  * table) is transient: the whole finalization runs again, catalog read included, after 1, 2, 4 then
- * 8 seconds, five attempts in all, so a migration is not lost to one busy moment. Any other error,
- * and the last lock timeout, stop the migration. The caller supplies a dedicated migrator session
- * outside any transaction and releases it afterwards.
+ * 8 seconds, five attempts in all, so a migration is not lost to one busy moment; each retry is
+ * reported. The fifth lock timeout throws `ConcurrentIndexLockTimeoutError`; any other error stops
+ * the migration as it is.
  *
- * @throws When another migrator holds the lock, the table is missing, the index differs, the lock
- * waits time out five times, or a statement fails otherwise.
+ * `create index concurrently if not exists` does nothing when an index of that name appeared after
+ * the catalog read, so the catalog is read again once the build ends: anything but the expected
+ * definition, valid, stops the migration before the replaced index is dropped. The caller supplies
+ * a dedicated migrator session outside any transaction and releases it afterwards.
+ *
+ * @throws {ConcurrentIndexLockTimeoutError} When the lock waits time out on all five attempts.
+ * @throws When another migrator holds the lock, the table is missing, the index differs or is not
+ * valid after the build, or a statement fails otherwise.
  */
 export async function finishConcurrentIndex(
   client: pg.PoolClient,
@@ -79,12 +120,18 @@ export async function finishConcurrentIndex(
       await finishOnce(client, index);
       return;
     } catch (error) {
-      if (!isLockTimeout(error) || attempt === LOCK_TIMEOUT_ATTEMPTS) throw error;
-      const delay = FIRST_RETRY_DELAY_MS * 2 ** (attempt - 1);
-      report(
-        `A lock wait timed out while finishing the ${index.description}; attempt ${String(attempt + 1)} of ${String(LOCK_TIMEOUT_ATTEMPTS)} in ${String(delay)} ms.`,
-      );
-      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      if (!isLockTimeout(error)) throw error;
+      if (attempt === LOCK_TIMEOUT_ATTEMPTS) {
+        throw new ConcurrentIndexLockTimeoutError(index.name, LOCK_TIMEOUT_ATTEMPTS, error);
+      }
+      const delayMs = FIRST_RETRY_DELAY_MS * 2 ** (attempt - 1);
+      report({
+        index: index.name,
+        nextAttempt: attempt + 1,
+        attempts: LOCK_TIMEOUT_ATTEMPTS,
+        delayMs,
+      });
+      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
     }
   }
 }
@@ -127,6 +174,12 @@ async function finishOnce(client: pg.PoolClient, index: ConcurrentIndex): Promis
       await client.query(`create index concurrently if not exists ${index.name}
         on public.${index.table} using btree (${index.columns.join(', ')})
         where ${index.where}`);
+      const built = await indexState(client, index);
+      if (built !== 'valid') {
+        throw new Error(
+          `The ${index.description} is ${built ?? 'gone with its table'} after its build, not the expected valid (${index.columns.join(', ')}) where ${index.where}; ${index.replaces ?? 'no index'} is kept.`,
+        );
+      }
     }
     if (index.replaces !== undefined) {
       await client.query(`drop index concurrently if exists public.${index.replaces}`);
