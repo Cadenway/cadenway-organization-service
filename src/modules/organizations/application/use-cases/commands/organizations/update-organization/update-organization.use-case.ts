@@ -12,6 +12,8 @@ import type { OrganizationView } from '../../../../projections/organizations/org
 import { requireActorMembership } from '../../../../services/members/actor-membership.service.js';
 import { assertVersionMatches } from '../../../../services/versions/version-check.service.js';
 import type { UpdateOrganizationInput } from './update-organization.input.js';
+import { holdAuditNames } from '../../../../services/audit/audit-names.service.js';
+import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /**
  * Class UpdateOrganization
@@ -70,6 +72,7 @@ export class UpdateOrganization {
     try {
       return await this.unitOfWork.runInRequestOrganization(
         async (store: OrganizationsStore): Promise<OrganizationView> => {
+          await holdAuditNames(store, input);
           const actor: Member = await requireActorMembership(
             store,
             input.organizationId,
@@ -90,6 +93,16 @@ export class UpdateOrganization {
               update.organization,
               update.changed,
               input.actorUserId,
+            );
+            await store.audit.record(
+              userAction({
+                organizationId: input.organizationId,
+                actorUserId: input.actorUserId,
+                clientAddress: input.clientAddress,
+                action: 'organization.updated',
+                target: { type: 'organization', id: input.organizationId },
+                details: { changed: update.changed },
+              }),
             );
           }
           return toOrganizationView(

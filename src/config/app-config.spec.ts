@@ -1,3 +1,5 @@
+import { generateKeyPairSync } from 'node:crypto';
+
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 
@@ -32,6 +34,7 @@ describe('appConfigSchema', () => {
       NATS_PASSWORD: 'organization',
       ORGANIZATION_SEAT_QUOTA_ENABLED: false,
       ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: false,
+      AUDIT_LOG_BILLING_EVENTS_ENABLED: false,
       INVITATION_BATCH_BUDGET_ENFORCED: false,
       INTERNAL_TOKEN_AUDIENCE: 'organization-service',
       INTERNAL_TOKEN_TRUSTED_ISSUERS: {
@@ -54,6 +57,34 @@ describe('appConfigSchema', () => {
 
     expect(() => loadConfig(appConfigSchema, example)).not.toThrow();
     expect(() => loadConfig(migrationConfigSchema, example)).not.toThrow();
+  });
+
+  it('signs Billing requests without an Identity URL, and refuses a URL without the key', () => {
+    const { x, d } = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+    const privateJwk = JSON.stringify({ kty: 'OKP', crv: 'Ed25519', x, d, kid: 'organization' });
+
+    expect(
+      loadConfig(appConfigSchema, {
+        ...complete,
+        BILLING_SERVICE_URL: 'http://billing-service:3012',
+        ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK: privateJwk,
+      }),
+    ).toMatchObject({ BILLING_SERVICE_URL: 'http://billing-service:3012' });
+    expect(() =>
+      loadConfig(appConfigSchema, {
+        ...complete,
+        BILLING_SERVICE_URL: 'http://billing-service:3012',
+      }),
+    ).toThrow();
+    expect(() =>
+      loadConfig(appConfigSchema, { ...complete, IDENTITY_SERVICE_URL: 'http://identity:3010' }),
+    ).toThrow();
+    expect(() =>
+      loadConfig(appConfigSchema, {
+        ...complete,
+        ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK: privateJwk,
+      }),
+    ).toThrow();
   });
 
   it('accepts one transaction attempt to disable retries', () => {
@@ -83,6 +114,15 @@ describe('appConfigSchema', () => {
     ).toMatchObject({
       ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: true,
       ORGANIZATION_SEAT_QUOTA_ENABLED: false,
+    });
+  });
+
+  it('enables the audit consumers of the Billing facts independently of the seat projection', () => {
+    expect(
+      loadConfig(appConfigSchema, { ...complete, AUDIT_LOG_BILLING_EVENTS_ENABLED: 'true' }),
+    ).toMatchObject({
+      AUDIT_LOG_BILLING_EVENTS_ENABLED: true,
+      ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: false,
     });
   });
 

@@ -17,6 +17,8 @@ import type { InvitationView } from '../../../../projections/invitations/invitat
 import { senderNameOf } from '../../../../services/invitations/sender-name.service.js';
 import { requireActorMembership } from '../../../../services/members/actor-membership.service.js';
 import type { ResendInvitationInput } from './resend-invitation.input.js';
+import { holdAuditNames } from '../../../../services/audit/audit-names.service.js';
+import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /**
  * Class ResendInvitation
@@ -97,6 +99,7 @@ export class ResendInvitation {
     try {
       return await this.unitOfWork.runInRequestOrganization(
         async (store: OrganizationsStore): Promise<InvitationView> => {
+          await holdAuditNames(store, input);
           const actor: Member = await requireActorMembership(
             store,
             input.organizationId,
@@ -140,6 +143,16 @@ export class ResendInvitation {
             memberCount: await store.members.countSeats(input.organizationId),
             language: organization.snapshot.defaultLanguage,
           });
+          await store.audit.record(
+            userAction({
+              organizationId: input.organizationId,
+              actorUserId: input.actorUserId,
+              clientAddress: input.clientAddress,
+              action: 'invitation.issued',
+              target: { type: 'invitation', id: resent.id, email: resent.snapshot.email },
+              details: { role: resent.snapshot.role },
+            }),
+          );
           const state: InvitationState = resent.snapshot;
           return {
             id: state.id,

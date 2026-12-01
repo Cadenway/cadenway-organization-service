@@ -15,9 +15,10 @@ import {
   Param,
   Post,
   Query,
+  Req,
   Res,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 
 import type { PagePosition } from '../../../../application/models/pagination/page-position.model.js';
 import type { InvitationStateView } from '../../../../application/projections/invitations/invitation-state-view.projection.js';
@@ -35,6 +36,7 @@ import { InvitationPath } from '../../dto/input/invitations/invitation-path.dto.
 import { InviteMembersBody } from '../../dto/input/invitations/invite-members-body.dto.js';
 import { ListInvitationsQuery } from '../../dto/input/invitations/list-invitations-query.dto.js';
 import { answerRefusals } from '../../errors/organizations/organization-refusal.problem.js';
+import { toClientAddress } from '../../mappers/context/client-address.mapper.js';
 import { toActorUserId, toOrganizationId } from '../../mappers/context/request-context.mapper.js';
 import {
   toInvitationResponse,
@@ -167,6 +169,7 @@ export class InvitationsController {
    * @param {InviteMembersBody} body - The addresses and the role.
    * @param {string | undefined} requestKey - The `Idempotency-Key` header, if sent.
    * @param {Response} response - The response, for `Retry-After`.
+   * @param {Request} request - The request, for the client address of the audit log.
    * @returns {Promise<InvitationBatchResult>} The outcomes.
    */
   @Post()
@@ -175,12 +178,14 @@ export class InvitationsController {
     @Body() body: InviteMembersBody,
     @Headers('idempotency-key') requestKey: string | undefined,
     @Res({ passthrough: true }) response: Response,
+    @Req() request: Request,
   ): Promise<InvitationBatchResult> {
     const idempotencyKey: string | undefined = invitationBatchKey(requestKey);
     const output: InviteMembersOutput = await answerRefusals(
       () =>
         this.inviteMembers.execute({
           actorUserId: toActorUserId(),
+          clientAddress: toClientAddress(request),
           organizationId: toOrganizationId(),
           emails: body.emails,
           role: body.role,
@@ -261,14 +266,16 @@ export class InvitationsController {
    * `403 organization.role-forbidden`, `404 invitation.not-found`, `409 invitation.answered`.
    *
    * @param {InvitationPath} path - The id of the invitation.
+   * @param {Request} request - The request, for the client address of the audit log.
    * @returns {Promise<void>} Resolves once revoked.
    */
   @Delete(':invitationId')
   @HttpCode(204)
-  public async revoke(@Param() path: InvitationPath): Promise<void> {
+  public async revoke(@Param() path: InvitationPath, @Req() request: Request): Promise<void> {
     await answerRefusals(() =>
       this.revokeInvitation.execute({
         actorUserId: toActorUserId(),
+        clientAddress: toClientAddress(request),
         organizationId: toOrganizationId(),
         invitationId: path.invitationId,
       }),
@@ -287,6 +294,7 @@ export class InvitationsController {
    * @param {EmptyBody} _body - The empty object of the contract, validated only.
    * @param {InvitationPath} path - The id of the invitation.
    * @param {Response} response - The response, for `Retry-After`.
+   * @param {Request} request - The request, for the client address of the audit log.
    * @returns {Promise<Invitation>} The invitation.
    */
   @Post(':invitationId/resend')
@@ -295,11 +303,13 @@ export class InvitationsController {
     @Body() _body: EmptyBody,
     @Param() path: InvitationPath,
     @Res({ passthrough: true }) response: Response,
+    @Req() request: Request,
   ): Promise<Invitation> {
     const view: InvitationView = await answerRefusals(
       () =>
         this.resendInvitation.execute({
           actorUserId: toActorUserId(),
+          clientAddress: toClientAddress(request),
           organizationId: toOrganizationId(),
           invitationId: path.invitationId,
         }),

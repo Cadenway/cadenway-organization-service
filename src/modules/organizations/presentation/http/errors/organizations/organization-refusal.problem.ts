@@ -146,6 +146,12 @@ function shapeOf(refusal: Refusal): ProblemShape {
       return { status: 422, code: 'idempotency.key-reused' };
     case 'idempotency-request-in-progress':
       return { status: 409, code: 'idempotency.request-in-progress' };
+    case 'audit-export-row-limit-reached':
+      return {
+        status: 422,
+        code: 'audit-log.export-row-limit-reached',
+        details: { maxRows: refusal.maxRows },
+      };
     case 'user-not-found':
       return { status: 404, code: 'user.not-found' };
     case 'user-not-synchronized':

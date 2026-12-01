@@ -10,6 +10,8 @@ import { requireManagingMembership } from '../../../../services/members/actor-me
 import { requireAvailableSeat } from '../../../../services/members/seat-limit.service.js';
 import { assertVersionMatches } from '../../../../services/versions/version-check.service.js';
 import type { ChangeMemberRoleInput } from './change-member-role.input.js';
+import { holdAuditNames } from '../../../../services/audit/audit-names.service.js';
+import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /**
  * Class ChangeMemberRole
@@ -71,6 +73,7 @@ export class ChangeMemberRole {
     try {
       return await this.unitOfWork.runInRequestOrganization(
         async (store: OrganizationsStore): Promise<MemberView> => {
+          await holdAuditNames(store, input);
           const { actor, member } = await requireManagingMembership(store, input);
           assertVersionMatches(input.expectedVersion, member.snapshot.version);
           const changed: Member = member.changeRole(input.role);
@@ -81,6 +84,16 @@ export class ChangeMemberRole {
             }
             await store.members.update(changed);
             await store.events.memberRoleChanged(changed, member.role, input.actorUserId);
+            await store.audit.record(
+              userAction({
+                organizationId: input.organizationId,
+                actorUserId: input.actorUserId,
+                clientAddress: input.clientAddress,
+                action: 'member.role-changed',
+                target: { type: 'member', id: changed.id },
+                details: { role: changed.role, previousRole: member.role },
+              }),
+            );
           }
           const view: MemberView | null = await store.members.view(
             input.organizationId,

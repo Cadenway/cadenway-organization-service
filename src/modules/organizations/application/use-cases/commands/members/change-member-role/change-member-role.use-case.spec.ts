@@ -57,6 +57,56 @@ describe('ChangeMemberRole and RemoveMember', () => {
     });
   });
 
+  it('records the change of role in the audit log with the client address of the request', async () => {
+    await change.execute({
+      actorUserId: CAMILLE.id,
+      organizationId: scenario.organizationId,
+      memberId: memberOf(INES.id),
+      role: 'member',
+      expectedVersion: null,
+      clientAddress: '192.0.2.14',
+    });
+
+    expect(scenario.store.tables.audit).toEqual([
+      {
+        organizationId: scenario.organizationId,
+        action: 'member.role-changed',
+        actor: { type: 'user', id: CAMILLE.id },
+        target: { type: 'member', id: memberOf(INES.id) },
+        ipAddress: '192.0.2.14',
+        details: { role: 'member', previousRole: 'admin' },
+      },
+    ]);
+    // The directory entries of the actor and of the member are held before any other lock.
+    expect(scenario.store.tables.heldNames).toEqual([[CAMILLE.id, INES.id]]);
+  });
+
+  it('records a removal with the role the member had, and nothing for a role kept', async () => {
+    await change.execute({
+      actorUserId: CAMILLE.id,
+      organizationId: scenario.organizationId,
+      memberId: memberOf(HUGO.id),
+      role: 'member',
+      expectedVersion: null,
+    });
+    await remove.execute({
+      actorUserId: INES.id,
+      organizationId: scenario.organizationId,
+      memberId: memberOf(HUGO.id),
+    });
+
+    expect(scenario.store.tables.audit).toEqual([
+      {
+        organizationId: scenario.organizationId,
+        action: 'member.removed',
+        actor: { type: 'user', id: INES.id },
+        target: { type: 'member', id: memberOf(HUGO.id) },
+        ipAddress: null,
+        details: { role: 'member' },
+      },
+    ]);
+  });
+
   it('answers the same member without an event for the same role', async () => {
     const same: MemberView = await change.execute({
       actorUserId: CAMILLE.id,

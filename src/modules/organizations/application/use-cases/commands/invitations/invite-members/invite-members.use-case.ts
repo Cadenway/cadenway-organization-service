@@ -30,6 +30,8 @@ import { senderNameOf } from '../../../../services/invitations/sender-name.servi
 import { requireActorMembership } from '../../../../services/members/actor-membership.service.js';
 import type { InviteMembersInput } from './invite-members.input.js';
 import type { InviteMembersOutput } from './invite-members.output.js';
+import { holdAuditNames } from '../../../../services/audit/audit-names.service.js';
+import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /**
  * Interface KeyedBatch
@@ -674,6 +676,7 @@ export class InviteMembers {
     },
   ): Promise<InviteMembersOutput> {
     const { organization, addresses, now } = batch;
+    await holdAuditNames(store, input);
     const windowStart = invitationEmailWindowStart(now);
     const senderUsage = await store.invitationEmails.lockSenderUsage(
       input.actorUserId,
@@ -793,6 +796,16 @@ export class InviteMembers {
     }
     await store.invitationEmails.record(invitation, input.actorUserId);
     await store.events.invitationIssued(invitation, mail);
+    await store.audit.record(
+      userAction({
+        organizationId: input.organizationId,
+        actorUserId: input.actorUserId,
+        clientAddress: input.clientAddress,
+        action: 'invitation.issued',
+        target: { type: 'invitation', id: invitation.id, email: invitation.snapshot.email },
+        details: { role: invitation.snapshot.role },
+      }),
+    );
     return { email: address.value, outcome: 'invited', invitationId: invitation.id };
   }
   // #endregion

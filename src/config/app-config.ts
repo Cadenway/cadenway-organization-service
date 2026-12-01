@@ -52,6 +52,12 @@ const optionalCursorSecret = z.preprocess(
  *   respective export cursors, as 32 bytes in canonical base64url.
  * - `ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED`: enables the Billing durable independently of
  *   seat admission enforcement. Defaults to false until the broker permissions are deployed.
+ * - `BILLING_SERVICE_URL`: Billing, whose signed `getBillingEntitlementInternal` the audit purge
+ *   reads to confirm the plan of an organization without a projected one; it signs with
+ *   `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`. Without it, such an organization keeps the
+ *   longest retention.
+ * - `AUDIT_LOG_BILLING_EVENTS_ENABLED`: subscribes the two audit log consumers of the Billing facts.
+ *   Defaults to false until the broker grants them.
  * - `INVITATION_BATCH_BUDGET_ENFORCED`: enforces the replay record budget of keyed invitation
  *   batches (`429 invitation.keyed-batch-limit-reached`). Defaults to false: enable it only once
  *   every serving gateway relays that code, and disable it before rolling the gateway back.
@@ -65,9 +71,11 @@ export type AppConfig = BaseConfig &
     readonly SEARCH_PROJECTION_CURSOR_SECRET?: string;
     readonly BILLING_AUTHORITY_CURSOR_SECRET?: string;
     readonly IDENTITY_SERVICE_URL?: string;
+    readonly BILLING_SERVICE_URL?: string;
     readonly ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK?: InternalTokenSignerConfig['INTERNAL_TOKEN_PRIVATE_JWK'];
     readonly ORGANIZATION_SEAT_QUOTA_ENABLED: boolean;
     readonly ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: boolean;
+    readonly AUDIT_LOG_BILLING_EVENTS_ENABLED: boolean;
     readonly INVITATION_BATCH_BUDGET_ENFORCED: boolean;
   };
 
@@ -89,6 +97,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
     ...messagingConfigShape,
     ...internalTokenVerifierConfigShape,
     IDENTITY_SERVICE_URL: z.url({ protocol: /^https?$/u }).optional(),
+    BILLING_SERVICE_URL: z.url({ protocol: /^https?$/u }).optional(),
     ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK:
       internalTokenSignerConfigShape.INTERNAL_TOKEN_PRIVATE_JWK.optional(),
     SEARCH_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: z.string().trim().optional(),
@@ -107,6 +116,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    AUDIT_LOG_BILLING_EVENTS_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
     INVITATION_BATCH_BUDGET_ENFORCED: z
       .enum(['true', 'false'])
       .default('false')
@@ -114,11 +127,30 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
   })
   .refine(
     (config) =>
-      (config.IDENTITY_SERVICE_URL === undefined) ===
-      (config.ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK === undefined),
+      config.IDENTITY_SERVICE_URL === undefined ||
+      config.ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK !== undefined,
     {
       path: ['IDENTITY_SERVICE_URL'],
-      error: 'Configure the Identity URL and Organization signing key together.',
+      error: 'Configure the Organization signing key with the Identity URL.',
+    },
+  )
+  .refine(
+    (config) =>
+      config.ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK === undefined ||
+      config.IDENTITY_SERVICE_URL !== undefined ||
+      config.BILLING_SERVICE_URL !== undefined,
+    {
+      path: ['ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK'],
+      error: 'Configure the Identity or the Billing URL the Organization signing key is for.',
+    },
+  )
+  .refine(
+    (config) =>
+      config.BILLING_SERVICE_URL === undefined ||
+      config.ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK !== undefined,
+    {
+      path: ['BILLING_SERVICE_URL'],
+      error: 'Configure the Organization signing key with the Billing URL.',
     },
   )
   .transform(

@@ -46,6 +46,8 @@ function fixture() {
     saveLogo: vi.fn<(logo: OrganizationLogo) => Promise<void>>().mockResolvedValue(undefined),
     appendLogoChanged: vi.fn().mockResolvedValue(undefined),
     appendUploadAbandoned: vi.fn().mockResolvedValue(undefined),
+    holdAuditNames: vi.fn().mockResolvedValue(undefined),
+    recordAudit: vi.fn().mockResolvedValue(undefined),
   } satisfies OrganizationLogoStore;
   const work: OrganizationLogoUnitOfWork = {
     run: (operation) => operation(store),

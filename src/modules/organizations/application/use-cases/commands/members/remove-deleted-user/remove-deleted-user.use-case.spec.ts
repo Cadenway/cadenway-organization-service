@@ -66,6 +66,23 @@ describe('RemoveDeletedUser', () => {
     });
   });
 
+  it('records each removal as the system without address, after the directory forgot the account', async () => {
+    scenario.store.tables.audit = [];
+
+    await remove.execute({ userId: INES.id, version: 7 });
+
+    expect(scenario.store.tables.audit).toEqual([
+      {
+        organizationId: scenario.organizationId,
+        action: 'member.removed',
+        actor: { type: 'system', id: 'organization-service' },
+        target: { type: 'member', id: scenario.memberIds.get(INES.id) ?? '' },
+        ipAddress: null,
+        details: { role: 'admin' },
+      },
+    ]);
+  });
+
   it('keeps the pending invitations the account sent, from « Ancien membre »', async () => {
     await remove.execute({ userId: INES.id, version: 7 });
 

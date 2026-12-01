@@ -38,5 +38,11 @@ export interface AcceptInvitationInput {
    * @readonly
    */
   readonly invitationId: string;
+
+  /**
+   * The client address the gateway forwarded with the request (`X-Forwarded-For`), for the audit
+   * log; absent or `null` when none was forwarded.
+   */
+  readonly clientAddress?: string | null;
   // #endregion
 }

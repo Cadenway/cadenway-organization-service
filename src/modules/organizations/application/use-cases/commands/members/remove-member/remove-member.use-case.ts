@@ -5,6 +5,8 @@ import type { Clock } from '../../../../ports/outbound/time/organizations/clock.
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import { requireManagingMembership } from '../../../../services/members/actor-membership.service.js';
 import type { RemoveMemberInput } from './remove-member.input.js';
+import { holdAuditNames } from '../../../../services/audit/audit-names.service.js';
+import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /**
  * Class RemoveMember
@@ -76,10 +78,21 @@ export class RemoveMember {
     try {
       await this.unitOfWork.runInRequestOrganization(
         async (store: OrganizationsStore): Promise<void> => {
+          await holdAuditNames(store, input);
           const { member } = await requireManagingMembership(store, input);
           const removed: Member = member.remove(now);
           await store.members.update(removed);
           await store.events.memberRemoved(removed, input.actorUserId);
+          await store.audit.record(
+            userAction({
+              organizationId: input.organizationId,
+              actorUserId: input.actorUserId,
+              clientAddress: input.clientAddress,
+              action: 'member.removed',
+              target: { type: 'member', id: removed.id },
+              details: { role: member.role },
+            }),
+          );
         },
       );
     } catch (error) {

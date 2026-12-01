@@ -113,6 +113,13 @@
       "when": 1796121066836,
       "tag": "0015_member_user_organization_index",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796142069868,
+      "tag": "0016_audit_log",
+      "breakpoints": true
     }
   ]
 }

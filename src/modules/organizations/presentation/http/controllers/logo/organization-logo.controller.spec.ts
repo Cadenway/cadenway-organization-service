@@ -70,16 +70,23 @@ describe('OrganizationLogoController', () => {
     expect(headers).toEqual({});
     expect(state).toEqual({ uploadId, state: 'pending', expiresAt: expiresAt.toISOString() });
     expect(lookup).toHaveBeenCalledExactlyOnceWith({ organizationId, actorUserId, uploadId });
-    await runWithOrganizationContext(context, () => controller.set({ uploadId }, '"7"', response));
+    await runWithOrganizationContext(context, () =>
+      controller.set({ uploadId }, '"7"', response, request),
+    );
     expect(publish).toHaveBeenCalledExactlyOnceWith({
       organizationId,
       actorUserId,
       uploadId,
       expectedVersion: 7,
+      clientAddress: null,
     });
     expect(setHeader).toHaveBeenCalledWith('ETag', '"8"');
-    await runWithOrganizationContext(context, () => controller.clear(undefined, response));
-    expect(remove).toHaveBeenCalledExactlyOnceWith({ organizationId, actorUserId });
+    await runWithOrganizationContext(context, () => controller.clear(undefined, response, request));
+    expect(remove).toHaveBeenCalledExactlyOnceWith({
+      organizationId,
+      actorUserId,
+      clientAddress: null,
+    });
     expect(setHeader).toHaveBeenCalledWith('ETag', '"9"');
   });
 });

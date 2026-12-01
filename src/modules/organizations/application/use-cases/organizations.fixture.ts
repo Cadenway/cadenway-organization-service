@@ -46,6 +46,8 @@ import type { ReceivedInvitationView } from '../projections/invitations/received
 import type { MemberView } from '../projections/members/member-view.projection.js';
 import type { RoleCounts } from '../projections/members/role-counts.projection.js';
 import type { MyOrganizationView } from '../projections/organizations/my-organization-view.projection.js';
+import type { AuditEntryDraft } from '../models/audit/audit-entry-draft.model.js';
+import type { AuditEntryView } from '../projections/audit/audit-entry-view.projection.js';
 
 /** An event appended to the fake outbox. */
 export interface RecordedEvent {
@@ -137,6 +139,12 @@ interface Tables {
 
   /** The fake outbox. */
   events: RecordedEvent[];
+
+  /** The fake audit log, the drafts as recorded. */
+  audit: AuditEntryDraft[];
+
+  /** The accounts each transaction held the directory entries of for its audit entries. */
+  heldNames: string[][];
   // #endregion
 }
 
@@ -181,6 +189,8 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
     senderEmails: [],
     replays: new Map(),
     events: [],
+    audit: [],
+    heldNames: [],
   };
 
   /** The clock of the fake database, which the replay records are written and read on. */
@@ -324,6 +334,8 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
       senderEmails: [...this.tables.senderEmails],
       replays: new Map(this.tables.replays),
       events: [...this.tables.events],
+      audit: [...this.tables.audit],
+      heldNames: [...this.tables.heldNames],
     };
     this.onCheckout?.();
     const result: TResult = await work(this.storeOf(tables));
@@ -970,6 +982,21 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           });
           return Promise.resolve();
         },
+      },
+      audit: {
+        holdNames: (userIds: readonly string[]): Promise<void> => {
+          tables.heldNames.push([...userIds]);
+          return Promise.resolve();
+        },
+        record: (entry: AuditEntryDraft): Promise<void> => {
+          tables.audit.push(entry);
+          return Promise.resolve();
+        },
+      },
+      auditLog: {
+        page: (): Promise<Page<AuditEntryView>> => Promise.resolve({ items: [], next: null }),
+        precedesStart: (instant: string): Promise<boolean> =>
+          Promise.resolve(instant < '2026-01-01T00:00:00Z'),
       },
     };
   }
