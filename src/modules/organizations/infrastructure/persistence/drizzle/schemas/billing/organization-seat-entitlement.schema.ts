@@ -4,7 +4,10 @@ import { bigint, check, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-co
 
 import { organizations } from '../organizations/organization.schema.js';
 
-/** Last committed Billing seat entitlement projected for an organization. */
+/**
+ * Last committed Billing seat entitlement projected for an organization. The seat limit is the
+ * one of the contract (at least 1): a Team seat decrease can go below the Free allowance.
+ */
 export const organizationSeatEntitlements = pgTable(
   'organization_seat_entitlements',
   {
@@ -21,7 +24,7 @@ export const organizationSeatEntitlements = pgTable(
     check('organization_seat_entitlements_plan_check', sql`char_length(${table.plan}) > 0`),
     check(
       'organization_seat_entitlements_limit_check',
-      sql`${table.seatLimit} between 5 and 9007199254740991`,
+      sql`${table.seatLimit} between 1 and 9007199254740991`,
     ),
     check(
       'organization_seat_entitlements_version_check',

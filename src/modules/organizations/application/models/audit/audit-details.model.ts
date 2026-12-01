@@ -15,8 +15,14 @@ export interface AuditDetails {
   /** The members of the organization profile that changed. */
   readonly changed?: readonly string[];
 
-  /** The plan after a change of subscription. */
+  /** The plan after a change of subscription, or the plan a scheduled change moves to. */
   readonly plan?: string;
+
+  /** Seats billed after a seat change, or the quantity the owner asked for a scheduled decrease. */
+  readonly seatQuantity?: number;
+
+  /** When a scheduled seat or plan change takes effect, the renewal, as the event carries it. */
+  readonly effectiveAt?: string;
 
   /** The metric of a quota. */
   readonly metric?: string;

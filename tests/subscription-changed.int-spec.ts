@@ -99,7 +99,7 @@ describe('Billing seat entitlement subscription', () => {
     expect(await processed(retained.id)).toEqual([{ event_id: retained.id }]);
   });
 
-  it('isolates version fences by tenant and ignores duplicates, stale versions and decreases', async () => {
+  it('isolates version fences by tenant, ignores duplicates and stale versions, and applies decreases', async () => {
     const before = stack.consumer(durable).delivered.consumer_seq;
     const otherTenant = snapshot(lumen, 1, 12);
     stack.publish(SUBSCRIPTION_CHANGED_V1, retained, newId());
@@ -114,7 +114,7 @@ describe('Billing seat entitlement subscription', () => {
     expect(projected).toHaveLength(2);
     expect(projected).toEqual(
       expect.arrayContaining([
-        { organization_id: atelier, version: 2, seat_limit: 18 },
+        { organization_id: atelier, version: 3, seat_limit: 16 },
         { organization_id: lumen, version: 1, seat_limit: 12 },
       ]),
     );
@@ -139,8 +139,8 @@ describe('Billing seat entitlement subscription', () => {
 
     expect(await projections()).toContainEqual({
       organization_id: atelier,
-      version: 2,
-      seat_limit: 18,
+      version: 3,
+      seat_limit: 16,
     });
     expect(await processed(wrongIssuer.id)).toEqual([]);
     expect(await processed(wrongActor.id)).toEqual([]);
@@ -298,6 +298,74 @@ describe('Billing seat entitlement subscription', () => {
       .send({ role: 'member' });
     expect(promotion.status).toBe(409);
     expect(promotion.body).toMatchObject({ code: 'organization.seat-quota-exceeded' });
+  });
+
+  it('applies a lower Team seat limit, keeps the members over it and admits again under the current Free allowance', async () => {
+    const organizationId = newId();
+    const ownerUserId = newId();
+    const guestUserId = newId();
+    const guestMemberId = newId();
+    const memberUserIds = Array.from({ length: 6 }, () => newId());
+    await stack.system(
+      `insert into organizations
+        (id, name, name_key, slug, default_language, team_size, primary_use, owner_user_id)
+       values ($1, 'Atelier Réduit', 'atelier reduit', 'atelier-reduit', 'fr', '1-5', 'other', $2)`,
+      [organizationId, ownerUserId],
+    );
+    await stack.system(
+      `insert into directory_users (user_id, name, name_key, email)
+       select id, 'Membre', 'membre', id::text || '@example.test'
+       from unnest($1::uuid[]) as id`,
+      [[ownerUserId, guestUserId, ...memberUserIds]],
+    );
+    await stack.system(
+      `insert into members (id, organization_id, user_id, role, joined_at)
+       values ($1, $2, $3, 'owner', now()), ($4, $2, $5, 'guest', now())`,
+      [newId(), organizationId, ownerUserId, guestMemberId, guestUserId],
+    );
+    await stack.system(
+      `insert into members (id, organization_id, user_id, role, joined_at)
+       select gen_random_uuid(), $1, id, 'member', now() from unnest($2::uuid[]) as id`,
+      [organizationId, memberUserIds],
+    );
+    let deliveries = stack.consumer(durable).delivered.consumer_seq;
+    const promote = async (): Promise<request.Response> =>
+      request(app.getHttpServer())
+        .patch(`/internal/v1/members/${guestMemberId}`)
+        .set('Authorization', await stack.bearer(ownerUserId, organizationId))
+        .set('If-Match', '"1"')
+        .send({ role: 'member' });
+
+    stack.publish(SUBSCRIPTION_CHANGED_V1, snapshot(organizationId, 1, 25));
+    // Below the former Free allowance: Team keeps no floor.
+    stack.publish(SUBSCRIPTION_CHANGED_V1, snapshot(organizationId, 2, 3));
+    deliveries += 2;
+    await drained(deliveries);
+    expect(await projections()).toContainEqual({
+      organization_id: organizationId,
+      version: 2,
+      seat_limit: 3,
+    });
+    const seats = await stack.system<{ count: number }>(
+      `select count(*)::int as count from members
+        where organization_id = $1 and removed_at is null and role <> 'guest'`,
+      [organizationId],
+    );
+    expect(seats).toEqual([{ count: 7 }]);
+    const refused = await promote();
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ code: 'organization.seat-quota-exceeded' });
+
+    stack.publish(SUBSCRIPTION_CHANGED_V1, snapshot(organizationId, 3, 10, 'free', 5_000_000_000));
+    await drained(deliveries + 1);
+    expect(await projections()).toContainEqual({
+      organization_id: organizationId,
+      version: 3,
+      seat_limit: 10,
+    });
+    const admitted = await promote();
+    expect(admitted.status).toBe(200);
+    expect(admitted.body).toMatchObject({ id: guestMemberId, role: 'member' });
   });
 
   it('rolls back the event ID on an uncommitted projection and retries the same delivery', async () => {

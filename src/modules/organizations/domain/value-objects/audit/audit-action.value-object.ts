@@ -3,7 +3,8 @@ import type { AuditCategory } from './audit-category.value-object.js';
 /**
  * What an audit entry records, `<entity>.<fact>`, as `AuditAction` of `components/audit-log.yaml`
  * lists it ("Journal d'audit"). The invitation link and the transfer of ownership actions are
- * listed so that the later phases that bring them only record them.
+ * listed so that the later phases that bring them only record them; the subscription.* actions
+ * other than subscription.changed come from subscription.changed.v2 of billing-service.
  */
 export type AuditAction =
   | 'organization.created'
@@ -21,7 +22,12 @@ export type AuditAction =
   | 'invitation-link.regenerated'
   | 'invitation-link.disabled'
   | 'subscription.changed'
-  | 'quota.threshold-reached';
+  | 'quota.threshold-reached'
+  | 'subscription.seats-changed'
+  | 'subscription.seat-change-scheduled'
+  | 'subscription.seat-change-cancelled'
+  | 'subscription.plan-change-scheduled'
+  | 'subscription.plan-change-cancelled';
 
 /**
  * The category of each action, for the filter of the log (`AuditCategory` of
@@ -45,6 +51,11 @@ const CATEGORIES: Readonly<Record<AuditAction, AuditCategory>> = {
   'invitation-link.disabled': 'invitations',
   'subscription.changed': 'billing',
   'quota.threshold-reached': 'billing',
+  'subscription.seats-changed': 'billing',
+  'subscription.seat-change-scheduled': 'billing',
+  'subscription.seat-change-cancelled': 'billing',
+  'subscription.plan-change-scheduled': 'billing',
+  'subscription.plan-change-cancelled': 'billing',
 };
 
 /** Every action this service records, in the order of the contract. */

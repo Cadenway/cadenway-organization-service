@@ -178,6 +178,44 @@ describe('audit log CSV', () => {
     ]);
   });
 
+  it('labels the seat and scheduled plan changes of subscription.changed.v2 with their author', async () => {
+    const billing = {
+      category: 'billing',
+      target: null,
+      ipAddress: null,
+    } as const;
+    const csv: string = await toAuditCsv([
+      entry({ ...billing, action: 'subscription.seats-changed', details: { seatQuantity: 25 } }),
+      entry({
+        ...billing,
+        action: 'subscription.seat-change-scheduled',
+        details: { seatQuantity: 20, effectiveAt: '2027-03-01T00:00:00Z' },
+      }),
+      entry({ ...billing, action: 'subscription.seat-change-cancelled', details: {} }),
+      entry({
+        ...billing,
+        action: 'subscription.plan-change-scheduled',
+        details: { plan: 'free', effectiveAt: '2027-03-01T00:00:00Z' },
+      }),
+      entry({
+        ...billing,
+        action: 'subscription.plan-change-cancelled',
+        actor: { type: 'system', id: 'billing-service', name: null, deleted: false },
+        details: {},
+      }),
+      entry({ ...billing, action: 'subscription.seats-changed', details: {} }),
+    ]);
+
+    expect(rowsOf(csv).slice(1)).toEqual([
+      '"2026-11-07T18:03:00Z";"Camille Martin";"a changé le nombre de sièges";"25 sièges";"—"',
+      '"2026-11-07T18:03:00Z";"Camille Martin";"a programmé une baisse des sièges";"20 sièges, à partir du 2027-03-01";"—"',
+      '"2026-11-07T18:03:00Z";"Camille Martin";"a annulé la baisse des sièges programmée";"—";"—"',
+      '"2026-11-07T18:03:00Z";"Camille Martin";"a programmé un changement de plan";"Gratuit, à partir du 2027-03-01";"—"',
+      '"2026-11-07T18:03:00Z";"Cadenway";"a annulé le changement de plan programmé";"—";"—"',
+      '"2026-11-07T18:03:00Z";"Camille Martin";"a changé le nombre de sièges";"—";"—"',
+    ]);
+  });
+
   it('encodes a large export chunk by chunk as it is read, never as one string', async () => {
     const stream = toAuditCsvStream(Array.from({ length: 10_000 }, () => entry({})));
     let chunks = 0;

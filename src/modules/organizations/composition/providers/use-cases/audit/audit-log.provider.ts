@@ -8,6 +8,7 @@ import type { OrganizationsUnitOfWork } from '../../../../application/ports/outb
 import { ForgetDeletedAccounts } from '../../../../application/use-cases/commands/audit/forget-deleted-accounts/forget-deleted-accounts.use-case.js';
 import { PurgeExpiredAuditEntries } from '../../../../application/use-cases/commands/audit/purge-expired-audit-entries/purge-expired-audit-entries.use-case.js';
 import { RecordBillingFact } from '../../../../application/use-cases/commands/audit/record-billing-fact/record-billing-fact.use-case.js';
+import { RecordSubscriptionChange } from '../../../../application/use-cases/commands/audit/record-subscription-change/record-subscription-change.use-case.js';
 import { ExportAuditLog } from '../../../../application/use-cases/queries/audit/export-audit-log/export-audit-log.use-case.js';
 import { ListAuditLog } from '../../../../application/use-cases/queries/audit/list-audit-log/list-audit-log.use-case.js';
 import { HttpBillingEntitlements } from '../../../../infrastructure/adapters/billing/billing-entitlements.adapter.js';
@@ -31,12 +32,23 @@ export const exportAuditLogProvider: FactoryProvider<ExportAuditLog> = {
     new ExportAuditLog(unitOfWork, clock),
 };
 
-/** Builds the recording of the Billing facts in the tenant transaction of their delivery. */
+/**
+ * Builds the recording of the Billing facts in the tenant transaction of their delivery, which
+ * follows the per-organization cutover while the v2 subscription entries are recorded.
+ */
 export const recordBillingFactProvider: FactoryProvider<RecordBillingFact> = {
   provide: RecordBillingFact,
+  inject: [UNIT_OF_WORK, CONFIG],
+  useFactory: (unitOfWork: OrganizationsUnitOfWork, config: AppConfig): RecordBillingFact =>
+    new RecordBillingFact(unitOfWork, config.AUDIT_LOG_SUBSCRIPTION_V2_ENABLED),
+};
+
+/** Builds the recording of `subscription.changed.v2` in the tenant transaction of its delivery. */
+export const recordSubscriptionChangeProvider: FactoryProvider<RecordSubscriptionChange> = {
+  provide: RecordSubscriptionChange,
   inject: [UNIT_OF_WORK],
-  useFactory: (unitOfWork: OrganizationsUnitOfWork): RecordBillingFact =>
-    new RecordBillingFact(unitOfWork),
+  useFactory: (unitOfWork: OrganizationsUnitOfWork): RecordSubscriptionChange =>
+    new RecordSubscriptionChange(unitOfWork),
 };
 
 /**
@@ -87,6 +99,7 @@ export const auditLogProviders: readonly FactoryProvider[] = [
   listAuditLogProvider,
   exportAuditLogProvider,
   recordBillingFactProvider,
+  recordSubscriptionChangeProvider,
   purgeExpiredAuditEntriesProvider,
   forgetDeletedAccountsProvider,
 ];

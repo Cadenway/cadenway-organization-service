@@ -8,7 +8,7 @@ import type { OrganizationRepository } from '../../../../../application/ports/ou
 import type { MyOrganizationView } from '../../../../../application/projections/organizations/my-organization-view.projection.js';
 import type { Organization } from '../../../../../domain/aggregates/organization/organization.aggregate.js';
 import { SlugTakenError } from '../../../../../domain/errors/organizations/slug-taken.error.js';
-import { FREE_SEAT_ENTITLEMENT } from '../../../../../domain/value-objects/billing/seat-entitlement.value-object.js';
+import { LEGACY_FREE_SEAT_ENTITLEMENT } from '../../../../../domain/value-objects/billing/seat-entitlement.value-object.js';
 import type { Role } from '../../../../../domain/value-objects/members/role.value-object.js';
 import type { OrganizationDraft } from '../../../../../domain/value-objects/organizations/organization-draft.value-object.js';
 import type { OrganizationState } from '../../../../../domain/value-objects/organizations/organization-state.value-object.js';
@@ -332,7 +332,7 @@ export class DrizzleOrganizationRepository implements OrganizationRepository {
         name: organizations.name,
         nameKey: organizations.nameKey,
         slug: organizations.slug,
-        plan: sql<string>`coalesce(${organizationSeatEntitlements.plan}, ${FREE_SEAT_ENTITLEMENT.plan})`,
+        plan: sql<string>`coalesce(${organizationSeatEntitlements.plan}, ${LEGACY_FREE_SEAT_ENTITLEMENT.plan})`,
         role: members.role,
         joinedAt: members.joinedAt,
         memberCount: seats,

@@ -42,5 +42,19 @@ export interface AuditEntryDraft {
    * organization, so that a redelivery records nothing more.
    */
   readonly sourceEventId?: string;
+
+  /**
+   * The fact of `sourceEventId` this entry records, for an event that records several
+   * (`subscription.changed.v2`, a value of its `changes`): the entry is then keyed by the event id
+   * and this value, so each fact is recorded once.
+   */
+  readonly sourceFact?: string;
+
+  /**
+   * The entitlement version of the `subscription.changed.v1` event a `subscription.changed` entry
+   * came from, kept outside the entry the log answers, to skip the same plan change when
+   * `subscription.changed.v2` brings it too.
+   */
+  readonly subscriptionEntitlementVersion?: number;
   // #endregion
 }

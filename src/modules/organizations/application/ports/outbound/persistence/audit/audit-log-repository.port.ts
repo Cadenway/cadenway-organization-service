@@ -34,5 +34,48 @@ export interface AuditLogRepository {
    * @returns {Promise<boolean>} `true` before the start.
    */
   precedesStart(instant: string): Promise<boolean>;
+
+  /**
+   * Takes the lock of the subscription entries of an organization until the transaction ends, so
+   * the recordings from `subscription.changed.v1` and `subscription.changed.v2` of one organization
+   * decide on its cutover point and its entries one after the other.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @returns {Promise<void>} Resolves once held.
+   */
+  lockSubscriptionEntries(organizationId: string): Promise<void>;
+
+  /**
+   * The cutover point of an organization: the entitlement version of the first
+   * `subscription.changed.v2` event handled for it, or `null` before any.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @returns {Promise<number | null>} The cutover point.
+   */
+  subscriptionCutover(organizationId: string): Promise<number | null>;
+
+  /**
+   * Keeps the cutover point of an organization when it has none yet.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @param {number} entitlementVersion - The entitlement version of the v2 event handled.
+   * @returns {Promise<void>} Resolves once kept, or found kept.
+   */
+  startSubscriptionCutover(organizationId: string, entitlementVersion: number): Promise<void>;
+
+  /**
+   * Whether a `subscription.changed` entry recorded from `subscription.changed.v1` carries this
+   * entitlement version and plan.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @param {number} entitlementVersion - The v1 `version`.
+   * @param {string} plan - The plan.
+   * @returns {Promise<boolean>} `true` when one does.
+   */
+  hasSubscriptionChangeFromV1(
+    organizationId: string,
+    entitlementVersion: number,
+    plan: string,
+  ): Promise<boolean>;
   // #endregion
 }

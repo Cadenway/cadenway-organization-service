@@ -63,6 +63,7 @@ providers of the module; no other module imports it.
 | `invitation_links`               | `organization_id`, the slot; unique `link_id`, unique `token_digest`             | `organization_id`, policy forced                       |
 | `request_replays`                | (`organization_id`, `actor_user_id`, `operation`, `key_digest`)                  | `organization_id`, policy forced                       |
 | `ownership_transfers`            | `id` (UUID v7); one `pending` per `organization_id`                              | `organization_id`, policy forced                       |
+| `subscription_audit_cutovers`    | `organization_id`, the cutover point of `subscription.changed.v2`                | `organization_id`, policy forced                       |
 
 Created by `migrations/0001_organizations_members_invitations.sql` and
 `migrations/0002_invitation_emails.sql`, with the `FORCE ROW LEVEL SECURITY` statements added by
@@ -318,6 +319,15 @@ list across organizations. The table is new and empty, so its indexes are built 
 transaction. Additive: the previous release never reads it, and a rollback keeps it (see Transfer of
 ownership).
 
+`migrations/0020_billing_new_limits_and_subscription_audit.sql` widens
+`organization_seat_entitlements_limit_check` from 5 to 1 seat at least, the contract's minimum, so
+a Team seat decrease below five applies; adds `subscription_audit_cutovers` and
+`audit_entries.subscription_entitlement_version`; and widens `audit_entries_action_check` with the
+actions of `subscription.changed.v2` (see Subscription changes in the audit log). Both checks are
+added `NOT VALID`: every existing row satisfies the former, narrower check, so no scan runs while
+the tables are locked; new rows are checked. Additive: the previous release writes nothing the new
+checks refuse and ignores the new column and table, and a rollback keeps them.
+
 ## API
 
 From `openapi/internal/organization-service.yaml` of the installed `@cadenway/contracts`; issuer
@@ -378,9 +388,15 @@ does not take part in these reads.
 The internal `ApplySeatEntitlement` operation uses the same lock to classify a verified Billing
 snapshot and apply it atomically using a one-row compare-and-set on the version classified.
 It keeps the projection for identical replays and refuses older or conflicting same-version
-values. Only a newer canonical Free snapshot of five seats and 2,000,000,000 bytes can decrease
-the seat limit. This remains true if the consumer missed an intervening plan version. Existing
-members keep their access if the organization is over the reduced limit.
+values. Any newer snapshot applies, a lower limit included: a Team seat decrease
+(`@cadenway/contracts` 0.52.0, seat quantity changes of `subscription.changed.v1`) or a return to
+Free, even if the consumer missed an intervening version. A Free snapshot must be canonical: at
+version zero only the legacy baseline of five seats and 2,000,000,000 bytes; at a committed
+version the current Free allowance of ten seats and 5,000,000,000 bytes, or the former one, which
+Billing committed before it migrated the organization. An organization without a projection keeps
+the legacy baseline, Billing's version zero, until Billing commits the current Free allowance at
+the next version. Existing members keep their access if the organization is over the reduced
+limit; admission refuses new seats until the count falls under it.
 
 | Route                                                                                | Organization | Success                     | Refusals                                                                                                                                                                                                                                                                                          |
 | ------------------------------------------------------------------------------------ | ------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -923,16 +939,17 @@ Ops protects the stream between the Organization exporter and the Task importer.
 
 ## Events consumed
 
-| Event                                   | Durable consumer                                     | Effect                          |
-| --------------------------------------- | ---------------------------------------------------- | ------------------------------- |
-| `user.signed-up.v1`                     | `organization-service__project-user-signed-up`       | Name and address, not verified  |
-| `user.email-verified.v1`                | `organization-service__project-user-email-verified`  | Verified address                |
-| `user.profile-updated.v1`               | `organization-service__project-user-profile-updated` | Name                            |
-| `user.email-changed.v1`                 | `organization-service__project-user-email-changed`   | Verified address                |
-| `user.two-step-verification-changed.v1` | `organization-service__project-user-two-step`        | Two-step verification on or off |
-| `user.deleted.v1`                       | `organization-service__remove-deleted-user`          | Memberships removed, forgotten  |
-| `subscription.changed.v1`               | `organization-service__record-subscription-change`   | Audit entry, when enabled       |
-| `quota.threshold-reached.v1`            | `organization-service__record-quota-threshold`       | Audit entry, when enabled       |
+| Event                                   | Durable consumer                                      | Effect                          |
+| --------------------------------------- | ----------------------------------------------------- | ------------------------------- |
+| `user.signed-up.v1`                     | `organization-service__project-user-signed-up`        | Name and address, not verified  |
+| `user.email-verified.v1`                | `organization-service__project-user-email-verified`   | Verified address                |
+| `user.profile-updated.v1`               | `organization-service__project-user-profile-updated`  | Name                            |
+| `user.email-changed.v1`                 | `organization-service__project-user-email-changed`    | Verified address                |
+| `user.two-step-verification-changed.v1` | `organization-service__project-user-two-step`         | Two-step verification on or off |
+| `user.deleted.v1`                       | `organization-service__remove-deleted-user`           | Memberships removed, forgotten  |
+| `subscription.changed.v1`               | `organization-service__record-subscription-change`    | Audit entry, when enabled       |
+| `quota.threshold-reached.v1`            | `organization-service__record-quota-threshold`        | Audit entry, when enabled       |
+| `subscription.changed.v2`               | `organization-service__record-subscription-change-v2` | Audit entries, when enabled     |
 
 - Each handler starts from what `EVENTS` still holds (`deliverPolicy: 'all'`): a new deployment
   learns the accounts of the last seven days before it started, not only the next ones.
@@ -1084,6 +1101,60 @@ read, pull from and acknowledge on these two consumers, each by its exact name a
   `evt.quota.threshold-reached.v1`.
 
 Billing must keep publication of `evt.quota.threshold-reached.v1` to itself, as for
+`evt.subscription.changed.v1`.
+
+### Subscription changes in the audit log (v2)
+
+`subscription.changed.v2` of billing-service (`@cadenway/contracts` 0.52.0) is recorded by
+`organization-service__record-subscription-change-v2` on `EVENTS` when
+`AUDIT_LOG_SUBSCRIPTION_V2_ENABLED=true` (default `false`, in `.env.example` and
+`deploy/compose.yaml`), independently of `AUDIT_LOG_BILLING_EVENTS_ENABLED`, from what `EVENTS`
+still holds, in the tenant transaction of the event's organization, with the redelivery schedule
+of the Billing facts and the same release cutoff (`RecordSubscriptionChange`). The schema is
+validated first, and the actor must be a `user` with a UUID account id (the owner) or the `system`
+actor `billing-service`: anything else is a dead letter.
+
+- **One entry per audited value of `changes`**, each in the `billing` category, without target nor
+  address, with the event's actor (the owner, its name read from the directory under the share lock
+  of its entry, taken first; or Cadenway) and the event's `occurredAt`: `subscribed` and
+  `plan-changed` give `subscription.changed` (`details.plan`); `seats-increased` and
+  `seats-decreased` give `subscription.seats-changed` (`details.seatQuantity`, omitted when `null`);
+  `seat-decrease-scheduled` gives `subscription.seat-change-scheduled` (`details.seatQuantity`, the
+  requested quantity, and `details.effectiveAt`); `seat-decrease-cancelled`,
+  `plan-change-scheduled` (`details.plan`, `details.effectiveAt`) and `plan-change-cancelled` give
+  `subscription.seat-change-cancelled`, `subscription.plan-change-scheduled` and
+  `subscription.plan-change-cancelled`. Any other value records nothing. Each entry is keyed by a
+  name-based UUID (version 5) of the value in the namespace of the event id, unique per
+  organization in `source_event_id`, so a redelivery records nothing more.
+- **Per-organization cutover.** The first v2 event handled for an organization keeps its
+  `entitlementVersion` in `subscription_audit_cutovers` (written once). While the switch is on,
+  `RecordBillingFact` records a `subscription.changed` entry from v1 only without a cutover point
+  or for a v1 `version` lower than it. A v2 `subscription.changed` entry is skipped, and only it,
+  when an entry recorded from v1 has the same entitlement version (`audit_entries.subscription_entitlement_version`,
+  which every v1 entry of this release keeps, never answered) and the same plan. Both recordings
+  decide under the transaction advisory lock `organization-subscription-audit:<organization>`, so
+  the two consumers of one organization never interleave. The seat limit and the retention keep
+  coming from `subscription.changed.v1` (see Billing seat entitlement).
+- **Switch off.** `RecordBillingFact` ignores the cutover point and records every v1 plan change, so
+  turning the switch off loses no plan change (an entry may then repeat one v2 recorded).
+- **Rollout.** Enable the switch only once every replica runs this release: an earlier release
+  records v1 entries without their entitlement version and ignores the cutover, so a plan change
+  could then be recorded twice. `migrations/0020_billing_new_limits_and_subscription_audit.sql`
+  adds the nullable column, the table (`FORCE ROW LEVEL SECURITY` added by hand) and the new actions
+  to `audit_entries_action_check`, widened `NOT VALID` (every existing row satisfies the former
+  check). Additive: the previous release ignores the column and the table, and a rollback keeps
+  them; the entries of the new actions stay and an earlier release answers them as recorded.
+
+**NATS grants (cadenway-ops, before enabling the switch).** The `organization` user may create,
+read, pull from and acknowledge on `organization-service__record-subscription-change-v2`, by its
+exact name and filter, as `compose.dev.yaml` grants it:
+
+- `$JS.API.CONSUMER.CREATE.EVENTS.organization-service__record-subscription-change-v2.evt.subscription.changed.v2`,
+  `$JS.API.CONSUMER.INFO.EVENTS.organization-service__record-subscription-change-v2`,
+  `$JS.API.CONSUMER.MSG.NEXT.EVENTS.organization-service__record-subscription-change-v2` and
+  `$JS.ACK.EVENTS.organization-service__record-subscription-change-v2.>`.
+
+Billing must keep publication of `evt.subscription.changed.v2` to itself, as for
 `evt.subscription.changed.v1`.
 
 ## Logo reservation expiry

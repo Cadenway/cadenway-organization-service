@@ -1,6 +1,7 @@
 import { organizationPolicy } from '@cadenway/nest-common/database';
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   check,
   index,
   jsonb,
@@ -23,7 +24,11 @@ import { organizations } from '../organizations/organization.schema.js';
  * - `target_user_id` is the account of a member target, kept to find the entries of a deleted
  *   account; the contract never answers it.
  * - `source_event_id` is the id of the event of another service a row records, unique in its
- *   organization, so a redelivery records nothing more.
+ *   organization, so a redelivery records nothing more. An event that records several facts
+ *   (`subscription.changed.v2`) keys each entry by a UUID derived from the event id and the fact.
+ * - `subscription_entitlement_version` is the entitlement version of the `subscription.changed.v1`
+ *   event a `subscription.changed` entry came from, never answered: the recording of
+ *   `subscription.changed.v2` skips a plan change v1 already recorded at that version.
  * - Account ids are lower-cased (`actor_id` of a user, `details.previousOwnerUserId`), checked,
  *   so the forgetting of an account compares one spelling.
  * - `occurred_at` of an action of this service is `clock_timestamp()` at the insert, after the
@@ -58,6 +63,7 @@ export const auditEntries = pgTable(
       .notNull()
       .default(sql`'{}'::jsonb`),
     sourceEventId: uuid('source_event_id'),
+    subscriptionEntitlementVersion: bigint('subscription_entitlement_version', { mode: 'number' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -103,7 +109,7 @@ export const auditEntries = pgTable(
     ),
     check(
       'audit_entries_action_check',
-      sql`${table.action} in ('organization.created', 'organization.updated', 'organization.logo-changed', 'ownership-transfer.requested', 'ownership-transfer.cancelled', 'organization.ownership-transferred', 'member.joined', 'member.role-changed', 'member.removed', 'invitation.issued', 'invitation.revoked', 'invitation-link.created', 'invitation-link.regenerated', 'invitation-link.disabled', 'subscription.changed', 'quota.threshold-reached')`,
+      sql`${table.action} in ('organization.created', 'organization.updated', 'organization.logo-changed', 'ownership-transfer.requested', 'ownership-transfer.cancelled', 'organization.ownership-transferred', 'member.joined', 'member.role-changed', 'member.removed', 'invitation.issued', 'invitation.revoked', 'invitation-link.created', 'invitation-link.regenerated', 'invitation-link.disabled', 'subscription.changed', 'quota.threshold-reached', 'subscription.seats-changed', 'subscription.seat-change-scheduled', 'subscription.seat-change-cancelled', 'subscription.plan-change-scheduled', 'subscription.plan-change-cancelled')`,
     ),
     check(
       'audit_entries_actor_check',

@@ -141,6 +141,13 @@
       "when": 1796153264497,
       "tag": "0019_request_replays_recent_index",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796163297196,
+      "tag": "0020_billing_new_limits_and_subscription_audit",
+      "breakpoints": true
     }
   ]
 }

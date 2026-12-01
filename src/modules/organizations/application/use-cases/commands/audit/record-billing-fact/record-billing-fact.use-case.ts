@@ -1,3 +1,4 @@
+import { recordsSubscriptionChangeFromV1 } from '../../../../../domain/policies/audit/subscription-audit.policy.js';
 import type { AuditEntryDraft } from '../../../../models/audit/audit-entry-draft.model.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
@@ -14,11 +15,20 @@ import type { RecordBillingFactInput } from './record-billing-fact.input.js';
  * the log started (`AuditLogRepository.precedesStart`, the migration that created it) is not recorded:
  * the log holds nothing from before its release, while the consumers start from what `EVENTS`
  * still holds, so the facts published after the release and before the switch is on are caught up.
+ *
+ * A `subscription.changed` entry keeps the entitlement version of its event. While the entries of
+ * `subscription.changed.v2` are recorded (`subscriptionV2Enabled`), it is recorded under the lock
+ * of the organization's subscription entries, and only before the organization's cutover point or
+ * for a version lower than it (`recordsSubscriptionChangeFromV1`,
+ * `asyncapi/billing-service.yaml`).
  */
 export class RecordBillingFact {
   // #region Constructor
-  /** Takes the transactions of the module. */
-  public constructor(private readonly unitOfWork: OrganizationsUnitOfWork) {}
+  /** Takes the transactions of the module and whether the v2 subscription entries are recorded. */
+  public constructor(
+    private readonly unitOfWork: OrganizationsUnitOfWork,
+    private readonly subscriptionV2Enabled: boolean = false,
+  ) {}
   // #endregion
 
   // #region Methods
@@ -41,7 +51,13 @@ export class RecordBillingFact {
     };
     const entry: AuditEntryDraft =
       input.fact === 'subscription.changed'
-        ? { ...common, action: 'subscription.changed', target: null, details: { plan: input.plan } }
+        ? {
+            ...common,
+            action: 'subscription.changed',
+            target: null,
+            details: { plan: input.plan },
+            subscriptionEntitlementVersion: input.version,
+          }
         : {
             ...common,
             action: 'quota.threshold-reached',
@@ -53,6 +69,15 @@ export class RecordBillingFact {
         // A fact committed before the log started is outside it, whenever it is delivered.
         if (await store.auditLog.precedesStart(input.occurredAt)) {
           return;
+        }
+        if (input.fact === 'subscription.changed' && this.subscriptionV2Enabled) {
+          await store.auditLog.lockSubscriptionEntries(input.organizationId);
+          const cutover: number | null = await store.auditLog.subscriptionCutover(
+            input.organizationId,
+          );
+          if (!recordsSubscriptionChangeFromV1(cutover, input.version)) {
+            return;
+          }
         }
         await store.audit.record(entry);
       },

@@ -11,23 +11,27 @@ import {
 import { ForgetDeletedAccounts } from '../../../../application/use-cases/commands/audit/forget-deleted-accounts/forget-deleted-accounts.use-case.js';
 import { PurgeExpiredAuditEntries } from '../../../../application/use-cases/commands/audit/purge-expired-audit-entries/purge-expired-audit-entries.use-case.js';
 import { RecordBillingFact } from '../../../../application/use-cases/commands/audit/record-billing-fact/record-billing-fact.use-case.js';
+import { RecordSubscriptionChange } from '../../../../application/use-cases/commands/audit/record-subscription-change/record-subscription-change.use-case.js';
 import { ForgetDeletedAccountsHandler } from '../../../../presentation/jobs/handlers/audit/forget-deleted-accounts.handler.js';
 import { PurgeExpiredAuditEntriesHandler } from '../../../../presentation/jobs/handlers/audit/purge-expired-audit-entries.handler.js';
 import { BillingAuditFactsHandler } from '../../../../presentation/messaging/handlers/billing/billing-audit-facts.handler.js';
 
-/** Wires the audit consumers of the Billing facts with their rollout switch. */
+/** Wires the audit consumers of the Billing facts with their rollout switches. */
 export const billingAuditFactsHandlerProvider: FactoryProvider<BillingAuditFactsHandler> = {
   provide: BillingAuditFactsHandler,
-  inject: [EventConsumers, RecordBillingFact, CONFIG],
+  inject: [EventConsumers, RecordBillingFact, RecordSubscriptionChange, CONFIG],
   useFactory: (
     consumers: EventConsumers,
     recordBillingFact: RecordBillingFact,
+    recordSubscriptionChange: RecordSubscriptionChange,
     config: AppConfig,
   ): BillingAuditFactsHandler =>
     new BillingAuditFactsHandler(
       consumers,
       recordBillingFact,
+      recordSubscriptionChange,
       config.AUDIT_LOG_BILLING_EVENTS_ENABLED,
+      config.AUDIT_LOG_SUBSCRIPTION_V2_ENABLED,
     ),
 };
 
