@@ -248,6 +248,28 @@ export class DrizzleOrganizationRepository implements OrganizationRepository {
   }
 
   /**
+   * Method findForChange
+   *
+   * @description
+   * Loads and locks an organization `FOR NO KEY UPDATE`: the writes of its own columns wait for
+   * each other, while the foreign-key checks of the rows that reference it (`FOR KEY SHARE`, such as
+   * an audit entry or a membership inserted by a concurrent role change) never wait on it.
+   *
+   * @param {string} organizationId - Id of the organization.
+   * @returns {Promise<Organization | null>} The organization, or `null`.
+   */
+  public async findForChange(organizationId: string): Promise<Organization | null> {
+    const rows: OrganizationRow[] = await this.db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .limit(1)
+      .for('no key update');
+    const row: OrganizationRow | undefined = rows[0];
+    return row === undefined ? null : toOrganization(row);
+  }
+
+  /**
    * Method update
    *
    * @description
@@ -272,6 +294,7 @@ export class DrizzleOrganizationRepository implements OrganizationRepository {
           description: state.description,
           website: state.website,
           defaultLanguage: state.defaultLanguage,
+          ownerUserId: state.ownerUserId,
           version: state.version,
           updatedAt: sql`now()`,
         })

@@ -5,7 +5,10 @@ import type { SeatEntitlementRepository } from '../../ports/outbound/persistence
 import type { DirectoryRepository } from '../../ports/outbound/persistence/directory/directory-repository.port.js';
 import type { InvitationBatchReplayRepository } from '../../ports/outbound/persistence/invitations/invitation-batch-replay-repository.port.js';
 import type { InvitationEmailRepository } from '../../ports/outbound/persistence/invitations/invitation-email-repository.port.js';
+import type { InvitationLinkRepository } from '../../ports/outbound/persistence/invitation-links/invitation-link-repository.port.js';
 import type { InvitationRepository } from '../../ports/outbound/persistence/invitations/invitation-repository.port.js';
+import type { OwnershipTransferRepository } from '../../ports/outbound/persistence/ownership-transfers/ownership-transfer-repository.port.js';
+import type { RequestReplayRepository } from '../../ports/outbound/persistence/replays/request-replay-repository.port.js';
 import type { MemberRepository } from '../../ports/outbound/persistence/members/member-repository.port.js';
 import type { OrganizationRepository } from '../../ports/outbound/persistence/organizations/organization-repository.port.js';
 
@@ -85,6 +88,15 @@ export interface OrganizationsStore {
    * @readonly
    */
   readonly directory: DirectoryRepository;
+
+  /** The invitation link slot of each organization and the link in it. */
+  readonly invitationLinks: InvitationLinkRepository;
+
+  /** The transfers of ownership. */
+  readonly ownershipTransfers: OwnershipTransferRepository;
+
+  /** The replay records of the keyed writes of the invitation link and of the transfers. */
+  readonly requestReplays: RequestReplayRepository;
 
   /** The recorder of the audit log, in the transaction of the action it records. */
   readonly audit: AuditRecorder;

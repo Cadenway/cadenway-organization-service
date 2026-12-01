@@ -58,9 +58,16 @@ const optionalCursorSecret = z.preprocess(
  *   longest retention.
  * - `AUDIT_LOG_BILLING_EVENTS_ENABLED`: subscribes the two audit log consumers of the Billing facts.
  *   Defaults to false until the broker grants them.
+ * - `INVITATION_LINK_SECRET`: the key of the invitation link tokens, 32 bytes in canonical
+ *   base64url shared by the replicas, from which the digest and the encryption at rest of the
+ *   tokens are derived. Without it, the invitation link routes are not served (`404`, which the
+ *   gateway answers as `503 upstream.unavailable`).
  * - `INVITATION_BATCH_BUDGET_ENFORCED`: enforces the replay record budget of keyed invitation
  *   batches (`429 invitation.keyed-batch-limit-reached`). Defaults to false: enable it only once
  *   every serving gateway relays that code, and disable it before rolling the gateway back.
+ * - `OWNERSHIP_TRANSFERS_ENABLED`: serves the transfer of ownership routes. Defaults to false: the
+ *   contract enables them only once identity-service, task-service and realtime-gateway consume
+ *   `organization.ownership-transferred.v1`; off, they answer `404` (`503` at the gateway).
  *
  * `OTEL_EXPORTER_OTLP_ENDPOINT` is read by `telemetry.ts`, before the application exists.
  */
@@ -70,6 +77,7 @@ export type AppConfig = BaseConfig &
   InternalTokenVerifierConfig & {
     readonly SEARCH_PROJECTION_CURSOR_SECRET?: string;
     readonly BILLING_AUTHORITY_CURSOR_SECRET?: string;
+    readonly INVITATION_LINK_SECRET?: string;
     readonly IDENTITY_SERVICE_URL?: string;
     readonly BILLING_SERVICE_URL?: string;
     readonly ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK?: InternalTokenSignerConfig['INTERNAL_TOKEN_PRIVATE_JWK'];
@@ -77,6 +85,7 @@ export type AppConfig = BaseConfig &
     readonly ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: boolean;
     readonly AUDIT_LOG_BILLING_EVENTS_ENABLED: boolean;
     readonly INVITATION_BATCH_BUDGET_ENFORCED: boolean;
+    readonly OWNERSHIP_TRANSFERS_ENABLED: boolean;
   };
 
 /**
@@ -108,6 +117,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
     NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: z.string().trim().optional(),
     SEARCH_PROJECTION_CURSOR_SECRET: optionalCursorSecret,
     BILLING_AUTHORITY_CURSOR_SECRET: optionalCursorSecret,
+    INVITATION_LINK_SECRET: optionalCursorSecret,
     ORGANIZATION_SEAT_QUOTA_ENABLED: z
       .enum(['true', 'false'])
       .default('false')
@@ -121,6 +131,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .default('false')
       .transform((value) => value === 'true'),
     INVITATION_BATCH_BUDGET_ENFORCED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    OWNERSHIP_TRANSFERS_ENABLED: z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
@@ -164,6 +178,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
         NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: notificationKeys,
         SEARCH_PROJECTION_CURSOR_SECRET: searchCursorSecret,
         BILLING_AUTHORITY_CURSOR_SECRET: billingCursorSecret,
+        INVITATION_LINK_SECRET: invitationLinkSecret,
         ...baseConfig
       },
       context,
@@ -212,6 +227,9 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
         ...(billingCursorSecret === undefined
           ? {}
           : { BILLING_AUTHORITY_CURSOR_SECRET: billingCursorSecret }),
+        ...(invitationLinkSecret === undefined
+          ? {}
+          : { INVITATION_LINK_SECRET: invitationLinkSecret }),
       };
     },
   );

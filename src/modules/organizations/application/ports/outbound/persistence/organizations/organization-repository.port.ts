@@ -51,6 +51,19 @@ export interface OrganizationRepository {
   findForUpdate(organizationId: string): Promise<Organization | null>;
 
   /**
+   * Method findForChange
+   *
+   * @description
+   * Loads and locks an organization `FOR NO KEY UPDATE`, until the commit: it serializes the
+   * changes of its columns (a transfer of ownership, its version) without making the foreign-key
+   * checks of the rows that reference it wait.
+   *
+   * @param {string} organizationId - Id of the organization.
+   * @returns {Promise<Organization | null>} The organization, or `null`.
+   */
+  findForChange(organizationId: string): Promise<Organization | null>;
+
+  /**
    * Method update
    *
    * @description

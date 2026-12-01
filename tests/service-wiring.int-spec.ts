@@ -72,12 +72,15 @@ const businessTables = [
   'directory_users',
   'invitation_batch_replays',
   'invitation_emails',
+  'invitation_links',
   'invitation_sender_emails',
   'invitations',
   'members',
   'organization_logo_reservations',
   'organization_seat_entitlements',
   'organizations',
+  'ownership_transfers',
+  'request_replays',
 ] as const;
 
 /** Every table of `public`, in the order PostgreSQL sorts their names. */
@@ -411,6 +414,7 @@ describe('organization-service wiring', () => {
       { relname: 'idempotency_keys', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'invitation_batch_replays', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'invitation_emails', relrowsecurity: true, relforcerowsecurity: true },
+      { relname: 'invitation_links', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'invitation_sender_emails', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'invitations', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'members', relrowsecurity: true, relforcerowsecurity: true },
@@ -426,7 +430,9 @@ describe('organization-service wiring', () => {
       },
       { relname: 'organizations', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'outbox_events', relrowsecurity: true, relforcerowsecurity: true },
+      { relname: 'ownership_transfers', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'processed_events', relrowsecurity: false, relforcerowsecurity: false },
+      { relname: 'request_replays', relrowsecurity: true, relforcerowsecurity: true },
     ]);
     expect(policies.rows).toEqual([
       { tablename: 'audit_entries', policyname: 'audit_entries_organization_isolation' },
@@ -437,6 +443,7 @@ describe('organization-service wiring', () => {
         policyname: 'invitation_batch_replays_organization_isolation',
       },
       { tablename: 'invitation_emails', policyname: 'invitation_emails_organization_isolation' },
+      { tablename: 'invitation_links', policyname: 'invitation_links_organization_isolation' },
       {
         tablename: 'invitation_sender_emails',
         policyname: 'invitation_sender_emails_sender_isolation',
@@ -453,6 +460,11 @@ describe('organization-service wiring', () => {
       },
       { tablename: 'organizations', policyname: 'organizations_organization_isolation' },
       { tablename: 'outbox_events', policyname: 'outbox_events_organization_isolation' },
+      {
+        tablename: 'ownership_transfers',
+        policyname: 'ownership_transfers_organization_isolation',
+      },
+      { tablename: 'request_replays', policyname: 'request_replays_organization_isolation' },
     ]);
   });
 

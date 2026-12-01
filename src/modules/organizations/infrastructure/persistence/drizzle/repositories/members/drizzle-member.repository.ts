@@ -346,6 +346,24 @@ export class DrizzleMemberRepository implements MemberRepository {
   }
 
   /**
+   * Method lockAccountAdmission
+   *
+   * @description
+   * Serializes the creation of the membership of one account in one organization until the
+   * transaction ends: the acceptance of an invitation and the join with the invitation link both
+   * take it before they look for an active membership, so the second one finds the first one's.
+   *
+   * @param {string} organizationId - The organization in the current tenant context.
+   * @param {string} userId - The account that joins.
+   * @returns {Promise<void>} Resolves after acquiring the transaction-scoped lock.
+   */
+  public async lockAccountAdmission(organizationId: string, userId: string): Promise<void> {
+    await this.db.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended('organization-account-admission:' || ${organizationId}::uuid::text || ':' || ${userId}::uuid::text, 0))`,
+    );
+  }
+
+  /**
    * Method countSeats
    *
    * @description

@@ -120,6 +120,27 @@
       "when": 1796142069868,
       "tag": "0016_audit_log",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796146008014,
+      "tag": "0017_invitation_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796151610959,
+      "tag": "0018_ownership_transfers",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796153264497,
+      "tag": "0019_request_replays_recent_index",
+      "breakpoints": true
     }
   ]
 }

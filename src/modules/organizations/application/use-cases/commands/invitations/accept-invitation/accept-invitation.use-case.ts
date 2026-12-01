@@ -180,6 +180,8 @@ export class AcceptInvitation {
     if (requiresSeat) {
       await store.members.lockSeatAdmission(organizationId);
     }
+    // Serializes this membership with a join by the invitation link of the same account.
+    await store.members.lockAccountAdmission(organizationId, actorUserId);
     const existing: Member | null = await store.members.findActiveOfUser(
       organizationId,
       actorUserId,

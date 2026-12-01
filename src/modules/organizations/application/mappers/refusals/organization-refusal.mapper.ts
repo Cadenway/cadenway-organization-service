@@ -7,6 +7,10 @@ import { InvitationKeyedBatchLimitReachedError } from '../../../domain/errors/in
 import { InvitationExpiredError } from '../../../domain/errors/invitations/invitation-expired.error.js';
 import { InvitationResendThrottledError } from '../../../domain/errors/invitations/invitation-resend-throttled.error.js';
 import { InvitationRevokedError } from '../../../domain/errors/invitations/invitation-revoked.error.js';
+import { InvitationLinkDomainMismatchError } from '../../../domain/errors/invitation-links/invitation-link-domain-mismatch.error.js';
+import { InvitationLinkExpiredError } from '../../../domain/errors/invitation-links/invitation-link-expired.error.js';
+import { OwnershipTransferNotPendingError } from '../../../domain/errors/ownership-transfers/ownership-transfer-not-pending.error.js';
+import { OwnershipTransferRecipientIneligibleError } from '../../../domain/errors/ownership-transfers/ownership-transfer-recipient-ineligible.error.js';
 import { MemberRemovedError } from '../../../domain/errors/members/member-removed.error.js';
 import { OwnerProtectedError } from '../../../domain/errors/members/owner-protected.error.js';
 import { RoleForbiddenError } from '../../../domain/errors/members/role-forbidden.error.js';
@@ -93,6 +97,21 @@ function refusalOf(error: unknown): Refusal | null {
   }
   if (error instanceof InvitationBatchKeyReusedError) {
     return { reason: 'idempotency-key-reused' };
+  }
+  if (error instanceof OwnershipTransferNotPendingError) {
+    return { reason: 'ownership-transfer-not-pending', status: error.status };
+  }
+  if (error instanceof OwnershipTransferRecipientIneligibleError) {
+    return { reason: 'ownership-transfer-recipient-ineligible', role: error.role };
+  }
+  if (error instanceof InvitationLinkExpiredError) {
+    return { reason: 'invitation-link-expired', expiresAt: error.expiresAt };
+  }
+  if (error instanceof InvitationLinkDomainMismatchError) {
+    return {
+      reason: 'invitation-link-email-domain-mismatch',
+      allowedEmailDomain: error.allowedEmailDomain,
+    };
   }
   return null;
 }

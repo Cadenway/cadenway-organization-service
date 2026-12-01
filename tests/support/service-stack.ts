@@ -329,6 +329,22 @@ export class ServiceStack {
   }
 
   /**
+   * Signs the internal token the gateway sends for a request without a session, such as the
+   * inspection of an invitation link.
+   *
+   * @returns `Bearer <token>`.
+   */
+  public async anonymousBearer(): Promise<string> {
+    if (this.signer === undefined) {
+      throw new Error('The application did not start.');
+    }
+    return `Bearer ${await this.signer.sign('organization-service', {
+      actor: { type: 'anonymous', id: null },
+      organizationId: null,
+    })}`;
+  }
+
+  /**
    * Stops the application and removes the project, its containers and its volumes.
    */
   public async stop(): Promise<void> {

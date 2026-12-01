@@ -10,6 +10,7 @@
  */
 export type Refusal =
   | { readonly reason: 'invalid-field'; readonly field: string; readonly code: string }
+  | { readonly reason: 'invalid-header'; readonly header: string; readonly code: string }
   | { readonly reason: 'organization-not-found' }
   | { readonly reason: 'role-forbidden' }
   | { readonly reason: 'slug-taken'; readonly slug: string }
@@ -34,5 +35,17 @@ export type Refusal =
   | { readonly reason: 'idempotency-key-reused' }
   | { readonly reason: 'idempotency-request-in-progress' }
   | { readonly reason: 'audit-export-row-limit-reached'; readonly maxRows: number }
+  | { readonly reason: 'invitation-link-not-found' }
+  | { readonly reason: 'invitation-link-expired'; readonly expiresAt: Date }
+  | {
+      readonly reason: 'invitation-link-email-domain-mismatch';
+      readonly allowedEmailDomain: string;
+    }
+  | { readonly reason: 'invitation-link-replay-superseded'; readonly invitationLinkId: string }
+  | { readonly reason: 'keyed-write-rate-limited'; readonly nextAvailableAt: Date }
+  | { readonly reason: 'ownership-transfer-not-found' }
+  | { readonly reason: 'ownership-transfer-not-pending'; readonly status: string }
+  | { readonly reason: 'ownership-transfer-replay-superseded'; readonly transferId: string }
+  | { readonly reason: 'ownership-transfer-recipient-ineligible'; readonly role: string }
   | { readonly reason: 'user-not-found' }
   | { readonly reason: 'user-not-synchronized' };

@@ -82,6 +82,16 @@ function shapeOf(refusal: Refusal): ProblemShape {
           ],
         },
       };
+    case 'invalid-header':
+      return {
+        status: 400,
+        code: 'request.invalid',
+        details: {
+          issues: [
+            { in: 'header', path: refusal.header, code: refusal.code, message: 'Invalid value' },
+          ],
+        },
+      };
     case 'organization-not-found':
       return { status: 404, code: 'organization.not-found' };
     case 'role-forbidden':
@@ -151,6 +161,53 @@ function shapeOf(refusal: Refusal): ProblemShape {
         status: 422,
         code: 'audit-log.export-row-limit-reached',
         details: { maxRows: refusal.maxRows },
+      };
+    case 'invitation-link-not-found':
+      return { status: 404, code: 'invitation-link.not-found' };
+    case 'invitation-link-expired':
+      return {
+        status: 409,
+        code: 'invitation-link.expired',
+        details: { expiresAt: refusal.expiresAt.toISOString() },
+      };
+    case 'invitation-link-email-domain-mismatch':
+      return {
+        status: 403,
+        code: 'invitation-link.email-domain-mismatch',
+        details: { allowedEmailDomain: refusal.allowedEmailDomain },
+      };
+    case 'invitation-link-replay-superseded':
+      return {
+        status: 409,
+        code: 'invitation-link.replay-superseded',
+        details: { invitationLinkId: refusal.invitationLinkId },
+      };
+    case 'keyed-write-rate-limited':
+      return {
+        status: 429,
+        code: 'rate-limit.exceeded',
+        details: { nextAvailableAt: refusal.nextAvailableAt.toISOString() },
+        retryAt: refusal.nextAvailableAt,
+      };
+    case 'ownership-transfer-not-found':
+      return { status: 404, code: 'ownership-transfer.not-found' };
+    case 'ownership-transfer-not-pending':
+      return {
+        status: 409,
+        code: 'ownership-transfer.not-pending',
+        details: { status: refusal.status },
+      };
+    case 'ownership-transfer-replay-superseded':
+      return {
+        status: 409,
+        code: 'ownership-transfer.replay-superseded',
+        details: { transferId: refusal.transferId },
+      };
+    case 'ownership-transfer-recipient-ineligible':
+      return {
+        status: 422,
+        code: 'ownership-transfer.recipient-ineligible',
+        details: { role: refusal.role },
       };
     case 'user-not-found':
       return { status: 404, code: 'user.not-found' };

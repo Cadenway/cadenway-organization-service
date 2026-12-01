@@ -1,0 +1,1 @@
+CREATE INDEX "request_replays_organization_recent_index" ON "request_replays" USING btree ("organization_id","operation","created_at");

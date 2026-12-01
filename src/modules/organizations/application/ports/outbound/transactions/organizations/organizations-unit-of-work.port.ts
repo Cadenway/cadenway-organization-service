@@ -1,4 +1,6 @@
 import type { Invitation } from '../../../../../domain/aggregates/invitation/invitation.aggregate.js';
+import type { InvitationLink } from '../../../../../domain/aggregates/invitation-link/invitation-link.aggregate.js';
+import type { OwnershipTransfer } from '../../../../../domain/aggregates/ownership-transfer/ownership-transfer.aggregate.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
 import type { UnitOfWorkOptions } from '../../../../models/transactions/unit-of-work-options.model.js';
 
@@ -44,6 +46,44 @@ export interface OrganizationsUnitOfWork {
    */
   runInOrganizationOf<TResult>(
     invitation: Invitation,
+    actorUserId: string,
+    work: (store: OrganizationsStore) => Promise<TResult>,
+  ): Promise<TResult>;
+
+  /**
+   * Method runInOrganizationOfLink
+   *
+   * @description
+   * Runs `work` in the tenant transaction of the organization of an invitation link the digest of
+   * a token located, for the account that joins with it. Like `runInOrganizationOf`, it takes the
+   * stored link, never an id of the request; the work validates the link again under its lock.
+   *
+   * @param {InvitationLink} link - The located link.
+   * @param {string} actorUserId - The verified actor of the request.
+   * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
+   * @returns {Promise<TResult>} What the work resolved with, once committed.
+   */
+  runInOrganizationOfLink<TResult>(
+    link: InvitationLink,
+    actorUserId: string,
+    work: (store: OrganizationsStore) => Promise<TResult>,
+  ): Promise<TResult>;
+
+  /**
+   * Method runInOrganizationOfTransfer
+   *
+   * @description
+   * Runs `work` in the tenant transaction of the organization of a stored transfer of ownership,
+   * for its proposed owner answering it. It takes the located transfer, never an id of the
+   * request; the work locks and checks it again.
+   *
+   * @param {OwnershipTransfer} transfer - The located transfer.
+   * @param {string} actorUserId - The verified actor of the request.
+   * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
+   * @returns {Promise<TResult>} What the work resolved with, once committed.
+   */
+  runInOrganizationOfTransfer<TResult>(
+    transfer: OwnershipTransfer,
     actorUserId: string,
     work: (store: OrganizationsStore) => Promise<TResult>,
   ): Promise<TResult>;

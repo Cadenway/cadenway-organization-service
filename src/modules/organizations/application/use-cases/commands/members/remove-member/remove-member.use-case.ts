@@ -4,6 +4,7 @@ import type { OrganizationsStore } from '../../../../models/transactions/organiz
 import type { Clock } from '../../../../ports/outbound/time/organizations/clock.port.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import { requireManagingMembership } from '../../../../services/members/actor-membership.service.js';
+import { followTransferRecipient } from '../../../../services/ownership-transfers/ineligible-recipient.service.js';
 import type { RemoveMemberInput } from './remove-member.input.js';
 import { holdAuditNames } from '../../../../services/audit/audit-names.service.js';
 import { userAction } from '../../../../services/audit/user-action.service.js';
@@ -92,6 +93,14 @@ export class RemoveMember {
               target: { type: 'member', id: removed.id },
               details: { role: member.role },
             }),
+          );
+          await followTransferRecipient(
+            store,
+            member,
+            removed,
+            { type: 'user', id: input.actorUserId },
+            input.clientAddress ?? null,
+            this.clock,
           );
         },
       );
