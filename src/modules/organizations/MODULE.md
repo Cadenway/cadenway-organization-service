@@ -17,16 +17,19 @@ P2c-2:
   verification is on, of every account of identity-service, projected from its events, to show the
   members ("Deux étapes" for the owner and the admins) and match the invitations; a deleted account
   loses its memberships and stays in the directory as a former member, without name, address or
-  two-step verification.
+  two-step verification;
+- the audit log ("Journal d'audit"): the entries of the actions of this service, recorded in the
+  transaction of the action, and of the facts of billing-service, kept 90 days or 2 years on
+  `enterprise`, read and exported as CSV by the owner and the admins.
 
-One module, four areas: the creation writes an organization, its owner and its invitations in one
+One module, five areas: the creation writes an organization, its owner and its invitations in one
 transaction, an acceptance writes an invitation and a membership, and the member list sorts and
-searches by the names of the directory in one query; separate modules could not join their
-tables. It does not own the current organization of a session, the personal API tokens or the
+searches by the names of the directory in one query, and every audited action records its entry in
+its own transaction; separate modules could not join their tables nor share those transactions. It does not own the current organization of a session, the personal API tokens or the
 copy of the memberships that introspection reads (identity-service), the scopes and the rate
 limit (api-gateway), nor the invitation email (notification-service, from `invitation.issued.v1`).
-Seats, verified domains, auto-join, the reusable link, ownership transfer, deletion and the
-audit log are later phases.
+Verified domains, auto-join, the reusable link, ownership transfer and deletion are later phases;
+the audit log already accepts their actions (see Audit log).
 
 ## Public entry points
 
@@ -34,7 +37,7 @@ audit log are later phases.
 | ----------- | --------- |
 | None        | None      |
 
-`organizations.module.ts` registers the HTTP controllers, the six event handlers and the
+`organizations.module.ts` registers the HTTP controllers, the event and job handlers and the
 providers of the module; no other module imports it.
 
 ## Owned tables
@@ -50,6 +53,7 @@ providers of the module; no other module imports it.
 | `invitation_sender_emails`       | `id`; one row per email, with a sender ID and timestamp only                     | `sender_id`, policy forced                             |
 | `invitation_batch_replays`       | (`organization_id`, `actor_user_id`, `key_digest`), one per scoped batch key     | `organization_id`, policy forced                       |
 | `directory_users`                | `user_id`, the id identity-service gave the account                              | None: an account belongs to no organization, no policy |
+| `audit_entries`                  | `id` (UUID v7); one per (`organization_id`, `source_event_id`) of a fact         | `organization_id`, policy forced                       |
 
 Created by `migrations/0001_organizations_members_invitations.sql` and
 `migrations/0002_invitation_emails.sql`, with the `FORCE ROW LEVEL SECURITY` statements added by
@@ -244,6 +248,22 @@ version zero and five seats, so existing organizations need no backfill. The exp
 previous application working. Deploy the migration before new replicas and keep the table during
 rollback. Plan fields on existing organization responses retain their current source.
 
+`migrations/0016_audit_log.sql` adds `audit_entries`, with its `FORCE ROW LEVEL SECURITY` added by
+hand. A row is written once and never changed, except for the names `user.deleted.v1` clears, so
+it has no `version` nor `updated_at`. `category`, `action`, `actor_type` and `target_type` are
+checked against the values of `components/audit-log.yaml`, the invitation link and transfer of
+ownership actions included, so the phases that record them need no migration; `details` is a JSON
+object. `target_user_id` is the account of a member target, which the contract never answers, kept
+to find the entries of a deleted account; `source_event_id` is the event id of a fact of
+billing-service, unique per organization. Indexes: (`organization_id`, `occurred_at`, `id`) for the
+newest-first pages, the period filter and the purge of an organization; (`organization_id`,
+`actor_id`, `occurred_at`, `id`) for the actor filter; three partial indexes on `actor_id` (user
+actors), `target_user_id` and `details ->> 'previousOwnerUserId'` for the forgetting of a deleted
+account across organizations. The table is new and empty, so the indexes are built in the migration
+transaction. Additive: the previous release never reads it, and a rollback keeps it (its entries
+then miss the actions the previous release does not record). The foreign key to `organizations` is
+`no action`: the deletion of an organization, a later phase, deletes its entries first.
+
 ## API
 
 From `openapi/internal/organization-service.yaml` of the installed `@cadenway/contracts`; issuer
@@ -308,32 +328,34 @@ values. Only a newer canonical Free snapshot of five seats and 2,000,000,000 byt
 the seat limit. This remains true if the consumer missed an intervening plan version. Existing
 members keep their access if the organization is over the reduced limit.
 
-| Route                                                      | Organization | Success                 | Refusals                                                                                                                                                  |
-| ---------------------------------------------------------- | ------------ | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /internal/v1/organizations`                          | None         | 201, `Location`, `ETag` | 400, 404 `user.not-synchronized`, 409 `organization.slug-taken`, 422 `organization.slug-invalid` or `organization.slug-reserved`                          |
-| `GET /internal/v1/organizations`                           | None         | 200                     | 400                                                                                                                                                       |
-| `GET /internal/v1/organization`                            | Required     | 200, `ETag`             | 404 `organization.not-found`                                                                                                                              |
-| `PATCH /internal/v1/organization`                          | Required     | 200, `ETag`             | 400, 403 `organization.role-forbidden`, 404, 409 `organization.slug-taken`, 412 `request.version-mismatch`, 422 `organization.slug-reserved`              |
-| `POST /internal/v1/organization/logo/uploads`              | Required     | 201, `Location`         | 400, 403, 404, 409 key reuse, 422 unsupported declaration or size                                                                                         |
-| `GET /internal/v1/organization/logo/uploads/{uploadId}`    | Required     | 200                     | 400, 403, 404, 409 expired or superseded                                                                                                                  |
-| `PUT /internal/v1/organization/logo`                       | Required     | 204, `ETag`             | 400, 403, 404, 409 expired or superseded, 412 `request.version-mismatch`                                                                                  |
-| `DELETE /internal/v1/organization/logo`                    | Required     | 204, `ETag`             | 400, 403, 404, 412 `request.version-mismatch`                                                                                                             |
-| `GET /internal/v1/members`                                 | Required     | 200                     | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                      |
-| `QUERY /internal/v1/members`                               | Required     | 200                     | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                      |
-| `POST /internal/v1/member-names/lookup`                    | Required     | 200                     | 400, 404 `organization.not-found`                                                                                                                         |
-| `GET /internal/v1/members/{memberId}`                      | Required     | 200, `ETag`             | 400, 403, 404 `member.not-found`                                                                                                                          |
-| `PATCH /internal/v1/members/{memberId}`                    | Required     | 200, `ETag`             | 400, 403, 404, 412 `request.version-mismatch`, 422 `member.owner-protected`                                                                               |
-| `DELETE /internal/v1/members/{memberId}`                   | Required     | 204                     | 400, 403, 404, 422 `member.owner-protected`                                                                                                               |
-| `POST /internal/v1/invitations`                            | Required     | 200                     | 400, 403, 404 `organization.not-found`, 409 `idempotency.request-in-progress`, 422 `idempotency.key-reused`, 429 `invitation.daily-limit-reached`         |
-| `POST /internal/v1/invitation-batches`                     | Required     | 200                     | As above; 400 also without `Idempotency-Key`, which it requires; both, with a key, 429 `invitation.keyed-batch-limit-reached`                             |
-| `GET /internal/v1/invitations`                             | Required     | 200                     | 400, 403, 404                                                                                                                                             |
-| `GET /internal/v1/invitations/{invitationId}`              | Required     | 200, `no-store`, no tag | 400, 403, 404 `invitation.not-found` or `organization.not-found`                                                                                          |
-| `DELETE /internal/v1/invitations/{invitationId}`           | Required     | 204                     | 400, 403, 404 `invitation.not-found`, 409 `invitation.answered`                                                                                           |
-| `POST /internal/v1/invitations/{invitationId}/resend`      | Required     | 200, `ETag`             | 400, 403, 404, 409 `invitation.revoked`, `invitation.answered`, 429 `invitation.resend-throttled`, `invitation.daily-limit-reached`                       |
-| `GET /internal/v1/users/{userId}/invitations`              | None         | 200                     | 400, 404 `user.not-found`                                                                                                                                 |
-| `GET /internal/v1/users/{userId}/memberships` (Realtime)   | None         | 200, `no-store`         | 400, 403 `auth.actor-not-allowed`, `auth.organization-not-allowed`, 503 `organization.unavailable`                                                        |
-| `POST /internal/v1/users/{userId}/invitations/{id}/accept` | None         | 200                     | 400, 403 `invitation.email-mismatch`, 404 `invitation.not-found`, `user.not-found`, 409 `invitation.revoked`, `invitation.answered`, `invitation.expired` |
-| `POST /internal/v1/users/{userId}/invitations/{id}/refuse` | None         | 204                     | As the acceptance                                                                                                                                         |
+| Route                                                      | Organization | Success                    | Refusals                                                                                                                                                  |
+| ---------------------------------------------------------- | ------------ | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /internal/v1/organizations`                          | None         | 201, `Location`, `ETag`    | 400, 404 `user.not-synchronized`, 409 `organization.slug-taken`, 422 `organization.slug-invalid` or `organization.slug-reserved`                          |
+| `GET /internal/v1/organizations`                           | None         | 200                        | 400                                                                                                                                                       |
+| `GET /internal/v1/organization`                            | Required     | 200, `ETag`                | 404 `organization.not-found`                                                                                                                              |
+| `PATCH /internal/v1/organization`                          | Required     | 200, `ETag`                | 400, 403 `organization.role-forbidden`, 404, 409 `organization.slug-taken`, 412 `request.version-mismatch`, 422 `organization.slug-reserved`              |
+| `POST /internal/v1/organization/logo/uploads`              | Required     | 201, `Location`            | 400, 403, 404, 409 key reuse, 422 unsupported declaration or size                                                                                         |
+| `GET /internal/v1/organization/logo/uploads/{uploadId}`    | Required     | 200                        | 400, 403, 404, 409 expired or superseded                                                                                                                  |
+| `PUT /internal/v1/organization/logo`                       | Required     | 204, `ETag`                | 400, 403, 404, 409 expired or superseded, 412 `request.version-mismatch`                                                                                  |
+| `DELETE /internal/v1/organization/logo`                    | Required     | 204, `ETag`                | 400, 403, 404, 412 `request.version-mismatch`                                                                                                             |
+| `GET /internal/v1/members`                                 | Required     | 200                        | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                      |
+| `QUERY /internal/v1/members`                               | Required     | 200                        | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                      |
+| `POST /internal/v1/member-names/lookup`                    | Required     | 200                        | 400, 404 `organization.not-found`                                                                                                                         |
+| `GET /internal/v1/members/{memberId}`                      | Required     | 200, `ETag`                | 400, 403, 404 `member.not-found`                                                                                                                          |
+| `PATCH /internal/v1/members/{memberId}`                    | Required     | 200, `ETag`                | 400, 403, 404, 412 `request.version-mismatch`, 422 `member.owner-protected`                                                                               |
+| `DELETE /internal/v1/members/{memberId}`                   | Required     | 204                        | 400, 403, 404, 422 `member.owner-protected`                                                                                                               |
+| `POST /internal/v1/invitations`                            | Required     | 200                        | 400, 403, 404 `organization.not-found`, 409 `idempotency.request-in-progress`, 422 `idempotency.key-reused`, 429 `invitation.daily-limit-reached`         |
+| `POST /internal/v1/invitation-batches`                     | Required     | 200                        | As above; 400 also without `Idempotency-Key`, which it requires; both, with a key, 429 `invitation.keyed-batch-limit-reached`                             |
+| `GET /internal/v1/invitations`                             | Required     | 200                        | 400, 403, 404                                                                                                                                             |
+| `GET /internal/v1/invitations/{invitationId}`              | Required     | 200, `no-store`, no tag    | 400, 403, 404 `invitation.not-found` or `organization.not-found`                                                                                          |
+| `DELETE /internal/v1/invitations/{invitationId}`           | Required     | 204                        | 400, 403, 404 `invitation.not-found`, 409 `invitation.answered`                                                                                           |
+| `POST /internal/v1/invitations/{invitationId}/resend`      | Required     | 200, `ETag`                | 400, 403, 404, 409 `invitation.revoked`, `invitation.answered`, 429 `invitation.resend-throttled`, `invitation.daily-limit-reached`                       |
+| `GET /internal/v1/users/{userId}/invitations`              | None         | 200                        | 400, 404 `user.not-found`                                                                                                                                 |
+| `GET /internal/v1/users/{userId}/memberships` (Realtime)   | None         | 200, `no-store`            | 400, 403 `auth.actor-not-allowed`, `auth.organization-not-allowed`, 503 `organization.unavailable`                                                        |
+| `POST /internal/v1/users/{userId}/invitations/{id}/accept` | None         | 200                        | 400, 403 `invitation.email-mismatch`, 404 `invitation.not-found`, `user.not-found`, 409 `invitation.revoked`, `invitation.answered`, `invitation.expired` |
+| `POST /internal/v1/users/{userId}/invitations/{id}/refuse` | None         | 204                        | As the acceptance                                                                                                                                         |
+| `GET /internal/v1/audit-log`                               | Required     | 200, `no-store`            | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                      |
+| `GET /internal/v1/audit-log/export`                        | Required     | 200 `text/csv`, `no-store` | 400, 403, 404, 422 `audit-log.export-row-limit-reached`                                                                                                   |
 
 `Member` carries `twoStepVerificationEnabled`, from the user directory, only when the actor is the
 owner or an admin: in the list, the reading of a member and the answer of a change of role (which
@@ -431,6 +453,89 @@ A previous release also answers `getInvitation` `404` (`invitation.not-found` is
 there, the route does not exist): the gateway exposes `GET /v1/invitations/{invitationId}` once
 this release runs in the environment.
 
+### Audit log
+
+`GET /internal/v1/audit-log` (`listAuditLogInternal`, `@cadenway/contracts` 0.51.0) answers a page
+of the entries of the organization of the token, `occurredAt` descending then `id` descending, with
+`retentionDays` (90, or 730 while the plan is `enterprise`), to the owner and the admins only
+(`403 organization.role-forbidden` for a member or a guest, `404 organization.not-found` for a
+non-member). The filters `category` (comma-separated), `actorId`, `occurredFrom` (inclusive) and
+`occurredTo` (exclusive) combine; `occurredFrom` later than `occurredTo` answers
+`400 request.invalid`. The cursor is the kit's cursor, bound to the filters (categories sorted and
+deduplicated, instants normalized): sent with other filters it answers `400 request.invalid`. Its
+key is the stored instant with its microseconds, so entries of one millisecond never skip or repeat
+across pages. Only the entries the retention of the current plan keeps are listed, even before the
+purge deletes the older ones. The actor's role, the plan and the page come from one tenant
+`REPEATABLE READ READ ONLY` snapshot.
+
+`GET /internal/v1/audit-log/export` (`exportAuditLogInternal`) reads every matching entry in the
+same order and snapshot, 10,001 at most: more than 10,000 answer
+`422 audit-log.export-row-limit-reached` with `details.maxRows: 10000`, before any byte. The file is
+built in memory (at most 10,000 rows) and written at once with `end`, so neither the kit's
+`EtagInterceptor` nor Express adds an `ETag`: `text/csv; charset=utf-8`, a UTF-8 byte order mark,
+semicolons, every field quoted with embedded quotes doubled, CRLF line ends, the header row of the
+mockup ("Date", "Auteur", "Action", "Cible", "Adresse IP") even without entries. "Date" is the UTC
+instant to the second with `Z`; "Auteur" the recorded name, "Cadenway" for the system, « Ancien
+membre » once the account is deleted; "Action" and "Cible" the French labels of
+`presentation/http/mappers/audit/audit-csv.mapper.ts` ("a changé le rôle de Inès Robert",
+"Membre → Administrateur"), an unknown later action showing its code; "Adresse IP" the address or
+"—". A field starting with `=`, `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`
+(`escape_formulas` of `csv-stringify`). `Content-Disposition` is
+`attachment; filename="<slug>-audit-log-<YYYY-MM-DD>.csv"`, the UTC day of the export, the slug
+reduced to `[a-z0-9-]`. Both routes, refusals included, answer `Cache-Control: private, no-store`
+(`installOrganizationAuthorityCachePolicy`).
+
+**Recording.** The use cases record their entries through the `AuditRecorder` of their store
+(`application/ports/outbound/persistence/audit/`), in the transaction of the action, next to its
+event when it has one:
+
+| Action                      | Recorded by                                                             | Target, details                        |
+| --------------------------- | ----------------------------------------------------------------------- | -------------------------------------- |
+| `organization.created`      | `CreateOrganization` (system transaction of the creation)               | The organization                       |
+| `organization.updated`      | `UpdateOrganization`, when something moved                              | The organization, `changed`            |
+| `organization.logo-changed` | `PublishOrganizationLogo`, `RemoveOrganizationLogo`, when it moved      | The organization                       |
+| `member.joined`             | `CreateOrganization` (the owner), `AcceptInvitation` (a new member)     | The membership, `role`                 |
+| `member.role-changed`       | `ChangeMemberRole`, when the role moved                                 | The membership, `role`, `previousRole` |
+| `member.removed`            | `RemoveMember`; `RemoveDeletedUser` as `organization-service`           | The membership, `role` it had          |
+| `invitation.issued`         | `CreateOrganization`, `InviteMembers` (both routes), `ResendInvitation` | The invitation and its address, `role` |
+| `invitation.revoked`        | `RevokeInvitation`, when it was pending (it publishes nothing)          | The invitation and its address         |
+
+The recorder reads the actor's name and a member target's name from the user directory and an
+organization's name from the organization, in the transaction, so they are the names the action
+committed with (`null` for an account deleted or never synchronized); it fills
+`details.previousOwnerName` from `details.previousOwnerUserId` the same way, for the transfer of
+ownership to come. A replayed keyed batch, a role kept, a patch that moves nothing and a second
+revocation record nothing. The invitation link and the transfer of ownership, later phases, record
+their actions through the same port.
+
+**Client address.** The controllers of the recorded routes pass `toClientAddress(request)`: the
+`X-Forwarded-For` the gateway sends, read only from a verified token of the issuer `api-gateway`,
+and kept only when it is exactly one IPv4 or IPv6 address of 45 characters at most; anything else
+(a list, a malformed value, another caller) records `null`, as a request without it does. System
+entries and the facts of billing-service never carry one.
+
+### Audit log purge
+
+The system schedule `organization.purge-audit-entries` runs every hour at minute 17 in UTC
+(`PurgeExpiredAuditEntries`, queue declared in `src/config/job-queues.ts` and provisioned by the
+migrator). Each run deletes, one system transaction per batch, at most 1,000 entries older than the
+retention of their organization's current plan, at most 20 batches, until a batch deletes fewer.
+One statement per batch walks the organizations, reads each plan from
+`organization_seat_entitlements` (Free without a row), probes the oldest entries of each on the
+organization index, so an organization whose entries are all kept costs one index probe, and
+deletes the chosen ones by primary key; the instant is the database's `statement_timestamp()`. A
+change of plan applies to the entries already kept: an organization leaving `enterprise` loses its
+entries older than 90 days at the next run. A failed run is retried by its queue (the defaults of
+`@cadenway/nest-jobs`) and the next hour continues; deleting expired entries again is harmless. An
+exhausted run goes to the dead-letter queue: an operator checks its error, fixes the cause, and the
+next tick drains the backlog.
+
+**The plan comes from the Billing seat projection**, the one source of the plan in this service
+(`organization_seat_entitlements`, written by `organization-service__project-seat-entitlement`,
+see Billing seat entitlement). While `ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED` is off, every
+organization reads Free, and an `enterprise` organization would keep 90 days only: enable it before
+the first entries of this release turn 90 days old (the log holds nothing from before the release).
+
 ## Events emitted
 
 All appended to the outbox in the transaction of the change, with the organization of the change
@@ -478,6 +583,8 @@ Ops protects the stream between the Organization exporter and the Task importer.
 | `user.email-changed.v1`                 | `organization-service__project-user-email-changed`   | Verified address                |
 | `user.two-step-verification-changed.v1` | `organization-service__project-user-two-step`        | Two-step verification on or off |
 | `user.deleted.v1`                       | `organization-service__remove-deleted-user`          | Memberships removed, forgotten  |
+| `subscription.changed.v1`               | `organization-service__record-subscription-change`   | Audit entry, when enabled       |
+| `quota.threshold-reached.v1`            | `organization-service__record-quota-threshold`       | Audit entry, when enabled       |
 
 - Each handler starts from what `EVENTS` still holds (`deliverPolicy: 'all'`): a new deployment
   learns the accounts of the last seven days before it started, not only the next ones.
@@ -514,6 +621,15 @@ Ops protects the stream between the Organization exporter and the Task importer.
   A deletion a replica of the previous release applies during the rollout leaves
   `two_step_verification_enabled` as it was: the entry has no membership left, so the flag is never
   answered; a later release may clear such rows in batches.
+- `user.deleted.v1` also records one `member.removed` audit entry per removed membership, with the
+  system actor `organization-service` and no address, then clears the name of the account from
+  every audit entry of every organization in the same system transaction: `actor.name` where it is
+  the actor, `target.label` where it is the account of a member target and
+  `details.previousOwnerName` where it is `details.previousOwnerUserId`, keeping the ids (one
+  `update` over the three partial indexes of `audit_entries`). A deletion applied again changes
+  nothing. Residual: an action of the account itself that read its name before the deletion
+  committed and commits after it keeps that name; identity-service revokes the sessions and tokens
+  of the account before it publishes the event, so no such action is expected.
 - The entry is locked (`select … for update` after an `insert … on conflict do nothing`), so two
   events of one account apply one after the other. The acceptance of an invitation and the
   creation of an organization hold the entry of their actor in share mode (`select … for share`)
@@ -583,6 +699,37 @@ A malformed envelope goes straight to the dead-letter path. An operator may repl
 dead letter after resolving the delivery failure. A malformed envelope requires a correction
 at the producer. Replaying retained messages covers the `EVENTS` retention window. Recovery
 of an expired snapshot through the signed Billing entitlement endpoint is a separate rollout step.
+
+### Billing facts in the audit log
+
+`subscription.changed.v1` and `quota.threshold-reached.v1` of billing-service are recorded in the
+audit log of their organization by `organization-service__record-subscription-change` and
+`organization-service__record-quota-threshold` on `EVENTS`, when `AUDIT_LOG_BILLING_EVENTS_ENABLED=true`
+(default `false`, in `.env.example` and `deploy/compose.yaml`). The first is independent of the seat
+projection's consumer of the same subject. Each starts from what `EVENTS` still holds
+(`deliverPolicy: 'all'`: an entry keeps the `occurredAt` of the fact) and runs in the tenant
+transaction of the event's organization, where the deduplicator records the event id with the
+entry; the entry is also unique per (`organization_id`, `source_event_id`), so a delivery the
+deduplicator missed records nothing more. The schema and the `system` actor `billing-service` are
+validated first: anything else is a dead letter. The entry keeps the plan, or the metric and the
+threshold (the metric is also the target), never the limits nor the usage, with the actor
+`billing-service`, no name and no address. A failure retries on the directory schedule (32
+deliveries over about 25 h 43 min); a dead letter is replayed by an operator once its cause is
+fixed, and recording it again changes nothing.
+
+**NATS grants (cadenway-ops, before enabling the switch).** The `organization` user may create,
+read, pull from and acknowledge on these two consumers, each by its exact name and filter, as
+`compose.dev.yaml` grants them:
+
+- `$JS.API.CONSUMER.CREATE.EVENTS.organization-service__record-subscription-change.evt.subscription.changed.v1`,
+  `$JS.API.CONSUMER.INFO.EVENTS.organization-service__record-subscription-change`,
+  `$JS.API.CONSUMER.MSG.NEXT.EVENTS.organization-service__record-subscription-change` and
+  `$JS.ACK.EVENTS.organization-service__record-subscription-change.>`;
+- the same four for `organization-service__record-quota-threshold` with the filter
+  `evt.quota.threshold-reached.v1`.
+
+Billing must keep publication of `evt.quota.threshold-reached.v1` to itself, as for
+`evt.subscription.changed.v1`.
 
 ## Logo reservation expiry
 
@@ -704,6 +851,13 @@ retry. Storage uses the authoritative abandonment fact to reclaim the associated
   as a whole (`DeletedOwnerRefusal`): nothing is removed nor forgotten, no organization loses its
   owner. The delivery fails, is logged with the ids of the event, the account and the
   organizations, is retried on `DIRECTORY_REDELIVERY` and becomes a dead letter.
+- The audit log (`openapi/internal/organization-service.yaml`, "Audit log"): an action of this
+  service and its entry commit or roll back together; an entry is never changed, except for the
+  names a deletion clears; the owner and the admins read and export it, decided from this module's
+  members; an entry older than the retention of the organization's current plan (90 days, 730 on
+  `enterprise`) is never answered and is deleted by the purge; a fact of billing-service is
+  recorded once per event id; `ipAddress` comes only from the gateway's `X-Forwarded-For` and is
+  `null` for the system and for billing-service.
 - Never logged by this module: an address, a name, a token.
 
 ## Transactions
@@ -873,7 +1027,13 @@ with the kit's transaction runners:
   entry of the actor in share mode (no row-level security on it), then writes the membership and
   `member.joined.v1`.
 
-Any failure rolls back the business rows and the outbox rows together
+- Audit log: every entry of an action is written in the transaction of that action, its tenant
+  transaction or the system transaction of the creation and of a deleted account; the list and the
+  export read in a tenant `REPEATABLE READ READ ONLY` transaction; a fact of billing-service in the
+  tenant transaction of its delivery; the purge in system transactions of one bounded `delete`
+  each, another bounded exception of decision 9, filtered on the retention of each organization.
+
+Any failure rolls back the business rows, the audit entries and the outbox rows together
 (`tests/organizations.int-spec.ts` proves it on the creation).
 
 ## Decisions
@@ -1078,6 +1238,24 @@ Any failure rolls back the business rows and the outbox rows together
   `asyncapi/organization-service.yaml` says every event is appended "in the tenant transaction of
   that organization" (the kit accepts either). Nothing differs for a consumer; reported to
   cadenway-api-contracts to state the exception.
+- One module, not five: see Purpose. The audit log is an area of this module rather than a module
+  of its own because every audited action must record its entry in the transaction of that action,
+  which a separate module could only join through a shared transaction port.
+- The audit log (B11, `@cadenway/contracts` 0.51.0):
+  - the plan of the retention is the Billing seat projection, the one place this service keeps the
+    plan (see Audit log purge), rather than a second projection of `subscription.changed.v1`;
+  - the entries of this service's own actions start at `now()` of their transaction (its start,
+    the closest the database gives to its commit); the facts of billing-service keep their
+    `occurredAt`;
+  - the creation records `member.joined` for its owner and `invitation.issued` for each address it
+    invites, as it publishes those events, besides `organization.created`;
+  - the CSV carries a UTF-8 byte order mark, as the export of the mockup does, so that a
+    spreadsheet reads the accents; the contract names UTF-8 without saying either way;
+  - the roles of the CSV are the labels of the web application ("Administrateur"): the mockup's
+    "Administratrice" agrees with a person the service does not know the gender of;
+  - the CSV is built in memory and sent at once rather than streamed from the database, so no
+    pooled connection waits on the download of a client; 10,000 rows bound it;
+  - an `X-Forwarded-For` that is not exactly one address records `null` rather than a part of it.
 - One module, not four: see Purpose.
 - `organizations` carries its policy on `id` with the predicate of the kit, since its row is the
   organization; the other tenant tables use `organizationPolicy()`.

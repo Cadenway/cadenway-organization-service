@@ -98,8 +98,19 @@ export class RemoveDeletedUser {
             const removed: Member = membership.remove(now);
             await store.members.update(removed);
             await store.events.memberRemovedBySystem(removed);
+            await store.audit.record({
+              organizationId: removed.snapshot.organizationId,
+              action: 'member.removed',
+              actor: { type: 'system', id: 'organization-service' },
+              target: { type: 'member', id: removed.id },
+              ipAddress: null,
+              details: { role: membership.role },
+            });
           }
           await store.directory.save(entry.applyDeletion(input.version));
+          // The directory has forgotten the name: clear it from the audit log too, the entries
+          // just recorded included, keeping the ids (`user.deleted.v1`, "Audit log").
+          await store.auditLog.forgetAccount(input.userId);
         },
       );
     } catch (error) {

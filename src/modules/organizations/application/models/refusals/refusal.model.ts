@@ -33,5 +33,6 @@ export type Refusal =
   | { readonly reason: 'invitation-keyed-batch-limit-reached'; readonly nextAvailableAt: Date }
   | { readonly reason: 'idempotency-key-reused' }
   | { readonly reason: 'idempotency-request-in-progress' }
+  | { readonly reason: 'audit-export-row-limit-reached'; readonly maxRows: number }
   | { readonly reason: 'user-not-found' }
   | { readonly reason: 'user-not-synchronized' };

@@ -19,6 +19,7 @@ import {
   requireAvailableSeat,
 } from '../../../../services/members/seat-limit.service.js';
 import type { AcceptInvitationInput } from './accept-invitation.input.js';
+import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /**
  * Class AcceptInvitation
@@ -130,7 +131,13 @@ export class AcceptInvitation {
             throw new OrganizationRefusal({ reason: 'invitation-not-found' });
           }
           await store.invitations.update(invitation.accept(now));
-          const member: Member = await this.membershipOf(store, invitation, input.actorUserId, now);
+          const member: Member = await this.membershipOf(
+            store,
+            invitation,
+            input.actorUserId,
+            now,
+            input.clientAddress,
+          );
           return {
             id: organization.id,
             name: organization.snapshot.name,
@@ -152,12 +159,13 @@ export class AcceptInvitation {
    *
    * @description
    * The membership the acceptance gives: a new one with the role of the invitation, with its
-   * `member.joined.v1`, or the active one the actor already has.
+   * `member.joined.v1` and its audit entry, or the active one the actor already has.
    *
    * @param {OrganizationsStore} store - The store of the transaction.
    * @param {Invitation} invitation - The accepted invitation.
    * @param {string} actorUserId - The invitee.
    * @param {Date} now - When it is accepted.
+   * @param {string | null | undefined} clientAddress - The client address of the request.
    * @returns {Promise<Member>} The membership.
    */
   private async membershipOf(
@@ -165,6 +173,7 @@ export class AcceptInvitation {
     invitation: Invitation,
     actorUserId: string,
     now: Date,
+    clientAddress: string | null | undefined,
   ): Promise<Member> {
     const organizationId: string = invitation.snapshot.organizationId;
     const requiresSeat: boolean = this.seatQuotaEnabled && takesSeat(invitation.snapshot.role);
@@ -185,6 +194,16 @@ export class AcceptInvitation {
       Member.joining(organizationId, actorUserId, invitation.snapshot.role, invitation.id, now),
     );
     await store.events.memberJoined(joined);
+    await store.audit.record(
+      userAction({
+        organizationId,
+        actorUserId,
+        clientAddress,
+        action: 'member.joined',
+        target: { type: 'member', id: joined.id },
+        details: { role: joined.role },
+      }),
+    );
     return joined;
   }
   // #endregion

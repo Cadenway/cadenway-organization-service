@@ -32,6 +32,7 @@ describe('appConfigSchema', () => {
       NATS_PASSWORD: 'organization',
       ORGANIZATION_SEAT_QUOTA_ENABLED: false,
       ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: false,
+      AUDIT_LOG_BILLING_EVENTS_ENABLED: false,
       INVITATION_BATCH_BUDGET_ENFORCED: false,
       INTERNAL_TOKEN_AUDIENCE: 'organization-service',
       INTERNAL_TOKEN_TRUSTED_ISSUERS: {
@@ -83,6 +84,15 @@ describe('appConfigSchema', () => {
     ).toMatchObject({
       ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: true,
       ORGANIZATION_SEAT_QUOTA_ENABLED: false,
+    });
+  });
+
+  it('enables the audit consumers of the Billing facts independently of the seat projection', () => {
+    expect(
+      loadConfig(appConfigSchema, { ...complete, AUDIT_LOG_BILLING_EVENTS_ENABLED: 'true' }),
+    ).toMatchObject({
+      AUDIT_LOG_BILLING_EVENTS_ENABLED: true,
+      ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: false,
     });
   });
 

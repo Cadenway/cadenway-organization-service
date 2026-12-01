@@ -4,8 +4,8 @@ import type {
   OrganizationCreated,
 } from '@cadenway/contracts/types/internal/organization-service';
 import { formatEtag, InternalAccess } from '@cadenway/nest-common';
-import { Body, Controller, Get, Headers, Patch, Post, Query, Res } from '@nestjs/common';
-import type { Response } from 'express';
+import { Body, Controller, Get, Headers, Patch, Post, Query, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
 
 import type { Page } from '../../../../application/models/pagination/page.model.js';
 import type { PagePosition } from '../../../../application/models/pagination/page-position.model.js';
@@ -20,6 +20,7 @@ import { CreateOrganizationBody } from '../../dto/input/organizations/create-org
 import { ListMyOrganizationsQuery } from '../../dto/input/organizations/list-my-organizations-query.dto.js';
 import { UpdateOrganizationBody } from '../../dto/input/organizations/update-organization-body.dto.js';
 import { answerRefusals } from '../../errors/organizations/organization-refusal.problem.js';
+import { toClientAddress } from '../../mappers/context/client-address.mapper.js';
 import { toActorUserId, toOrganizationId } from '../../mappers/context/request-context.mapper.js';
 import { toInvitationResultResponse } from '../../mappers/invitations/invitation-response.mapper.js';
 import {
@@ -135,6 +136,7 @@ export class OrganizationsController {
    *
    * @param {CreateOrganizationBody} body - The creation form.
    * @param {Response} response - The response, for its headers.
+   * @param {Request} request - The request, for the client address of the audit log.
    * @returns {Promise<OrganizationCreated>} The body.
    */
   @Post('organizations')
@@ -142,11 +144,13 @@ export class OrganizationsController {
   public async create(
     @Body() body: CreateOrganizationBody,
     @Res({ passthrough: true }) response: Response,
+    @Req() request: Request,
   ): Promise<OrganizationCreated> {
     const actorUserId: string = toActorUserId();
     const created: CreateOrganizationOutput = await answerRefusals(() =>
       this.createOrganization.execute({
         actorUserId,
+        clientAddress: toClientAddress(request),
         name: body.name,
         slug: body.slug ?? null,
         teamSize: body.teamSize,
@@ -217,16 +221,19 @@ export class OrganizationsController {
    *
    * @param {UpdateOrganizationBody} body - The JSON Merge Patch.
    * @param {string | undefined} ifMatch - The `If-Match` header.
+   * @param {Request} request - The request, for the client address of the audit log.
    * @returns {Promise<Organization>} The organization.
    */
   @Patch('organization')
   public async update(
     @Body() body: UpdateOrganizationBody,
     @Headers('if-match') ifMatch: string | undefined,
+    @Req() request: Request,
   ): Promise<Organization> {
     const view: OrganizationView = await answerRefusals(() =>
       this.updateOrganization.execute({
         actorUserId: toActorUserId(),
+        clientAddress: toClientAddress(request),
         organizationId: toOrganizationId(),
         change: {
           ...(body.name === undefined ? {} : { name: body.name }),

@@ -1,0 +1,52 @@
+import { SystemTransactionRunner } from '@cadenway/nest-common/database';
+import type { FactoryProvider } from '@nestjs/common';
+
+import type { Clock } from '../../../../application/ports/outbound/time/organizations/clock.port.js';
+import type { OrganizationsUnitOfWork } from '../../../../application/ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
+import { PurgeExpiredAuditEntries } from '../../../../application/use-cases/commands/audit/purge-expired-audit-entries/purge-expired-audit-entries.use-case.js';
+import { RecordBillingFact } from '../../../../application/use-cases/commands/audit/record-billing-fact/record-billing-fact.use-case.js';
+import { ExportAuditLog } from '../../../../application/use-cases/queries/audit/export-audit-log/export-audit-log.use-case.js';
+import { ListAuditLog } from '../../../../application/use-cases/queries/audit/list-audit-log/list-audit-log.use-case.js';
+import { DrizzleExpiredAuditEntries } from '../../../../infrastructure/persistence/drizzle/repositories/audit/expired-audit-entries.repository.js';
+import { CLOCK } from '../../../tokens/organizations/clock.token.js';
+import { UNIT_OF_WORK } from '../../../tokens/organizations/unit-of-work.token.js';
+
+/** Builds the reading of the audit log on the tenant transactions of the module. */
+export const listAuditLogProvider: FactoryProvider<ListAuditLog> = {
+  provide: ListAuditLog,
+  inject: [UNIT_OF_WORK, CLOCK],
+  useFactory: (unitOfWork: OrganizationsUnitOfWork, clock: Clock): ListAuditLog =>
+    new ListAuditLog(unitOfWork, clock),
+};
+
+/** Builds the CSV export of the audit log on the tenant transactions of the module. */
+export const exportAuditLogProvider: FactoryProvider<ExportAuditLog> = {
+  provide: ExportAuditLog,
+  inject: [UNIT_OF_WORK, CLOCK],
+  useFactory: (unitOfWork: OrganizationsUnitOfWork, clock: Clock): ExportAuditLog =>
+    new ExportAuditLog(unitOfWork, clock),
+};
+
+/** Builds the recording of the Billing facts in the tenant transaction of their delivery. */
+export const recordBillingFactProvider: FactoryProvider<RecordBillingFact> = {
+  provide: RecordBillingFact,
+  inject: [UNIT_OF_WORK],
+  useFactory: (unitOfWork: OrganizationsUnitOfWork): RecordBillingFact =>
+    new RecordBillingFact(unitOfWork),
+};
+
+/** Builds the purge of the audit log on the system runner of the kit. */
+export const purgeExpiredAuditEntriesProvider: FactoryProvider<PurgeExpiredAuditEntries> = {
+  provide: PurgeExpiredAuditEntries,
+  inject: [SystemTransactionRunner],
+  useFactory: (system: SystemTransactionRunner): PurgeExpiredAuditEntries =>
+    new PurgeExpiredAuditEntries(new DrizzleExpiredAuditEntries(system)),
+};
+
+/** The use cases of the audit log. */
+export const auditLogProviders: readonly FactoryProvider[] = [
+  listAuditLogProvider,
+  exportAuditLogProvider,
+  recordBillingFactProvider,
+  purgeExpiredAuditEntriesProvider,
+];

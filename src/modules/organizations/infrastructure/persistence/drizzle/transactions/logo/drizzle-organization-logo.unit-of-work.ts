@@ -5,6 +5,7 @@ import type { OutboxRelay, OutboxWriter } from '@cadenway/nest-messaging/outbox'
 import type { OrganizationLogoStore } from '../../../../../application/models/logo/organization-logo-store.model.js';
 import type { OrganizationLogoUnitOfWork } from '../../../../../application/ports/outbound/transactions/logo/organization-logo-unit-of-work.port.js';
 import { OutboxOrganizationLogoEvents } from '../../../../messaging/outbox/logo/outbox-organization-logo-events.adapter.js';
+import { DrizzleAuditRecorder } from '../../repositories/audit/drizzle-audit-recorder.repository.js';
 import { DrizzleOrganizationLogoRepository } from '../../repositories/logo/drizzle-organization-logo.repository.js';
 
 /** Binds the owner repository and outbox to the same tenant scope. */
@@ -26,6 +27,7 @@ export class DrizzleOrganizationLogoUnitOfWork implements OrganizationLogoUnitOf
     const { result, appended } = await this.tenant.run(async (scope) => {
       if (scope.organizationId === null) throw new Error('An organization is required.');
       const repository = new DrizzleOrganizationLogoRepository(scope.db, scope.organizationId);
+      const audit = new DrizzleAuditRecorder(scope.db);
       let appended = false;
       const outbox = new OutboxOrganizationLogoEvents(scope, this.outbox, () => {
         appended = true;
@@ -41,6 +43,7 @@ export class DrizzleOrganizationLogoUnitOfWork implements OrganizationLogoUnitOf
         saveLogo: repository.saveLogo.bind(repository),
         appendLogoChanged: outbox.appendLogoChanged.bind(outbox),
         appendUploadAbandoned: outbox.appendUploadAbandoned.bind(outbox),
+        recordAudit: audit.record.bind(audit),
       });
       return { result, appended };
     });

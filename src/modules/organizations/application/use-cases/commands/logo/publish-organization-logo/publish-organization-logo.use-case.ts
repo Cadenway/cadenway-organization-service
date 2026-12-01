@@ -5,6 +5,7 @@ import type { OrganizationLogoUnitOfWork } from '../../../../ports/outbound/tran
 import { requireAuthorizedLogo } from '../../../../services/logo/authorized-organization-logo.service.js';
 import type { PublishOrganizationLogoInput } from './publish-organization-logo.input.js';
 import type { PublishOrganizationLogoOutput } from './publish-organization-logo.output.js';
+import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /** Publishes the exact owner reservation already prepared by the trusted gateway. */
 export class PublishOrganizationLogo {
@@ -47,6 +48,15 @@ export class PublishOrganizationLogo {
           await store.saveLogo(result.logo);
           await store.saveReservation(result.reservation);
           await store.appendLogoChanged(result.event);
+          await store.recordAudit(
+            userAction({
+              organizationId: input.organizationId,
+              actorUserId: input.actorUserId,
+              clientAddress: input.clientAddress,
+              action: 'organization.logo-changed',
+              target: { type: 'organization', id: input.organizationId },
+            }),
+          );
         }
         return { version: result.logo.snapshot.profileVersion };
       });

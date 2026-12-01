@@ -1,4 +1,6 @@
 import type { OrganizationEvents } from '../../ports/outbound/messaging/organizations/organization-events.port.js';
+import type { AuditLogRepository } from '../../ports/outbound/persistence/audit/audit-log-repository.port.js';
+import type { AuditRecorder } from '../../ports/outbound/persistence/audit/audit-recorder.port.js';
 import type { SeatEntitlementRepository } from '../../ports/outbound/persistence/billing/seat-entitlement-repository.port.js';
 import type { DirectoryRepository } from '../../ports/outbound/persistence/directory/directory-repository.port.js';
 import type { InvitationBatchReplayRepository } from '../../ports/outbound/persistence/invitations/invitation-batch-replay-repository.port.js';
@@ -83,6 +85,12 @@ export interface OrganizationsStore {
    * @readonly
    */
   readonly directory: DirectoryRepository;
+
+  /** The recorder of the audit log, in the transaction of the action it records. */
+  readonly audit: AuditRecorder;
+
+  /** The audit log of the organizations, to read it and to forget a deleted account. */
+  readonly auditLog: AuditLogRepository;
 
   /**
    * Property events

@@ -109,5 +109,6 @@ export async function atelierNord(): Promise<AtelierNord> {
     [...store.tables.members.values()].map((member) => [member.userId, member.id]),
   );
   store.tables.events = [];
+  store.tables.audit = [];
   return { store, clock, organizationId, memberIds };
 }

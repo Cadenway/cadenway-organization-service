@@ -1,11 +1,16 @@
 import { Module } from '@nestjs/common';
 
+import {
+  billingAuditFactsHandlerProvider,
+  purgeExpiredAuditEntriesHandlerProvider,
+} from './composition/providers/adapters/audit/audit-log-handlers.provider.js';
 import { subscriptionChangedHandlerProvider } from './composition/providers/adapters/billing/subscription-changed-handler.provider.js';
 import { purgeInvitationBatchReplaysHandlerProvider } from './composition/providers/adapters/invitations/purge-invitation-batch-replays-handler.provider.js';
 import { expireOrganizationLogoUploadsHandlerProvider } from './composition/providers/adapters/logo/expire-organization-logo-uploads-handler.provider.js';
 import { clockProvider } from './composition/providers/adapters/organizations/clock.provider.js';
 import { verifiedEmailAuthorityProvider } from './composition/providers/adapters/invitations/verified-email-authority.provider.js';
 import { unitOfWorkProvider } from './composition/providers/adapters/organizations/unit-of-work.provider.js';
+import { auditLogProviders } from './composition/providers/use-cases/audit/audit-log.provider.js';
 import { applySeatEntitlementProvider } from './composition/providers/use-cases/billing/apply-seat-entitlement.provider.js';
 import { billingAuthorityProviders } from './composition/providers/use-cases/billing/billing-authority.provider.js';
 import { checkAutomationRecipientProvider } from './composition/providers/use-cases/automation/check-automation-recipient.provider.js';
@@ -38,6 +43,7 @@ import { updateOrganizationProvider } from './composition/providers/use-cases/or
 import { getSearchMembershipProvider } from './composition/providers/use-cases/search/get-search-membership.provider.js';
 import { listSearchOrganizationsProvider } from './composition/providers/use-cases/search/list-search-organizations.provider.js';
 import { searchOrganizationCursorProvider } from './composition/providers/use-cases/search/search-organization-cursor.provider.js';
+import { AuditLogController } from './presentation/http/controllers/audit/audit-log.controller.js';
 import { BillingAuthorityController } from './presentation/http/controllers/billing/billing-authority.controller.js';
 import { AutomationRecipientController } from './presentation/http/controllers/automation/automation-recipient.controller.js';
 import { QuotaNotificationRecipientsController } from './presentation/http/controllers/billing/quota-notification-recipients.controller.js';
@@ -63,7 +69,8 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
  *
  * @description
  * Composition root of the organizations module: organizations, their members, the invitations to
- * join them, and the user directory projected from the events of identity-service (see its
+ * join them, the audit log of each organization, and the user directory projected from the events
+ * of identity-service (see its
  * `MODULE.md`). Use cases are plain classes built by the registered factories from their ports;
  * the transactions are the runners and the outbox of the kit, provided globally by `AppModule`.
  */
@@ -82,6 +89,7 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
     AutomationRecipientController,
     BillingAuthorityController,
     QuotaNotificationRecipientsController,
+    AuditLogController,
   ],
   providers: [
     unitOfWorkProvider,
@@ -122,6 +130,9 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
     removeDeletedUserProvider,
     reserveAccountDeletionProvider,
     subscriptionChangedHandlerProvider,
+    ...auditLogProviders,
+    billingAuditFactsHandlerProvider,
+    purgeExpiredAuditEntriesHandlerProvider,
     UserSignedUpHandler,
     UserEmailVerifiedHandler,
     UserProfileUpdatedHandler,

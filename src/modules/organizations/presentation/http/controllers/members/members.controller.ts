@@ -27,6 +27,7 @@ import { ListMembersQuery } from '../../dto/input/members/list-members-query.dto
 import { MemberPath } from '../../dto/input/members/member-path.dto.js';
 import { QueryMembersBody } from '../../dto/input/members/query-members-body.dto.js';
 import { answerRefusals } from '../../errors/organizations/organization-refusal.problem.js';
+import { toClientAddress } from '../../mappers/context/client-address.mapper.js';
 import { toActorUserId, toOrganizationId } from '../../mappers/context/request-context.mapper.js';
 import { toMemberResponse } from '../../mappers/members/member-response.mapper.js';
 import { toNextCursor, toPagePosition } from '../../mappers/pagination/cursor.mapper.js';
@@ -211,6 +212,7 @@ export class MembersController {
    * @param {MemberPath} path - The id of the membership.
    * @param {ChangeMemberRoleBody} body - The new role.
    * @param {string | undefined} ifMatch - The `If-Match` header.
+   * @param {Request} request - The request, for the client address of the audit log.
    * @returns {Promise<Member>} The member after the change.
    */
   @Patch(':memberId')
@@ -218,10 +220,12 @@ export class MembersController {
     @Param() path: MemberPath,
     @Body() body: ChangeMemberRoleBody,
     @Headers('if-match') ifMatch: string | undefined,
+    @Req() request: Request,
   ): Promise<Member> {
     const view: MemberView = await answerRefusals(() =>
       this.changeMemberRole.execute({
         actorUserId: toActorUserId(),
+        clientAddress: toClientAddress(request),
         organizationId: toOrganizationId(),
         memberId: path.memberId,
         role: body.role,
@@ -239,14 +243,16 @@ export class MembersController {
    * `404 member.not-found`, `422 member.owner-protected`.
    *
    * @param {MemberPath} path - The id of the membership.
+   * @param {Request} request - The request, for the client address of the audit log.
    * @returns {Promise<void>} Resolves once removed.
    */
   @Delete(':memberId')
   @HttpCode(204)
-  public async remove(@Param() path: MemberPath): Promise<void> {
+  public async remove(@Param() path: MemberPath, @Req() request: Request): Promise<void> {
     await answerRefusals(() =>
       this.removeMember.execute({
         actorUserId: toActorUserId(),
+        clientAddress: toClientAddress(request),
         organizationId: toOrganizationId(),
         memberId: path.memberId,
       }),

@@ -67,6 +67,7 @@ const platformTables = [
 
 /** The tables of the organizations module, as its schemas name them. */
 const businessTables = [
+  'audit_entries',
   'directory_users',
   'invitation_batch_replays',
   'invitation_emails',
@@ -402,6 +403,7 @@ describe('organization-service wiring', () => {
     );
 
     expect(tables.rows).toEqual([
+      { relname: 'audit_entries', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'directory_users', relrowsecurity: false, relforcerowsecurity: false },
       { relname: 'event_versions', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'idempotency_keys', relrowsecurity: true, relforcerowsecurity: true },
@@ -425,6 +427,7 @@ describe('organization-service wiring', () => {
       { relname: 'processed_events', relrowsecurity: false, relforcerowsecurity: false },
     ]);
     expect(policies.rows).toEqual([
+      { tablename: 'audit_entries', policyname: 'audit_entries_organization_isolation' },
       { tablename: 'event_versions', policyname: 'event_versions_organization_isolation' },
       { tablename: 'idempotency_keys', policyname: 'idempotency_keys_organization_isolation' },
       {
@@ -771,6 +774,34 @@ describe('organization-service wiring', () => {
           handle: (): Promise<void> => Promise.resolve(),
         }),
     ).rejects.toThrow();
+  });
+
+  it('grants the audit durables of the Billing facts on their own subjects, unprovisioned by default', () => {
+    const organization = { NATS_USER: 'organization', NATS_PASSWORD: 'organization' };
+    const inbox = ['--inbox-prefix', '_INBOX.organization'] as const;
+    for (const [handler, subject] of [
+      ['record-subscription-change', 'evt.quota.threshold-reached.v1'],
+      ['record-quota-threshold', 'evt.subscription.changed.v1'],
+    ] as const) {
+      expect(
+        brokerAccepts({}, 'consumer', 'info', 'EVENTS', `organization-service__${handler}`),
+      ).toBe(false);
+      // Each grant names its own subject: the other one is refused.
+      expect(
+        brokerAccepts(
+          organization,
+          ...inbox,
+          'consumer',
+          'add',
+          'EVENTS',
+          `organization-service__${handler}`,
+          '--filter',
+          subject,
+          '--pull',
+          '--defaults',
+        ),
+      ).toBe(false);
+    }
   });
 
   it('leaves the Billing seat entitlement durable unprovisioned by default', () => {

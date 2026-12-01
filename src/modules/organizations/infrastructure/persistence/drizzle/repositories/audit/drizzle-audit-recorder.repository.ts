@@ -1,0 +1,164 @@
+import type { TransactionDatabase } from '@cadenway/nest-common/database';
+import { eq } from 'drizzle-orm';
+
+import type { AuditDetails } from '../../../../../application/models/audit/audit-details.model.js';
+import type { AuditEntryDraft } from '../../../../../application/models/audit/audit-entry-draft.model.js';
+import type { AuditTargetReference } from '../../../../../application/models/audit/audit-target-reference.model.js';
+import type { AuditRecorder } from '../../../../../application/ports/outbound/persistence/audit/audit-recorder.port.js';
+import { categoryOf } from '../../../../../domain/value-objects/audit/audit-action.value-object.js';
+import { auditEntries } from '../../schemas/audit/audit-entry.schema.js';
+import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
+import { members } from '../../schemas/members/member.schema.js';
+import { organizations } from '../../schemas/organizations/organization.schema.js';
+
+/** The columns of the target of a row. */
+interface TargetColumns {
+  // #region Properties
+  /** `target_type`. */
+  readonly targetType: string | null;
+
+  /** `target_id`. */
+  readonly targetId: string | null;
+
+  /** `target_label`. */
+  readonly targetLabel: string | null;
+
+  /** `target_user_id`, the account of a member target. */
+  readonly targetUserId: string | null;
+  // #endregion
+}
+
+/**
+ * `AuditRecorder` on the transaction of a unit of work. The names come from the user directory
+ * (no row-level security: an account belongs to no organization) and the organization label from
+ * the organization, read in the same transaction, so they are the ones the action committed with.
+ * A deleted account has no name left: its entries record `null`. The entry is written under the
+ * row-level security of the transaction: a tenant transaction writes its own organization only.
+ */
+export class DrizzleAuditRecorder implements AuditRecorder {
+  // #region Constructor
+  /** Takes the database of the transaction. */
+  public constructor(private readonly db: TransactionDatabase) {}
+  // #endregion
+
+  // #region Methods
+  /**
+   * Records one entry; a fact already recorded under its `sourceEventId` in the organization is
+   * ignored by the unique index (`on conflict do nothing`).
+   *
+   * @param {AuditEntryDraft} entry - The entry.
+   * @returns {Promise<void>} Resolves once written.
+   */
+  public async record(entry: AuditEntryDraft): Promise<void> {
+    const actorName: string | null =
+      entry.actor.type === 'user' ? await this.nameOf(entry.actor.id) : null;
+    const target: TargetColumns = await this.targetOf(entry.target);
+    await this.db
+      .insert(auditEntries)
+      .values({
+        organizationId: entry.organizationId,
+        ...(entry.occurredAt === undefined ? {} : { occurredAt: entry.occurredAt }),
+        category: categoryOf(entry.action),
+        action: entry.action,
+        actorType: entry.actor.type,
+        actorId: entry.actor.id,
+        actorName,
+        ...target,
+        ipAddress: entry.ipAddress,
+        details: await this.detailsOf(entry.details),
+        sourceEventId: entry.sourceEventId ?? null,
+      })
+      .onConflictDoNothing();
+  }
+
+  /**
+   * The name of an account in the directory, `null` for an unknown or deleted one.
+   *
+   * @param {string} userId - The account.
+   * @returns {Promise<string | null>} Its name.
+   */
+  private async nameOf(userId: string): Promise<string | null> {
+    const rows: { readonly name: string | null }[] = await this.db
+      .select({ name: directoryUsers.name })
+      .from(directoryUsers)
+      .where(eq(directoryUsers.userId, userId))
+      .limit(1);
+    return rows[0]?.name ?? null;
+  }
+
+  /**
+   * The target columns, with the label the web application shows of it.
+   *
+   * @param {AuditTargetReference | null} target - The target.
+   * @returns {Promise<TargetColumns>} Its columns.
+   */
+  private async targetOf(target: AuditTargetReference | null): Promise<TargetColumns> {
+    switch (target?.type) {
+      case undefined:
+        return { targetType: null, targetId: null, targetLabel: null, targetUserId: null };
+      case 'organization': {
+        const rows: { readonly name: string }[] = await this.db
+          .select({ name: organizations.name })
+          .from(organizations)
+          .where(eq(organizations.id, target.id))
+          .limit(1);
+        return {
+          targetType: 'organization',
+          targetId: target.id,
+          targetLabel: rows[0]?.name ?? null,
+          targetUserId: null,
+        };
+      }
+      case 'member': {
+        const rows: { readonly userId: string; readonly name: string | null }[] = await this.db
+          .select({ userId: members.userId, name: directoryUsers.name })
+          .from(members)
+          .leftJoin(directoryUsers, eq(directoryUsers.userId, members.userId))
+          .where(eq(members.id, target.id))
+          .limit(1);
+        return {
+          targetType: 'member',
+          targetId: target.id,
+          targetLabel: rows[0]?.name ?? null,
+          targetUserId: rows[0]?.userId ?? null,
+        };
+      }
+      case 'invitation':
+        return {
+          targetType: 'invitation',
+          targetId: target.id,
+          targetLabel: target.email,
+          targetUserId: null,
+        };
+      case 'invitation-link':
+        return {
+          targetType: 'invitation-link',
+          targetId: target.id,
+          targetLabel: null,
+          targetUserId: null,
+        };
+      case 'quota':
+        return {
+          targetType: 'quota',
+          targetId: target.metric,
+          targetLabel: null,
+          targetUserId: null,
+        };
+    }
+  }
+
+  /**
+   * The stored details, with `previousOwnerName` read from the directory when the details name a
+   * previous owner.
+   *
+   * @param {AuditDetails} details - The details of the draft.
+   * @returns {Promise<Record<string, unknown>>} The details to store.
+   */
+  private async detailsOf(details: AuditDetails): Promise<Record<string, unknown>> {
+    if (details.previousOwnerUserId === undefined) {
+      return { ...details };
+    }
+    return { ...details, previousOwnerName: await this.nameOf(details.previousOwnerUserId) };
+  }
+  // #endregion
+}

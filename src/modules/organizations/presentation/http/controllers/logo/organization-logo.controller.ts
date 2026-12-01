@@ -25,6 +25,7 @@ import { GetOrganizationLogoUpload } from '../../../../application/use-cases/que
 import { LogoUploadPath } from '../../dto/input/logo/logo-upload-path.dto.js';
 import { PublishLogoBody } from '../../dto/input/logo/publish-logo-body.dto.js';
 import { answerLogoRefusals } from '../../errors/logo/logo-refusal.problem.js';
+import { toClientAddress } from '../../mappers/context/client-address.mapper.js';
 import { toActorUserId, toOrganizationId } from '../../mappers/context/request-context.mapper.js';
 import {
   LogoDeclarationPipe,
@@ -102,6 +103,7 @@ export class OrganizationLogoController {
     @Body() body: PublishLogoBody,
     @Headers('if-match') ifMatch: string | undefined,
     @Res({ passthrough: true }) response: Response,
+    @Req() request: Request,
   ): Promise<void> {
     response.setHeader('Cache-Control', 'no-store');
     const expectedVersion = logoExpectedVersion(ifMatch);
@@ -109,6 +111,7 @@ export class OrganizationLogoController {
       this.publish.execute({
         organizationId: toOrganizationId(),
         actorUserId: toActorUserId(),
+        clientAddress: toClientAddress(request),
         uploadId: body.uploadId,
         ...(expectedVersion === undefined ? {} : { expectedVersion }),
       }),
@@ -122,6 +125,7 @@ export class OrganizationLogoController {
   public async clear(
     @Headers('if-match') ifMatch: string | undefined,
     @Res({ passthrough: true }) response: Response,
+    @Req() request: Request,
   ): Promise<void> {
     response.setHeader('Cache-Control', 'no-store');
     const expectedVersion = logoExpectedVersion(ifMatch);
@@ -129,6 +133,7 @@ export class OrganizationLogoController {
       this.remove.execute({
         organizationId: toOrganizationId(),
         actorUserId: toActorUserId(),
+        clientAddress: toClientAddress(request),
         ...(expectedVersion === undefined ? {} : { expectedVersion }),
       }),
     );

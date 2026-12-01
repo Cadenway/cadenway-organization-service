@@ -17,6 +17,7 @@ import type { OrganizationsStore } from '../../../../models/transactions/organiz
 import type { Clock } from '../../../../ports/outbound/time/organizations/clock.port.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import type { InvitationOutcome } from '../../../../projections/invitations/invitation-outcome.projection.js';
+import { userAction } from '../../../../services/audit/user-action.service.js';
 import type { CreateOrganizationInput } from './create-organization.input.js';
 import type { CreateOrganizationOutput } from './create-organization.output.js';
 
@@ -135,6 +136,25 @@ export class CreateOrganization {
           );
           await store.events.organizationCreated(organization);
           await store.events.memberJoined(owner);
+          await store.audit.record(
+            userAction({
+              organizationId: organization.id,
+              actorUserId: input.actorUserId,
+              clientAddress: input.clientAddress,
+              action: 'organization.created',
+              target: { type: 'organization', id: organization.id },
+            }),
+          );
+          await store.audit.record(
+            userAction({
+              organizationId: organization.id,
+              actorUserId: input.actorUserId,
+              clientAddress: input.clientAddress,
+              action: 'member.joined',
+              target: { type: 'member', id: owner.id },
+              details: { role: owner.role },
+            }),
+          );
           const invitations: InvitationOutcome[] = [];
           for (const address of addresses) {
             invitations.push(
@@ -203,6 +223,16 @@ export class CreateOrganization {
       memberCount: 1,
       language: organization.snapshot.defaultLanguage,
     });
+    await store.audit.record(
+      userAction({
+        organizationId: organization.id,
+        actorUserId: input.actorUserId,
+        clientAddress: input.clientAddress,
+        action: 'invitation.issued',
+        target: { type: 'invitation', id: invitation.id, email: invitation.snapshot.email },
+        details: { role: invitation.snapshot.role },
+      }),
+    );
     return { email: address.value, outcome: 'invited', invitationId: invitation.id };
   }
   // #endregion

@@ -12,6 +12,8 @@ import type { UnitOfWorkOptions } from '../../../../../application/models/transa
 import type { OrganizationsUnitOfWork } from '../../../../../application/ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import type { Invitation } from '../../../../../domain/aggregates/invitation/invitation.aggregate.js';
 import { OutboxOrganizationEvents } from '../../../../messaging/outbox/organizations/outbox-organization-events.adapter.js';
+import { DrizzleAuditLogRepository } from '../../repositories/audit/drizzle-audit-log.repository.js';
+import { DrizzleAuditRecorder } from '../../repositories/audit/drizzle-audit-recorder.repository.js';
 import { DrizzleSeatEntitlementRepository } from '../../repositories/billing/drizzle-seat-entitlement.repository.js';
 import { DrizzleDirectoryRepository } from '../../repositories/directory/drizzle-directory.repository.js';
 import { DrizzleInvitationBatchReplayRepository } from '../../repositories/invitations/drizzle-invitation-batch-replay.repository.js';
@@ -308,6 +310,8 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
             invitationEmails: new DrizzleInvitationEmailRepository(transaction.db),
             invitationBatchReplays: new DrizzleInvitationBatchReplayRepository(transaction.db),
             directory: new DrizzleDirectoryRepository(transaction.db),
+            audit: new DrizzleAuditRecorder(transaction.db),
+            auditLog: new DrizzleAuditLogRepository(transaction.db),
             events: new OutboxOrganizationEvents(transaction, this.outbox, (): void => {
               appends.count += 1;
             }),

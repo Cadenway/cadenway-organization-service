@@ -7,6 +7,9 @@ export const EXPIRE_ORGANIZATION_LOGO_UPLOADS_QUEUE: string = 'organization.expi
 export const PURGE_INVITATION_BATCH_REPLAYS_QUEUE: string =
   'organization.purge-invitation-batch-replays';
 
+/** System-only queue that deletes the audit entries past the retention of their plan. */
+export const PURGE_AUDIT_ENTRIES_QUEUE: string = 'organization.purge-audit-entries';
+
 /** Shared by the migrator and the running scheduler and worker. */
 export const jobQueues: readonly JobQueueDeclaration[] = [
   {
@@ -16,5 +19,9 @@ export const jobQueues: readonly JobQueueDeclaration[] = [
   {
     name: PURGE_INVITATION_BATCH_REPLAYS_QUEUE,
     expireInSeconds: 60,
+  },
+  {
+    name: PURGE_AUDIT_ENTRIES_QUEUE,
+    expireInSeconds: 300,
   },
 ];

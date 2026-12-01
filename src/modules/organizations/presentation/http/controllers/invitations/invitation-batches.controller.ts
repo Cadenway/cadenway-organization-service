@@ -1,12 +1,13 @@
 import type { InvitationBatchResult } from '@cadenway/contracts/types/internal/organization-service';
 import { InternalAccess } from '@cadenway/nest-common';
-import { Body, Controller, Headers, HttpCode, Post, Res } from '@nestjs/common';
-import type { Response } from 'express';
+import { Body, Controller, Headers, HttpCode, Post, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
 
 import type { InviteMembersOutput } from '../../../../application/use-cases/commands/invitations/invite-members/invite-members.output.js';
 import { InviteMembers } from '../../../../application/use-cases/commands/invitations/invite-members/invite-members.use-case.js';
 import { InviteMembersKeyedBody } from '../../dto/input/invitations/invite-members-keyed-body.dto.js';
 import { answerRefusals } from '../../errors/organizations/organization-refusal.problem.js';
+import { toClientAddress } from '../../mappers/context/client-address.mapper.js';
 import { toActorUserId, toOrganizationId } from '../../mappers/context/request-context.mapper.js';
 import { toInvitationResultResponse } from '../../mappers/invitations/invitation-response.mapper.js';
 import { requiredInvitationBatchKey } from '../../validation/invitations/invitation.validation.js';
@@ -68,6 +69,7 @@ export class InvitationBatchesController {
    * @param {InviteMembersKeyedBody} body - The addresses and the role.
    * @param {string | undefined} requestKey - The `Idempotency-Key` header.
    * @param {Response} response - The response, for `Retry-After`.
+   * @param {Request} request - The request, for the client address of the audit log.
    * @returns {Promise<InvitationBatchResult>} The outcomes.
    */
   @Post()
@@ -76,12 +78,14 @@ export class InvitationBatchesController {
     @Body() body: InviteMembersKeyedBody,
     @Headers('idempotency-key') requestKey: string | undefined,
     @Res({ passthrough: true }) response: Response,
+    @Req() request: Request,
   ): Promise<InvitationBatchResult> {
     const idempotencyKey: string = requiredInvitationBatchKey(requestKey);
     const output: InviteMembersOutput = await answerRefusals(
       () =>
         this.inviteMembers.execute({
           actorUserId: toActorUserId(),
+          clientAddress: toClientAddress(request),
           organizationId: toOrganizationId(),
           emails: body.emails,
           role: body.role,

@@ -3,7 +3,8 @@ import type {
   ReceivedInvitationPage,
 } from '@cadenway/contracts/types/internal/organization-service';
 import { InternalAccess } from '@cadenway/nest-common';
-import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query, Req } from '@nestjs/common';
+import type { Request } from 'express';
 
 import type { Page } from '../../../../application/models/pagination/page.model.js';
 import type { PagePosition } from '../../../../application/models/pagination/page-position.model.js';
@@ -17,6 +18,7 @@ import { ListReceivedInvitationsQuery } from '../../dto/input/invitations/list-r
 import { ReceivedInvitationPath } from '../../dto/input/invitations/received-invitation-path.dto.js';
 import { ReceivedInvitationsPath } from '../../dto/input/invitations/received-invitations-path.dto.js';
 import { answerRefusals } from '../../errors/organizations/organization-refusal.problem.js';
+import { toClientAddress } from '../../mappers/context/client-address.mapper.js';
 import { toActorUserId } from '../../mappers/context/request-context.mapper.js';
 import { toReceivedInvitationResponse } from '../../mappers/invitations/invitation-response.mapper.js';
 import { toMyOrganizationResponse } from '../../mappers/organizations/organization-response.mapper.js';
@@ -145,6 +147,7 @@ export class ReceivedInvitationsController {
    *
    * @param {EmptyBody} _body - The empty object of the contract, validated only.
    * @param {ReceivedInvitationPath} path - The account of the actor and the invitation.
+   * @param {Request} request - The request, for the client address of the audit log.
    * @returns {Promise<MyOrganization>} The organization joined.
    */
   @Post(':invitationId/accept')
@@ -152,10 +155,12 @@ export class ReceivedInvitationsController {
   public async accept(
     @Body() _body: EmptyBody,
     @Param() path: ReceivedInvitationPath,
+    @Req() request: Request,
   ): Promise<MyOrganization> {
     const view: MyOrganizationView = await answerRefusals(() =>
       this.acceptInvitation.execute({
         actorUserId: toActorUserId(),
+        clientAddress: toClientAddress(request),
         userId: path.userId,
         invitationId: path.invitationId,
       }),

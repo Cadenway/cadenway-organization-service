@@ -172,7 +172,17 @@ configs:
                   "$$JS.API.CONSUMER.CREATE.EVENTS.organization-service__project-seat-entitlement.evt.subscription.changed.v1",
                   "$$JS.API.CONSUMER.INFO.EVENTS.organization-service__project-seat-entitlement",
                   "$$JS.API.CONSUMER.MSG.NEXT.EVENTS.organization-service__project-seat-entitlement",
-                  "$$JS.ACK.EVENTS.organization-service__project-seat-entitlement.>"
+                  "$$JS.ACK.EVENTS.organization-service__project-seat-entitlement.>",
+
+                  "$$JS.API.CONSUMER.CREATE.EVENTS.organization-service__record-subscription-change.evt.subscription.changed.v1",
+                  "$$JS.API.CONSUMER.INFO.EVENTS.organization-service__record-subscription-change",
+                  "$$JS.API.CONSUMER.MSG.NEXT.EVENTS.organization-service__record-subscription-change",
+                  "$$JS.ACK.EVENTS.organization-service__record-subscription-change.>",
+
+                  "$$JS.API.CONSUMER.CREATE.EVENTS.organization-service__record-quota-threshold.evt.quota.threshold-reached.v1",
+                  "$$JS.API.CONSUMER.INFO.EVENTS.organization-service__record-quota-threshold",
+                  "$$JS.API.CONSUMER.MSG.NEXT.EVENTS.organization-service__record-quota-threshold",
+                  "$$JS.ACK.EVENTS.organization-service__record-quota-threshold.>"
                 ]
               }
               subscribe: { allow: ["_INBOX.organization.>", "rebuild.organization.>"] }

@@ -8,6 +8,7 @@ import type { Clock } from '../../../../ports/outbound/time/organizations/clock.
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import { requireActorMembership } from '../../../../services/members/actor-membership.service.js';
 import type { RevokeInvitationInput } from './revoke-invitation.input.js';
+import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /**
  * Class RevokeInvitation
@@ -93,6 +94,15 @@ export class RevokeInvitation {
           const revoked: Invitation = invitation.revoke(now);
           if (revoked !== invitation) {
             await store.invitations.update(revoked);
+            await store.audit.record(
+              userAction({
+                organizationId: input.organizationId,
+                actorUserId: input.actorUserId,
+                clientAddress: input.clientAddress,
+                action: 'invitation.revoked',
+                target: { type: 'invitation', id: revoked.id, email: revoked.snapshot.email },
+              }),
+            );
           }
         },
       );
