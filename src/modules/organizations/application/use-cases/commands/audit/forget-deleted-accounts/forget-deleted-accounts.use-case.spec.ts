@@ -13,7 +13,7 @@ function port(...counts: readonly number[]) {
     Promise.resolve(counts[forgetDeletedAccounts.mock.calls.length - 1] ?? 0),
   );
   const entries: ExpiredAuditEntries = {
-    listDueOrganizations: () => Promise.resolve([]),
+    listDueOrganizations: () => Promise.resolve({ due: [], lastExamined: null, reachedEnd: true }),
     deleteOlderThan: () => Promise.resolve(0),
     purgeCursor: () => Promise.resolve(null),
     savePurgeCursor: () => Promise.resolve(),

@@ -1,7 +1,7 @@
 import type { Member } from '../../../../../domain/aggregates/member/member.aggregate.js';
 import {
-  auditRetentionDaysOf,
   auditRetentionStart,
+  visibleAuditRetentionDays,
 } from '../../../../../domain/policies/audit/audit-retention.policy.js';
 import { assertManagesOrganization } from '../../../../../domain/policies/members/member-permissions.policy.js';
 import { toOrganizationRefusal } from '../../../../mappers/refusals/organization-refusal.mapper.js';
@@ -9,7 +9,6 @@ import type { OrganizationsStore } from '../../../../models/transactions/organiz
 import type { Clock } from '../../../../ports/outbound/time/organizations/clock.port.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import { requireActorMembership } from '../../../../services/members/actor-membership.service.js';
-import { readSeatEntitlement } from '../../../../services/members/seat-limit.service.js';
 import type { ListAuditLogInput } from './list-audit-log.input.js';
 import type { ListAuditLogOutput } from './list-audit-log.output.js';
 
@@ -17,8 +16,9 @@ import type { ListAuditLogOutput } from './list-audit-log.output.js';
  * Lists a page of the audit log of the organization of the request
  * (`GET /internal/v1/audit-log`) in one read-only `REPEATABLE READ` tenant transaction: the
  * actor's membership (`organization-not-found`), its owner or admin role (`role-forbidden`), the
- * plan and the page come from one snapshot. Only the entries the retention of the current plan
- * still keeps are listed, even before the purge deletes the older ones.
+ * projected plan and the page come from one snapshot. Only the entries the retention shown for the
+ * projected plan keeps are listed (`visibleAuditRetentionDays`: 730 days without a projection, so
+ * nothing the purge may keep is hidden), even before the purge deletes the older ones.
  */
 export class ListAuditLog {
   // #region Constructor
@@ -48,15 +48,17 @@ export class ListAuditLog {
             input.actorUserId,
           );
           assertManagesOrganization(actor.role);
-          const { plan } = await readSeatEntitlement(store, input.organizationId);
+          const days: number = visibleAuditRetentionDays(
+            (await store.seatEntitlements.find(input.organizationId))?.plan ?? null,
+          );
           return {
             page: await store.auditLog.page(input.organizationId, {
-              keptSince: auditRetentionStart(plan, now),
+              keptSince: auditRetentionStart(days, now),
               filters: input.filters,
               after: input.after,
               limit: input.limit,
             }),
-            retentionDays: auditRetentionDaysOf(plan),
+            retentionDays: days,
           };
         },
         { readOnly: true, isolationLevel: 'repeatable read' },

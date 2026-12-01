@@ -1,6 +1,9 @@
 import type { Member } from '../../../../../domain/aggregates/member/member.aggregate.js';
 import type { Organization } from '../../../../../domain/aggregates/organization/organization.aggregate.js';
-import { auditRetentionStart } from '../../../../../domain/policies/audit/audit-retention.policy.js';
+import {
+  auditRetentionStart,
+  visibleAuditRetentionDays,
+} from '../../../../../domain/policies/audit/audit-retention.policy.js';
 import { assertManagesOrganization } from '../../../../../domain/policies/members/member-permissions.policy.js';
 import { toOrganizationRefusal } from '../../../../mappers/refusals/organization-refusal.mapper.js';
 import { OrganizationRefusal } from '../../../../models/refusals/organization-refusal.model.js';
@@ -10,7 +13,6 @@ import type { Clock } from '../../../../ports/outbound/time/organizations/clock.
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import type { AuditEntryView } from '../../../../projections/audit/audit-entry-view.projection.js';
 import { requireActorMembership } from '../../../../services/members/actor-membership.service.js';
-import { readSeatEntitlement } from '../../../../services/members/seat-limit.service.js';
 import type { ExportAuditLogInput } from './export-audit-log.input.js';
 import type { ExportAuditLogOutput } from './export-audit-log.output.js';
 
@@ -59,9 +61,11 @@ export class ExportAuditLog {
           if (organization === null) {
             throw new OrganizationRefusal({ reason: 'organization-not-found' });
           }
-          const { plan } = await readSeatEntitlement(store, input.organizationId);
+          const days: number = visibleAuditRetentionDays(
+            (await store.seatEntitlements.find(input.organizationId))?.plan ?? null,
+          );
           const page: Page<AuditEntryView> = await store.auditLog.page(input.organizationId, {
-            keptSince: auditRetentionStart(plan, now),
+            keptSince: auditRetentionStart(days, now),
             filters: input.filters,
             after: null,
             limit: AUDIT_EXPORT_MAX_ROWS,

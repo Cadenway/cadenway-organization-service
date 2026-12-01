@@ -262,7 +262,8 @@ describe('audit log', () => {
     expect(response.headers['cache-control']).toBe('private, no-store');
     conforms(response);
     const page = response.body as AuditEntryPage;
-    expect(page.retentionDays).toBe(90);
+    // No plan projected yet: the longest retention is shown, so nothing the purge keeps is hidden.
+    expect(page.retentionDays).toBe(730);
     expect(page.nextCursor).toBeNull();
     expect(page.items).toMatchObject([
       {
@@ -459,7 +460,13 @@ describe('audit log', () => {
         const entry = entries[index];
         if (entry !== undefined) seeded[index] = await seed(atelierSud, entry);
       }
-      // Beyond the 90 days of the plan: never listed, even before the purge deletes it.
+      // Atelier Sud's projected plan is Free: beyond its 90 days, never listed, even before the purge
+      // deletes it.
+      await stack.system(
+        `insert into organization_seat_entitlements (organization_id, plan, seat_limit, version)
+         values ($1, 'free', 5, 1)`,
+        [atelierSud],
+      );
       await seed(atelierSud, {
         occurredAt: daysAgo(91),
         category: 'members',
@@ -656,6 +663,13 @@ describe('audit log', () => {
       expect(ids.toSorted()).toEqual(
         [seeded[2], seeded[3], seeded[4], seeded[5], seeded[6]].toSorted(),
       );
+    });
+
+    it('answers the retention of the projected plan, and refuses an actor id with a NUL', async () => {
+      expect(((await list(camille, atelierSud)).body as AuditEntryPage).retentionDays).toBe(90);
+      const nul = await list(camille, atelierSud, { actorId: 'camille\u0000' });
+      expect(nul.status).toBe(400);
+      expect(nul.body).toMatchObject({ code: 'request.invalid' });
     });
 
     it('refuses a category given twice in the list and the export', async () => {

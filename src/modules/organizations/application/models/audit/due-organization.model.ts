@@ -9,5 +9,8 @@ export interface DueOrganization {
    * asked to Billing, can let the purge delete; entries past the longest are deleted without it.
    */
   readonly needsPlan: boolean;
+
+  /** Whether it holds an entry older than the longest retention, deleted without asking anyone. */
+  readonly pastLongest: boolean;
   // #endregion
 }

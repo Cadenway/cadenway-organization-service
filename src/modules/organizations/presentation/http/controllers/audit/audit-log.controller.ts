@@ -88,7 +88,8 @@ function boundOf(value: string | undefined, path: string): ExactInstant | null {
  *
  * @param {AuditLogQueryFilters} query - The validated query.
  * @returns {AuditLogFilters} The filters.
- * @throws {ProblemException} `400 request.invalid` for an inverted period or an unsupported year.
+ * @throws {ProblemException} `400 request.invalid` for an inverted period, an unsupported year or an
+ * actor id with a NUL character.
  */
 function toFilters(query: AuditLogQueryFilters): AuditLogFilters {
   const occurredFrom: ExactInstant | null = boundOf(query.occurredFrom, 'occurredFrom');
@@ -105,6 +106,14 @@ function toFilters(query: AuditLogQueryFilters): AuditLogFilters {
     );
   }
   const actorId: string | null = query.actorId ?? null;
+  // PostgreSQL `text` takes no NUL character: refused here rather than by a failing statement.
+  if (actorId?.includes('\u0000') === true) {
+    throw invalidQuery(
+      'actorId',
+      'invalid_string',
+      'Expected an actor id without a NUL character.',
+    );
+  }
   return {
     categories:
       query.category === undefined

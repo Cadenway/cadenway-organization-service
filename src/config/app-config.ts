@@ -127,11 +127,21 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
   })
   .refine(
     (config) =>
-      (config.IDENTITY_SERVICE_URL === undefined) ===
-      (config.ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK === undefined),
+      config.IDENTITY_SERVICE_URL === undefined ||
+      config.ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK !== undefined,
     {
       path: ['IDENTITY_SERVICE_URL'],
-      error: 'Configure the Identity URL and Organization signing key together.',
+      error: 'Configure the Organization signing key with the Identity URL.',
+    },
+  )
+  .refine(
+    (config) =>
+      config.ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK === undefined ||
+      config.IDENTITY_SERVICE_URL !== undefined ||
+      config.BILLING_SERVICE_URL !== undefined,
+    {
+      path: ['ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK'],
+      error: 'Configure the Identity or the Billing URL the Organization signing key is for.',
     },
   )
   .refine(

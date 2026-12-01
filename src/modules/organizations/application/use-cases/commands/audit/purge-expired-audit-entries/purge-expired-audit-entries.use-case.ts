@@ -4,6 +4,7 @@ import {
   auditRetentionDaysOf,
 } from '../../../../../domain/policies/audit/audit-retention.policy.js';
 import type { DueOrganization } from '../../../../models/audit/due-organization.model.js';
+import type { PurgeWindow } from '../../../../models/audit/purge-window.model.js';
 import type { BillingEntitlementSnapshot } from '../../../../models/billing/billing-entitlement-snapshot.model.js';
 import type { BillingEntitlements } from '../../../../ports/outbound/billing/audit/billing-entitlements.port.js';
 import type { ExpiredAuditEntries } from '../../../../ports/outbound/persistence/audit/expired-audit-entries.port.js';
@@ -11,8 +12,8 @@ import type { ExpiredAuditEntries } from '../../../../ports/outbound/persistence
 /** The most entries one transaction of the purge deletes. */
 export const AUDIT_PURGE_BATCH: number = 1_000;
 
-/** The most organizations one run of the purge reads. */
-export const AUDIT_PURGE_ORGANIZATIONS: number = 100;
+/** The most organizations one run of the purge examines. */
+export const AUDIT_PURGE_ORGANIZATIONS: number = 500;
 
 /** The most deleting transactions one run opens for one organization; the next visit continues. */
 export const AUDIT_PURGE_BATCHES_PER_ORGANIZATION: number = 5;
@@ -31,20 +32,18 @@ const RETENTION: { readonly shortestDays: number; readonly longestDays: number }
  * 730 on `enterprise` (`openapi/public/organizations.yaml`, "Audit log"; a change of plan applies
  * to the entries already kept).
  *
- * The plan is Billing's, asked afresh in each run (`getBillingEntitlementInternal`, outside any
- * transaction) and used for this run only, never stored: the local Billing projection decides
- * nothing here. An entry older than 730 days, the longest retention, is deleted without asking;
- * an organization holding entries between 90 and 730 days old asks Billing first, and keeps 730
- * days when Billing does not answer, answers outside its contract or says `enterprise`, 90 days
- * otherwise. So a missing answer never deletes an `enterprise` history early, and no entry is kept
- * beyond 730 days.
+ * An entry older than 730 days, the longest retention, is deleted without asking anyone. An entry
+ * between 90 and 730 days old is deleted only by a batch that Billing allowed right before it
+ * (`getBillingEntitlementInternal`, asked afresh before each such batch, outside any transaction,
+ * never stored): a plan other than `enterprise` allows it; `enterprise`, a failure or an answer
+ * outside the contract stops the deletion of such entries for that organization in this run. The
+ * local Billing projection decides nothing here.
  *
- * Fair and bounded: a run resumes after the organization the previous run handled last, reads at
- * most 100 organizations with work, opens at most 5 deleting transactions for one of them and 50
- * in all, each deleting at most 1,000 entries, then records where the next run resumes (wrapping
- * around after the last organization). A large backlog of one organization is drained over several
- * visits and never starves the others. Idempotent: an entry is deleted once, and a run that stops
- * early leaves the rest to the next one.
+ * Fair and bounded: a run examines at most 500 organizations after the one the previous run handled
+ * last, opens at most 5 deleting transactions for one organization and 50 in all, each deleting at
+ * most 1,000 entries, then records where the next run resumes (wrapping around after the last
+ * organization). Idempotent: an entry is deleted once, and a run that stops early leaves the rest
+ * to the next one.
  */
 export class PurgeExpiredAuditEntries {
   // #region Constructor
@@ -64,51 +63,77 @@ export class PurgeExpiredAuditEntries {
    */
   public async execute(signal: AbortSignal): Promise<number> {
     signal.throwIfAborted();
-    const due: readonly DueOrganization[] = await this.expired.listDueOrganizations(
+    const window: PurgeWindow = await this.expired.listDueOrganizations(
       await this.expired.purgeCursor(),
       RETENTION,
       AUDIT_PURGE_ORGANIZATIONS,
     );
-    let deleted: number = 0;
-    let batches: number = 0;
-    let last: string | null = null;
-    for (const organization of due) {
-      if (batches >= AUDIT_PURGE_MAX_BATCHES) {
+    const budget: { batches: number; deleted: number } = { batches: 0, deleted: 0 };
+    let stoppedAfter: string | null = null;
+    let complete: boolean = true;
+    for (const organization of window.due) {
+      if (budget.batches >= AUDIT_PURGE_MAX_BATCHES) {
+        complete = false;
         break;
       }
-      signal.throwIfAborted();
-      const days: number = organization.needsPlan
-        ? await this.retentionOf(organization.organizationId)
-        : RETENTION.longestDays;
-      let count: number = AUDIT_PURGE_BATCH;
-      for (
-        let visit: number = 0;
-        count === AUDIT_PURGE_BATCH &&
-        visit < AUDIT_PURGE_BATCHES_PER_ORGANIZATION &&
-        batches < AUDIT_PURGE_MAX_BATCHES;
-        visit += 1
-      ) {
-        signal.throwIfAborted();
-        count = await this.expired.deleteOlderThan(
-          organization.organizationId,
-          days,
-          AUDIT_PURGE_BATCH,
-        );
-        batches += 1;
-        deleted += count;
-      }
-      last = organization.organizationId;
+      await this.purgeOne(organization, budget, signal);
+      stoppedAfter = organization.organizationId;
     }
-    const finished: boolean = last === (due.at(-1)?.organizationId ?? null);
     await this.expired.savePurgeCursor(
-      finished && due.length < AUDIT_PURGE_ORGANIZATIONS ? null : last,
+      !complete ? stoppedAfter : window.reachedEnd ? null : window.lastExamined,
     );
-    return deleted;
+    return budget.deleted;
   }
 
   /**
-   * The retention of an organization for this run, from the plan Billing answers now; the longest
-   * without an answer.
+   * Deletes the expired entries of one organization within the budget of the run: first those past
+   * 730 days, then, batch by batch, those past 90 days while Billing allows each batch.
+   *
+   * @param {DueOrganization} organization - The organization.
+   * @param {object} budget - The batches opened and the entries deleted so far in the run.
+   * @param {AbortSignal} signal - Stops the run between two steps.
+   * @returns {Promise<void>} Resolves once its visit ends.
+   */
+  private async purgeOne(
+    organization: DueOrganization,
+    budget: { batches: number; deleted: number },
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { organizationId } = organization;
+    let visit: number = 0;
+    const room = (): boolean =>
+      visit < AUDIT_PURGE_BATCHES_PER_ORGANIZATION && budget.batches < AUDIT_PURGE_MAX_BATCHES;
+    const batch = async (days: number): Promise<number> => {
+      signal.throwIfAborted();
+      const count: number = await this.expired.deleteOlderThan(
+        organizationId,
+        days,
+        AUDIT_PURGE_BATCH,
+      );
+      visit += 1;
+      budget.batches += 1;
+      budget.deleted += count;
+      return count;
+    };
+    let count: number = organization.pastLongest ? AUDIT_PURGE_BATCH : 0;
+    while (count === AUDIT_PURGE_BATCH && room()) {
+      count = await batch(RETENTION.longestDays);
+    }
+    if (!organization.needsPlan) {
+      return;
+    }
+    count = AUDIT_PURGE_BATCH;
+    while (count === AUDIT_PURGE_BATCH && room()) {
+      signal.throwIfAborted();
+      if ((await this.retentionOf(organizationId)) !== RETENTION.shortestDays) {
+        return;
+      }
+      count = await batch(RETENTION.shortestDays);
+    }
+  }
+
+  /**
+   * The retention Billing allows now for an organization; the longest without an answer.
    *
    * @param {string} organizationId - The organization.
    * @returns {Promise<number>} The retention, in days.

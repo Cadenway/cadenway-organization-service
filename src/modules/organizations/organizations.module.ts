@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 
 import {
   billingAuditFactsHandlerProvider,
+  forgetDeletedAccountsHandlerProvider,
   purgeExpiredAuditEntriesHandlerProvider,
 } from './composition/providers/adapters/audit/audit-log-handlers.provider.js';
 import { subscriptionChangedHandlerProvider } from './composition/providers/adapters/billing/subscription-changed-handler.provider.js';
@@ -133,6 +134,7 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
     ...auditLogProviders,
     billingAuditFactsHandlerProvider,
     purgeExpiredAuditEntriesHandlerProvider,
+    forgetDeletedAccountsHandlerProvider,
     UserSignedUpHandler,
     UserEmailVerifiedHandler,
     UserProfileUpdatedHandler,

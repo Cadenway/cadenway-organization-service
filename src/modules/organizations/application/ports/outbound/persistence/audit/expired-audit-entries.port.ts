@@ -1,4 +1,4 @@
-import type { DueOrganization } from '../../../../models/audit/due-organization.model.js';
+import type { PurgeWindow } from '../../../../models/audit/purge-window.model.js';
 
 /**
  * The maintenance of the audit log across organizations, in bounded system transactions: the
@@ -9,20 +9,20 @@ import type { DueOrganization } from '../../../../models/audit/due-organization.
 export interface ExpiredAuditEntries {
   // #region Methods
   /**
-   * The organizations after `after`, in id order, that hold an entry older than `shortestDays`,
-   * with whether one of them is younger than `longestDays` (only a plan can let the purge delete
-   * it). Read in one read-only statement.
+   * Examines at most `limit` organizations after `after`, in id order, and answers those that hold
+   * an entry older than `shortestDays`, with whether one of them is younger than `longestDays`
+   * (only a plan can let the purge delete it). Read in one read-only statement.
    *
    * @param {string | null} after - The organization the previous run stopped after, or `null`.
    * @param {object} retention - The shortest and the longest retention, in days.
-   * @param {number} limit - The most organizations to answer.
-   * @returns {Promise<readonly DueOrganization[]>} The organizations.
+   * @param {number} limit - The most organizations to examine.
+   * @returns {Promise<PurgeWindow>} The organizations with work and where the window ended.
    */
   listDueOrganizations(
     after: string | null,
     retention: { readonly shortestDays: number; readonly longestDays: number },
     limit: number,
-  ): Promise<readonly DueOrganization[]>;
+  ): Promise<PurgeWindow>;
 
   /**
    * Deletes, in one transaction, at most `limit` of the oldest entries of one organization older
