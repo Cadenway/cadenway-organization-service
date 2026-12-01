@@ -146,8 +146,17 @@ The migrator exits with one of these codes:
 | 75   | `EX_TEMPFAIL`: the lock waits of a concurrent index finalization reached the migrator's `lock_timeout` on all five attempts (a long transaction held the table). The journal is committed, the replaced index is kept, the job queues are not provisioned yet | Transient: run the migrator again unchanged |
 | 1    | Any other failure: configuration, SQL, an index of an unexpected definition                                                                                                                                                                                   | Fix the cause first                         |
 
-A deployment that requeues the migration on `75` (cadenway-ops) finishes it without a new commit:
-every step is idempotent.
+The three finalizations that return `75` after their retries are the outbox lease expansion of
+`0010` (its index and its two status checks, through `finishOutboxLeaseMigration` of the kit), the
+reservation index of `0013` and the account and organization index of `0015` with the drop of the
+index it replaces. Every step is idempotent, so the same revision finishes on a later run.
+
+The deployment does not requeue `75` yet: the GitOps agent of cadenway-ops reports any nonzero exit
+of the migration container as a failed migration, marks the commit failed and does not try it
+again until a new commit (`docs/deployment.md` of cadenway-ops). A pending cadenway-ops change will
+keep `75` apart and retry it. Until it ships, recover by hand once the long transaction has ended:
+delete `/var/lib/cadenway-agent/<env>/failed` on the host, as the "Limits to know" section of that
+document says, and the agent applies the same revision again on its next run.
 
 The tables of the service kit reach the migrations through the platform module: the outbox,
 processed-ids and versions tables of `@cadenway/nest-messaging/outbox` and `idempotency_keys` of
