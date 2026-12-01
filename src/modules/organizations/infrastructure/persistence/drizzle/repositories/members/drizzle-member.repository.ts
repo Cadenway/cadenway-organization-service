@@ -236,7 +236,7 @@ export class DrizzleMemberRepository implements MemberRepository {
    * @description
    * Loads and locks the active memberships of an account in every organization, by organization
    * then id, so two transactions lock them in the same order. A system query filtered on the
-   * account, served by `members_user_active_index`.
+   * account, served by `members_user_organization_active_index`.
    *
    * @param {string} userId - The account.
    * @returns {Promise<readonly Member[]>} The memberships.

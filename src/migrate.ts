@@ -12,6 +12,7 @@ import { migrationConfigSchema } from './config/app-config.js';
 import type { MigrationConfig } from './config/app-config.js';
 import { jobQueues } from './config/job-queues.js';
 import { finishInvitationBatchReservationIndex } from './infrastructure/database/invitation-batch-reservation-index.js';
+import { finishMemberUserOrganizationIndex } from './infrastructure/database/member-user-organization-index.js';
 
 // Entry point of the one-off migration container (`node dist/migrate.js`), which the GitOps agent of
 // cadenway-ops runs before it starts a new version. drizzle-kit is a development dependency and is
@@ -24,7 +25,10 @@ import { finishInvitationBatchReservationIndex } from './infrastructure/database
 //
 // Once the Drizzle transaction commits, the indexes a migration leaves to be built concurrently
 // are finished on the same session, outside any transaction: the outbox lease expiry index
-// (0010) and the reservation index of the invitation batch replays (0013).
+// (0010), the reservation index of the invitation batch replays (0013) and the account and
+// organization index of the active members (0015), which then drops the index it replaces. A lock
+// wait of these concurrent statements that reaches the role's lock_timeout is retried with backoff,
+// each retry logged.
 //
 // The migrator also provisions pg-boss and grants its runtime privileges to organization_app.
 /**
@@ -53,7 +57,11 @@ if (!existsSync(`${migrationsFolder}/meta/_journal.json`)) {
       );
       await migrate(drizzle({ client }), { migrationsFolder });
       await finishOutboxLeaseMigration(client);
-      await finishInvitationBatchReservationIndex(client);
+      const report = (message: string): void => {
+        console.log(message);
+      };
+      await finishInvitationBatchReservationIndex(client, report);
+      await finishMemberUserOrganizationIndex(client, report);
       console.log('Migrations applied.');
     } finally {
       client.release(true);

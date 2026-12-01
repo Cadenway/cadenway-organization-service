@@ -1,0 +1,5 @@
+-- members_user_organization_active_index (user_id, organization_id, id) where removed_at is null
+-- is built concurrently, without blocking the writes of members, by
+-- finishMemberUserOrganizationIndex in src/migrate.ts, once this transaction commits. Only once it
+-- is valid does that step drop members_user_active_index (user_id) where removed_at is null,
+-- concurrently: the new index serves every query of the older one.

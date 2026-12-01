@@ -20,6 +20,7 @@ import { EventConsumers } from '@cadenway/nest-messaging';
 import { Controller, Get, Injectable, Module } from '@nestjs/common';
 import type { BeforeApplicationShutdown } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
 import pg from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -81,12 +82,12 @@ const businessTables = [
 const allTables = [...platformTables, ...businessTables].sort();
 
 /**
- * Migrations of `migrations/`: the platform tables, the organizations module, the ledger of
- * invitation emails, the former members of the user directory, its two-step verification, then
- * the logo reference and upload reservations, the billing membership index and the seat
- * entitlement projection, the sender budget ledger, and the account deletion reservation and guard.
+ * Migrations of `migrations/`, read from its journal as the migrator reads them, so a new
+ * migration needs no change here.
  */
-const migrationCount = 15;
+const migrationCount = readMigrationFiles({
+  migrationsFolder: fileURLToPath(new URL('../migrations', import.meta.url)),
+}).length;
 
 /**
  * Runs `docker compose` on the throwaway project.
