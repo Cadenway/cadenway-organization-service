@@ -12,6 +12,19 @@ import type { ReplayScope } from '../../../../models/replays/replay-scope.model.
 export interface RequestReplayRepository {
   // #region Methods
   /**
+   * Method lockKey
+   *
+   * @description
+   * Takes the transaction lock of one scoped key, held until the commit, so the requests of one
+   * key run one after the other; it waits for a holder at most the lock timeout of the role.
+   *
+   * @param {ReplayScope} scope - The organization, the actor, the operation and the key.
+   * @returns {Promise<boolean>} `true` once held; `false` when the request of the same key still
+   * holds it after the wait.
+   */
+  lockKey(scope: ReplayScope): Promise<boolean>;
+
+  /**
    * Method findLive
    *
    * @description

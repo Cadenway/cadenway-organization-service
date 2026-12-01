@@ -79,6 +79,7 @@ const businessTables = [
   'organization_logo_reservations',
   'organization_seat_entitlements',
   'organizations',
+  'ownership_transfer_rollouts',
   'ownership_transfers',
   'request_replays',
 ] as const;
@@ -430,6 +431,11 @@ describe('organization-service wiring', () => {
       },
       { relname: 'organizations', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'outbox_events', relrowsecurity: true, relforcerowsecurity: true },
+      {
+        relname: 'ownership_transfer_rollouts',
+        relrowsecurity: false,
+        relforcerowsecurity: false,
+      },
       { relname: 'ownership_transfers', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'processed_events', relrowsecurity: false, relforcerowsecurity: false },
       { relname: 'request_replays', relrowsecurity: true, relforcerowsecurity: true },

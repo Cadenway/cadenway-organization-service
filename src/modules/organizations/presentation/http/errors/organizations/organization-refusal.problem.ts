@@ -82,6 +82,16 @@ function shapeOf(refusal: Refusal): ProblemShape {
           ],
         },
       };
+    case 'invalid-header':
+      return {
+        status: 400,
+        code: 'request.invalid',
+        details: {
+          issues: [
+            { in: 'header', path: refusal.header, code: refusal.code, message: 'Invalid value' },
+          ],
+        },
+      };
     case 'organization-not-found':
       return { status: 404, code: 'organization.not-found' };
     case 'role-forbidden':

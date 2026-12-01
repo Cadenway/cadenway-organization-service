@@ -1,7 +1,6 @@
 import { InvitationLink } from '../../../../../domain/aggregates/invitation-link/invitation-link.aggregate.js';
 import type { InvitationLinkDraft } from '../../../../../domain/value-objects/invitation-links/invitation-link-draft.value-object.js';
 import { toOrganizationRefusal } from '../../../../mappers/refusals/organization-refusal.mapper.js';
-import { OrganizationRefusal } from '../../../../models/refusals/organization-refusal.model.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
 import type { InvitationLinkSecrets } from '../../../../ports/outbound/security/invitation-links/invitation-link-secrets.port.js';
 import type { Clock } from '../../../../ports/outbound/time/organizations/clock.port.js';
@@ -54,7 +53,6 @@ export class CreateInvitationLink {
    * `invitation-link-replay-superseded`.
    */
   public async execute(input: CreateInvitationLinkInput): Promise<InvitationLinkView> {
-    const now: Date = this.clock.now();
     try {
       return await this.unitOfWork.runInRequestOrganization(
         (store: OrganizationsStore): Promise<InvitationLinkView> =>
@@ -69,7 +67,7 @@ export class CreateInvitationLink {
               operation: 'invitation-link.create',
               request: JSON.stringify([input.role, input.validityDays, input.allowedEmailDomain]),
               action: 'invitation-link.created',
-              next: (): InvitationLinkDraft =>
+              next: (_current: InvitationLink | null, now: Date): InvitationLinkDraft =>
                 InvitationLink.issue(
                   input.organizationId,
                   {
@@ -81,13 +79,10 @@ export class CreateInvitationLink {
                   now,
                 ),
             },
-            now,
+            this.clock,
           ),
       );
     } catch (error) {
-      if (this.unitOfWork.lockTimedOut(error)) {
-        throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
-      }
       throw toOrganizationRefusal(error);
     }
   }

@@ -26,9 +26,10 @@ import { ownershipTransferViewOf } from '../../../../services/ownership-transfer
  * `locateProposedTransfer`, in the tenant transaction of the organization of the transfer: the
  * directory entries of the actor and of the previous owner in share mode first (the audit names,
  * and the account-deletion fence: `404 ownership-transfer.not-found` for a reserved account); the
- * organization `FOR UPDATE`; the two memberships, as role changes and removals lock them; then the
- * transfer, which must still propose the actor and be pending
- * (`409 ownership-transfer.not-pending` with `details.status`). Then, together: the previous owner
+ * organization `FOR NO KEY UPDATE`; the two memberships, as role changes and removals lock them;
+ * then the transfer, which must still propose the actor and be pending at the time read once all
+ * these are held (`409 ownership-transfer.not-pending` with `details.status`), however long the
+ * request waited for them. Then, together: the previous owner
  * becomes an admin (first, since one owner at most is active), the actor the owner, both versions
  * and the organization's move by one, the transfer is accepted,
  * `organization.ownership-transferred.v1` (never `member.role-changed.v1`) and the
@@ -67,12 +68,11 @@ export class AcceptOwnershipTransfer {
   public async execute(input: TransferAnswer): Promise<OwnershipTransferView> {
     try {
       const located: OwnershipTransfer = await locateProposedTransfer(this.unitOfWork, input);
-      const now: Date = this.clock.now();
       return await this.unitOfWork.runInOrganizationOfTransfer(
         located,
         input.actorUserId,
         (store: OrganizationsStore): Promise<OwnershipTransferView> =>
-          this.accept(store, located, input, now),
+          this.accept(store, located, input),
       );
     } catch (error) {
       throw toOrganizationRefusal(error);
@@ -88,19 +88,17 @@ export class AcceptOwnershipTransfer {
    * @param {OrganizationsStore} store - The store of the transaction.
    * @param {OwnershipTransfer} located - The transfer located before it.
    * @param {TransferAnswer} input - The answer.
-   * @param {Date} now - When it is accepted.
    * @returns {Promise<OwnershipTransferView>} The accepted transfer.
    */
   private async accept(
     store: OrganizationsStore,
     located: OwnershipTransfer,
     input: TransferAnswer,
-    now: Date,
   ): Promise<OwnershipTransferView> {
     const seen: OwnershipTransferState = located.snapshot;
     await store.audit.holdNames([input.actorUserId, seen.fromUserId]);
     await assertNotReservedForDeletion(store, input.actorUserId);
-    const organization: Organization | null = await store.organizations.findForUpdate(
+    const organization: Organization | null = await store.organizations.findForChange(
       seen.organizationId,
     );
     const memberships: readonly Member[] = await store.members.lockActorAndTarget(
@@ -113,6 +111,9 @@ export class AcceptOwnershipTransfer {
       located,
       input.actorUserId,
     );
+    // Read once every lock is held, on every attempt: an acceptance that waited past the expiry is
+    // refused, and the answer is dated after the wait.
+    const now: Date = this.clock.now();
     const accepted: OwnershipTransfer = transfer.accept(now);
     const recipient: Member | undefined = memberships.find(
       (member: Member): boolean => member.id === seen.toMemberId,

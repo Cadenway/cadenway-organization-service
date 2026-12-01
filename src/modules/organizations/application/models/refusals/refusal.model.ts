@@ -10,6 +10,7 @@
  */
 export type Refusal =
   | { readonly reason: 'invalid-field'; readonly field: string; readonly code: string }
+  | { readonly reason: 'invalid-header'; readonly header: string; readonly code: string }
   | { readonly reason: 'organization-not-found' }
   | { readonly reason: 'role-forbidden' }
   | { readonly reason: 'slug-taken'; readonly slug: string }

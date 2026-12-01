@@ -54,7 +54,6 @@ export class RegenerateInvitationLink {
    * `invitation-link-replay-superseded`.
    */
   public async execute(input: RegenerateInvitationLinkInput): Promise<InvitationLinkView> {
-    const now: Date = this.clock.now();
     try {
       return await this.unitOfWork.runInRequestOrganization(
         (store: OrganizationsStore): Promise<InvitationLinkView> =>
@@ -69,20 +68,17 @@ export class RegenerateInvitationLink {
               operation: 'invitation-link.regenerate',
               request: '{}',
               action: 'invitation-link.regenerated',
-              next: (current: InvitationLink | null): InvitationLinkDraft => {
+              next: (current: InvitationLink | null, now: Date): InvitationLinkDraft => {
                 if (current === null) {
                   throw new OrganizationRefusal({ reason: 'invitation-link-not-found' });
                 }
                 return current.regenerate(input.actorUserId, now);
               },
             },
-            now,
+            this.clock,
           ),
       );
     } catch (error) {
-      if (this.unitOfWork.lockTimedOut(error)) {
-        throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
-      }
       throw toOrganizationRefusal(error);
     }
   }

@@ -7,6 +7,7 @@ import type { ReplayRecord } from '../../models/replays/replay-record.model.js';
 import type { ReplayScope } from '../../models/replays/replay-scope.model.js';
 import type { OrganizationsStore } from '../../models/transactions/organizations-store.model.js';
 import type { InvitationLinkSecrets } from '../../ports/outbound/security/invitation-links/invitation-link-secrets.port.js';
+import type { Clock } from '../../ports/outbound/time/organizations/clock.port.js';
 import type { InvitationLinkView } from '../../projections/invitation-links/invitation-link-view.projection.js';
 import { userAction } from '../audit/user-action.service.js';
 import { invitationLinkViewOf, requireLinkManager } from './invitation-link-view.service.js';
@@ -21,34 +22,43 @@ import { invitationLinkViewOf, requireLinkManager } from './invitation-link-view
  * slot, under which a live record of the key replays its answer while its link is still the
  * current one (`409 invitation-link.replay-superseded` otherwise), a different request answers
  * `422 idempotency.key-reused`; a fresh request rotates the token, records the audit entry and the
- * replay record, the answer sealed since it holds the token, all in the same transaction. A retry
- * of a key still running waits on the slot lock and then replays.
+ * replay record, the answer sealed since it holds the token, all in the same transaction.
+ *
+ * The scoped key is locked first: a retry of a key still running waits for the original and then
+ * replays, and answers `409 idempotency.request-in-progress` only when the original holds its key
+ * past the wait. Any other contention (another rotation, a disabling, a join holding the slot) is
+ * waited for under the lock timeout of the role, never answered as in progress. The time of the
+ * rotation is read once the slot is held.
  *
  * @param {OrganizationsStore} store - The store of the tenant transaction.
  * @param {InvitationLinkSecrets} secrets - The tokens and the encryption at rest.
  * @param {LinkRotation} rotation - The rotation.
- * @param {Date} now - When it happens.
+ * @param {Clock} clock - The time of the rotation.
  * @returns {Promise<InvitationLinkView>} The new link, or the replayed one.
- * @throws {OrganizationRefusal} `organization-not-found`, `idempotency-key-reused`,
- * `invitation-link-replay-superseded`, or the refusal of `next`.
+ * @throws {OrganizationRefusal} `organization-not-found`, `idempotency-request-in-progress`,
+ * `idempotency-key-reused`, `invitation-link-replay-superseded`, or the refusal of `next`.
  */
 export async function rotateInvitationLink(
   store: OrganizationsStore,
   secrets: InvitationLinkSecrets,
   rotation: LinkRotation,
-  now: Date,
+  clock: Clock,
 ): Promise<InvitationLinkView> {
-  await store.audit.holdNames([rotation.actorUserId]);
-  await requireLinkManager(store, rotation.organizationId, rotation.actorUserId);
-  const current: StoredInvitationLink | null = await store.invitationLinks.lockSlot(
-    rotation.organizationId,
-  );
   const scope: ReplayScope = {
     organizationId: rotation.organizationId,
     actorUserId: rotation.actorUserId,
     operation: rotation.operation,
     key: rotation.idempotencyKey,
   };
+  if (!(await store.requestReplays.lockKey(scope))) {
+    throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
+  }
+  await store.audit.holdNames([rotation.actorUserId]);
+  await requireLinkManager(store, rotation.organizationId, rotation.actorUserId);
+  const current: StoredInvitationLink | null = await store.invitationLinks.lockSlot(
+    rotation.organizationId,
+  );
+  const now: Date = clock.now();
   const replay: ReplayRecord | null = await store.requestReplays.findLive(scope, rotation.request);
   if (replay !== null) {
     if (!replay.sameRequest) {
@@ -62,7 +72,7 @@ export async function rotateInvitationLink(
     }
     return JSON.parse(secrets.open(replay.response)) as InvitationLinkView;
   }
-  const draft: InvitationLinkDraft = rotation.next(current?.link ?? null);
+  const draft: InvitationLinkDraft = rotation.next(current?.link ?? null, now);
   const issued: IssuedInvitationLinkToken = secrets.issue();
   const stored: StoredInvitationLink = await store.invitationLinks.replace(draft, issued);
   await store.audit.record(

@@ -98,12 +98,11 @@ export class AcceptInvitationLink {
         located.snapshot.allowedEmailDomain === null
           ? null
           : await this.verifiedEmails.find(input.actorUserId);
-      const now: Date = this.clock.now();
       return await this.unitOfWork.runInOrganizationOfLink(
         located,
         input.actorUserId,
         (store: OrganizationsStore): Promise<MyOrganizationView> =>
-          this.join(store, located, input, verifiedEmail, now),
+          this.join(store, located, input, verifiedEmail),
       );
     } catch (error) {
       throw toOrganizationRefusal(error);
@@ -121,7 +120,6 @@ export class AcceptInvitationLink {
    * @param {AcceptInvitationLinkInput} input - The join.
    * @param {EmailAddress | null} verifiedEmail - The current verified address, when the link is
    * kept to a domain.
-   * @param {Date} now - When it joins.
    * @returns {Promise<MyOrganizationView>} The organization joined.
    */
   private async join(
@@ -129,7 +127,6 @@ export class AcceptInvitationLink {
     located: InvitationLink,
     input: AcceptInvitationLinkInput,
     verifiedEmail: EmailAddress | null,
-    now: Date,
   ): Promise<MyOrganizationView> {
     const organizationId: string = located.snapshot.organizationId;
     // The directory entry first, before any other lock: account deletion either reserves the
@@ -143,6 +140,9 @@ export class AcceptInvitationLink {
     if (current?.link.id !== located.id) {
       throw new OrganizationRefusal({ reason: 'invitation-link-not-found' });
     }
+    // Read once the slot is held, on every attempt: a join that waited on a rotation or another
+    // join past the expiry is refused, and the membership is dated after the wait.
+    const now: Date = this.clock.now();
     current.link.assertWorksAt(now);
     current.link.assertAdmits(verifiedEmail);
     const organization: Organization | null = await store.organizations.find(organizationId);
@@ -154,6 +154,8 @@ export class AcceptInvitationLink {
     if (requiresSeat) {
       await store.members.lockSeatAdmission(organizationId);
     }
+    // Serializes this membership with the acceptance of an invitation by the same account.
+    await store.members.lockAccountAdmission(organizationId, input.actorUserId);
     let member: Member | null = await store.members.findActiveOfUser(
       organizationId,
       input.actorUserId,

@@ -67,7 +67,9 @@ const optionalCursorSecret = z.preprocess(
  *   every serving gateway relays that code, and disable it before rolling the gateway back.
  * - `OWNERSHIP_TRANSFERS_ENABLED`: serves the transfer of ownership routes. Defaults to false: the
  *   contract enables them only once identity-service, task-service and realtime-gateway consume
- *   `organization.ownership-transferred.v1`; off, they answer `404` (`503` at the gateway).
+ *   `organization.ownership-transferred.v1`; off, they answer `404` (`503` at the gateway). A
+ *   replica that starts with it on after one started with it off closes the pending transfers
+ *   first; turn it off before rolling this service back below the release that brings it.
  *
  * `OTEL_EXPORTER_OTLP_ENDPOINT` is read by `telemetry.ts`, before the application exists.
  */

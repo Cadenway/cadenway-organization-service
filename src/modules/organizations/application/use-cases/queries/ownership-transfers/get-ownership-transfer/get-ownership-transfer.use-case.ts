@@ -17,7 +17,8 @@ import type { GetOwnershipTransferInput } from './get-ownership-transfer.input.j
  * @description
  * Reads the latest transfer of the organization of the token while it is pending or expired
  * (`GET /internal/v1/organization/ownership-transfer`); once accepted, declined or cancelled, or
- * without one, `404 ownership-transfer.not-found`. The owner only. One read-only tenant transaction.
+ * without one, `404 ownership-transfer.not-found`. The owner only. One tenant
+ * `REPEATABLE READ READ ONLY` snapshot holds the role of the actor and the transfer together.
  */
 export class GetOwnershipTransfer {
   // #region Constructor
@@ -62,16 +63,20 @@ export class GetOwnershipTransfer {
           if (actor.role !== 'owner') {
             throw new RoleForbiddenError();
           }
-          const latest: OwnershipTransfer | null = await store.ownershipTransfers.findLatest(
-            input.organizationId,
-          );
+          // The stored pending transfer is the latest by construction (a newer request replaces
+          // it); without one, the most recently inserted.
+          const latest: OwnershipTransfer | null =
+            (await store.ownershipTransfers.findPending(input.organizationId, false)) ??
+            (await store.ownershipTransfers.findLatest(input.organizationId));
           const status = latest?.statusAt(now);
           if (latest === null || (status !== 'pending' && status !== 'expired')) {
             throw new OrganizationRefusal({ reason: 'ownership-transfer-not-found' });
           }
           return ownershipTransferViewOf(store, latest, now);
         },
-        { readOnly: true },
+        // One snapshot for the role and the transfer: never a transfer requested after the actor
+        // stopped being the owner.
+        { readOnly: true, isolationLevel: 'repeatable read' },
       );
     } catch (error) {
       throw toOrganizationRefusal(error);

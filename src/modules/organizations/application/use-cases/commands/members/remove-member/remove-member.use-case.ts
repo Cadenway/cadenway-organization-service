@@ -99,7 +99,7 @@ export class RemoveMember {
             removed,
             { type: 'user', id: input.actorUserId },
             input.clientAddress ?? null,
-            now,
+            this.clock.now(),
           );
         },
       );

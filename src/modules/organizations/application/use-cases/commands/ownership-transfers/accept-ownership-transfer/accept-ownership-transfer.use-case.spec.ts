@@ -14,6 +14,7 @@ import type { AtelierNord } from '../../../organizations.scenario.fixture.js';
 import { CancelOwnershipTransfer } from '../cancel-ownership-transfer/cancel-ownership-transfer.use-case.js';
 import { DeclineOwnershipTransfer } from '../decline-ownership-transfer/decline-ownership-transfer.use-case.js';
 import { RequestOwnershipTransfer } from '../request-ownership-transfer/request-ownership-transfer.use-case.js';
+import { GetOwnershipTransfer } from '../../../queries/ownership-transfers/get-ownership-transfer/get-ownership-transfer.use-case.js';
 import { AcceptOwnershipTransfer } from './accept-ownership-transfer.use-case.js';
 
 describe('the transfer of ownership', () => {
@@ -105,6 +106,55 @@ describe('the transfer of ownership', () => {
         memberId: scenario.memberIds.get(HUGO.id) ?? '',
       }),
     ).rejects.toMatchObject({ refusal: { reason: 'version-mismatch', version: 1 } });
+  });
+
+  it('judges the headers after the owner authorization, the version after the replay', async () => {
+    const malformed = {
+      organizationId: scenario.organizationId,
+      idempotencyKey: { issue: 'invalid_type' },
+      expectedVersion: null,
+      memberId: scenario.memberIds.get(HUGO.id) ?? '',
+    };
+
+    await expect(request.execute({ ...malformed, actorUserId: INES.id })).rejects.toMatchObject({
+      refusal: { reason: 'role-forbidden' },
+    });
+    await expect(request.execute({ ...malformed, actorUserId: CAMILLE.id })).rejects.toMatchObject({
+      refusal: { reason: 'invalid-header', header: 'Idempotency-Key', code: 'invalid_type' },
+    });
+    const transfer: OwnershipTransferView = await ask(INES.id, 'key-1');
+    await expect(
+      request.execute({
+        actorUserId: CAMILLE.id,
+        organizationId: scenario.organizationId,
+        idempotencyKey: 'key-1',
+        expectedVersion: 'malformed',
+        memberId: scenario.memberIds.get(INES.id) ?? '',
+      }),
+    ).resolves.toEqual(transfer);
+    await expect(
+      request.execute({
+        actorUserId: CAMILLE.id,
+        organizationId: scenario.organizationId,
+        idempotencyKey: 'key-2',
+        expectedVersion: 'malformed',
+        memberId: scenario.memberIds.get(INES.id) ?? '',
+      }),
+    ).rejects.toMatchObject({ refusal: { reason: 'invalid-header', header: 'If-Match' } });
+  });
+
+  it('reads the transfer and the role of its owner in one snapshot', async () => {
+    await ask(INES.id, 'key-1');
+    scenario.store.requestOptions.length = 0;
+
+    await new GetOwnershipTransfer(scenario.store, scenario.clock).execute({
+      actorUserId: CAMILLE.id,
+      organizationId: scenario.organizationId,
+    });
+
+    expect(scenario.store.requestOptions).toEqual([
+      { readOnly: true, isolationLevel: 'repeatable read' },
+    ]);
   });
 
   it('makes Inès the owner and Camille an admin, with one event and no role change', async () => {

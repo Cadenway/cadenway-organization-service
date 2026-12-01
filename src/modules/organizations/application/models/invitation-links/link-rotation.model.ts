@@ -91,12 +91,12 @@ export interface LinkRotation {
    * Property next
    *
    * @description
-   * The link that replaces the current one; it throws the refusal when there is none to
-   * regenerate.
+   * The link that replaces the current one, from the time read once the slot is held; it throws
+   * the refusal when there is none to regenerate.
    *
-   * @type {(current: InvitationLink | null) => InvitationLinkDraft}
+   * @type {(current: InvitationLink | null, now: Date) => InvitationLinkDraft}
    * @readonly
    */
-  readonly next: (current: InvitationLink | null) => InvitationLinkDraft;
+  readonly next: (current: InvitationLink | null, now: Date) => InvitationLinkDraft;
   // #endregion
 }

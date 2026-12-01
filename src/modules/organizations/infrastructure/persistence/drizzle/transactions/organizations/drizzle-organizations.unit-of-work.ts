@@ -26,7 +26,6 @@ import { DrizzleInvitationEmailRepository } from '../../repositories/invitations
 import { DrizzleInvitationRepository } from '../../repositories/invitations/drizzle-invitation.repository.js';
 import { DrizzleMemberRepository } from '../../repositories/members/drizzle-member.repository.js';
 import { DrizzleOrganizationRepository } from '../../repositories/organizations/drizzle-organization.repository.js';
-import { isLockTimeout } from '../../mappers/postgres/lock-timeout.mapper.js';
 import {
   connectionLossOf,
   isLeaseRefusal,
@@ -203,19 +202,6 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
     return typeof error === 'object' && error !== null
       ? (this.cancellations.get(error) ?? null)
       : null;
-  }
-
-  /**
-   * Method lockTimedOut
-   *
-   * @description
-   * Whether `error` carries the `55P03` of a lock wait the `lock_timeout` of the role ended.
-   *
-   * @param {unknown} error - What a unit of work rejected with.
-   * @returns {boolean} Whether a lock wait timed out.
-   */
-  public lockTimedOut(error: unknown): boolean {
-    return isLockTimeout(error);
   }
 
   /**

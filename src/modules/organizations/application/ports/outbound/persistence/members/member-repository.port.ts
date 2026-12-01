@@ -110,6 +110,20 @@ export interface MemberRepository {
   lockSeatAdmission(organizationId: string): Promise<void>;
 
   /**
+   * Method lockAccountAdmission
+   *
+   * @description
+   * Serializes the creation of the membership of one account in one organization until the
+   * transaction ends, across the acceptance of an invitation and the join with the link; taken
+   * after the seat admission lock when both are.
+   *
+   * @param {string} organizationId - The organization in the current tenant context.
+   * @param {string} userId - The account that joins.
+   * @returns {Promise<void>} Resolves once acquired.
+   */
+  lockAccountAdmission(organizationId: string, userId: string): Promise<void>;
+
+  /**
    * Method countByRole
    *
    * @description

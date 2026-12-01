@@ -5,6 +5,7 @@ import type { InvitationLinkSecrets } from '../../../../ports/outbound/security/
 import type { InvitationLinkView } from '../../../../projections/invitation-links/invitation-link-view.projection.js';
 import { atelierNord, CAMILLE, HUGO, INES } from '../../../organizations.scenario.fixture.js';
 import type { AtelierNord } from '../../../organizations.scenario.fixture.js';
+import { GetInvitationLink } from '../../../queries/invitation-links/get-invitation-link/get-invitation-link.use-case.js';
 import { InspectInvitationLink } from '../../../queries/invitation-links/inspect-invitation-link/inspect-invitation-link.use-case.js';
 import { CreateInvitationLink } from '../create-invitation-link/create-invitation-link.use-case.js';
 import { DisableInvitationLink } from '../disable-invitation-link/disable-invitation-link.use-case.js';
@@ -211,6 +212,20 @@ describe('the invitation link', () => {
     await expect(
       accept.execute({ actorUserId: MARC.id, userId: LEA.id, token: link.token }),
     ).rejects.toMatchObject({ refusal: { reason: 'user-not-found' } });
+  });
+
+  it('reads the link and the role of the actor in one snapshot', async () => {
+    await createLink('key');
+    scenario.store.requestOptions.length = 0;
+
+    await new GetInvitationLink(scenario.store, scenario.clock, secrets).execute({
+      actorUserId: INES.id,
+      organizationId: scenario.organizationId,
+    });
+
+    expect(scenario.store.requestOptions).toEqual([
+      { readOnly: true, isolationLevel: 'repeatable read' },
+    ]);
   });
 
   it('stops the token once disabled, recording the disabling once', async () => {

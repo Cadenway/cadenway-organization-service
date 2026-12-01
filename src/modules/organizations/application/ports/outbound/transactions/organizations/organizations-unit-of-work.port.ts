@@ -121,17 +121,5 @@ export interface OrganizationsUnitOfWork {
    * @returns {'statement' | 'idle' | 'lease' | null} The timeout, or `null`.
    */
   timeoutOf(error: unknown): 'statement' | 'idle' | 'lease' | null;
-
-  /**
-   * Method lockTimedOut
-   *
-   * @description
-   * Whether a unit of work rejected because a lock it waited for was not granted within the lock
-   * timeout of the application role: another transaction holds it, and this one rolled back.
-   *
-   * @param {unknown} error - What a unit of work rejected with.
-   * @returns {boolean} Whether a lock wait timed out.
-   */
-  lockTimedOut(error: unknown): boolean;
   // #endregion
 }

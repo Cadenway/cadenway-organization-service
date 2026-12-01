@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 import type {
   InvitationLink,
@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { z } from 'zod';
 
 import { PurgeRequestReplays } from '../src/modules/organizations/application/use-cases/commands/replays/purge-request-replays/purge-request-replays.use-case.js';
+import { KeyedInvitationLinkSecrets } from '../src/modules/organizations/infrastructure/adapters/security/keyed-invitation-link-secrets.adapter.js';
 import { DeclaredErrors } from './support/declared-errors.js';
 import type { SeenError } from './support/declared-errors.js';
 import { newId, ServiceStack } from './support/service-stack.js';
@@ -50,6 +51,13 @@ const lea: Person = { id: newId(), name: 'Léa Petit', email: 'lea@lumen.coop' }
 const paul: Person = { id: newId(), name: 'Paul Lefèvre', email: 'paul.lefevre@ateliernord.fr' };
 const zoe: Person = { id: newId(), name: 'Zoé Garnier', email: 'zoe.garnier@ateliernord.fr' };
 const extra: Person = { id: newId(), name: 'Jade Morel', email: 'jade.morel@ateliernord.fr' };
+const noah: Person = { id: newId(), name: 'Noah Lambert', email: 'noah.lambert@ateliernord.fr' };
+
+/** The key of the invitation link tokens of the run, shared with the service. */
+const linkSecret: string = randomBytes(32).toString('base64url');
+
+/** The secrets of the service, to seal a token as a rotation would. */
+const secrets: KeyedInvitationLinkSecrets = new KeyedInvitationLinkSecrets(linkSecret);
 
 /**
  * Checks a body against the validator of the contract: parsing it must keep it whole.
@@ -193,6 +201,15 @@ describe('invitation link', () => {
     );
   }
 
+  /** A connection of the migrator role, outside the service, to hold locks while it waits. */
+  async function holderClient(): Promise<pg.Client> {
+    const holder = new pg.Client({
+      connectionString: (stack.migrator.options as { connectionString: string }).connectionString,
+    });
+    await holder.connect();
+    return holder;
+  }
+
   /** How many statements wait on a lock in the database. */
   async function lockWaits(): Promise<number> {
     // `pg_locks` shows every backend to any role, unlike the wait events of `pg_stat_activity`.
@@ -203,10 +220,10 @@ describe('invitation link', () => {
   }
 
   beforeAll(async () => {
-    vi.stubEnv('INVITATION_LINK_SECRET', randomBytes(32).toString('base64url'));
+    vi.stubEnv('INVITATION_LINK_SECRET', linkSecret);
     vi.stubEnv('ORGANIZATION_SEAT_QUOTA_ENABLED', 'true');
     stack = await ServiceStack.start('invitation-link');
-    const synchronized = [camille, ines, hugo, marc, theo, lea, paul, extra];
+    const synchronized = [camille, ines, hugo, marc, theo, lea, paul, extra, noah];
     await stack.system(
       `insert into directory_users (user_id, name, name_key, email, email_verified)
        select (p->>'id')::uuid, p->>'name', lower(p->>'name'), p->>'email', true
@@ -454,11 +471,32 @@ describe('invitation link', () => {
     }
   });
 
-  it('answers a keyed rotation that waits out the lock timeout as in progress', async () => {
-    const holder = new pg.Client({
-      connectionString: (stack.migrator.options as { connectionString: string }).connectionString,
-    });
-    await holder.connect();
+  it('answers in progress only while the request of the same key holds it', async () => {
+    const holder = await holderClient();
+    const keyLock: string = [
+      'request-replay',
+      atelierNord,
+      camille.id,
+      'invitation-link.regenerate',
+      createHash('sha256').update('regenerate-key-4', 'utf8').digest('hex'),
+    ].join(':');
+    try {
+      await holder.query(`select pg_advisory_lock(hashtextextended($1, 0))`, [keyLock]);
+
+      expect((await regenerate(camille, 'regenerate-key-4')).body).toMatchObject({
+        status: 409,
+        code: 'idempotency.request-in-progress',
+      });
+    } finally {
+      await holder.query(`select pg_advisory_unlock(hashtextextended($1, 0))`, [keyLock]);
+      await holder.end();
+    }
+    expect((await regenerate(camille, 'regenerate-key-4')).status).toBe(200);
+    link = (await read(camille)).body as InvitationLink;
+  }, 30_000);
+
+  it('makes a rotation wait for a disabling that holds the slot, never in progress', async () => {
+    const holder = await holderClient();
     try {
       await holder.query('begin');
       await holder.query(`select set_config('app.system_access', 'on', true)`);
@@ -466,18 +504,133 @@ describe('invitation link', () => {
         `select organization_id from invitation_links where organization_id = $1 for update`,
         [atelierNord],
       );
-
-      expect((await regenerate(camille, 'regenerate-key-4')).body).toMatchObject({
-        status: 409,
-        code: 'idempotency.request-in-progress',
+      const rotation = regenerate(camille, 'regenerate-key-5');
+      await vi.waitFor(async () => {
+        expect(await lockWaits()).toBe(1);
       });
-    } finally {
       await holder.query('rollback');
+
+      expect((await rotation).status).toBe(200);
+    } finally {
       await holder.end();
     }
-    expect((await regenerate(camille, 'regenerate-key-4')).status).toBe(200);
     link = (await read(camille)).body as InvitationLink;
-  }, 30_000);
+  });
+
+  it('never answers a token rotated after the reader lost the admin role', async () => {
+    const holder = await holderClient();
+    const replacement = secrets.issue();
+    try {
+      await holder.query('begin');
+      await holder.query(`select set_config('app.system_access', 'on', true)`);
+      await holder.query('lock table invitation_links in access exclusive mode');
+      const reading = read(ines);
+      await vi.waitFor(async () => {
+        expect(await lockWaits()).toBe(1);
+      });
+      await holder.query(
+        `update members set role = 'member', version = version + 1
+         where organization_id = $1 and user_id = $2`,
+        [atelierNord, ines.id],
+      );
+      await holder.query(
+        `update invitation_links set link_id = uuidv7(), token_digest = $2, sealed_token = $3
+         where organization_id = $1`,
+        [atelierNord, replacement.digest, replacement.sealedToken],
+      );
+      await holder.query('commit');
+
+      const answer = await reading;
+      expect(answer.status).toBe(200);
+      expect((answer.body as InvitationLink).token).toBe(link.token);
+      expect((await read(ines)).body).toMatchObject({
+        status: 403,
+        code: 'organization.role-forbidden',
+      });
+    } finally {
+      await holder.end();
+    }
+    await stack.system(
+      `update members set role = 'admin', version = version + 1
+       where organization_id = $1 and user_id = $2`,
+      [atelierNord, ines.id],
+    );
+    link = (await read(camille)).body as InvitationLink;
+    expect(link.token).toBe(replacement.token);
+  });
+
+  it('refuses a join that waited on the slot until the link expired', async () => {
+    const holder = await holderClient();
+    try {
+      await holder.query('begin');
+      await holder.query(`select set_config('app.system_access', 'on', true)`);
+      await holder.query(
+        `select organization_id from invitation_links where organization_id = $1 for update`,
+        [atelierNord],
+      );
+      await holder.query(
+        `update invitation_links set expires_at = clock_timestamp() + interval '1 second'
+         where organization_id = $1`,
+        [atelierNord],
+      );
+      const join = accept(theo, link.token);
+      await vi.waitFor(async () => {
+        expect(await lockWaits()).toBe(1);
+      });
+      await holder.query('select pg_sleep(1.5)');
+      await holder.query('commit');
+
+      expect((await join).body).toMatchObject({ status: 409, code: 'invitation-link.expired' });
+    } finally {
+      await holder.end();
+    }
+    await stack.system(
+      `update invitation_links set expires_at = now() + interval '7 days' where organization_id = $1`,
+      [atelierNord],
+    );
+    link = (await read(camille)).body as InvitationLink;
+  });
+
+  it('creates one membership when an account joins by link and by invitation at once', async () => {
+    const invited = await request(app.getHttpServer())
+      .post('/internal/v1/invitations')
+      .set('Authorization', await stack.bearer(camille.id, atelierNord))
+      .send({ emails: [noah.email], role: 'member' });
+    const invitationId: string =
+      (invited.body as { invitations: { invitationId: string }[] }).invitations[0]?.invitationId ??
+      '';
+    const holder = await holderClient();
+    const admission = `organization-account-admission:${atelierNord}:${noah.id}`;
+    try {
+      await holder.query(`select pg_advisory_lock(hashtextextended($1, 0))`, [admission]);
+      const byLink = accept(noah, link.token);
+      const byInvitation = request(app.getHttpServer())
+        .post(`/internal/v1/users/${noah.id}/invitations/${invitationId}/accept`)
+        .set('Authorization', await stack.bearer(noah.id, null))
+        .send({});
+      const answers = Promise.all([byLink, byInvitation.then((response) => response)]);
+      await vi.waitFor(async () => {
+        expect(await lockWaits()).toBe(2);
+      });
+      await holder.query(`select pg_advisory_unlock(hashtextextended($1, 0))`, [admission]);
+
+      expect((await answers).map(({ status }) => status)).toEqual([200, 200]);
+    } finally {
+      await holder.end();
+    }
+    const memberships = await stack.system<{ count: number }>(
+      `select count(*)::int as count from members
+       where organization_id = $1 and user_id = $2 and removed_at is null`,
+      [atelierNord, noah.id],
+    );
+    const joined = await stack.system<{ count: number }>(
+      `select count(*)::int as count from outbox_events
+       where event_name = 'member.joined.v1' and payload ->> 'userId' = $1`,
+      [noah.id],
+    );
+    expect(memberships[0]?.count).toBe(1);
+    expect(joined[0]?.count).toBe(1);
+  });
 
   it('expires the link with its days, then disables it once', async () => {
     await stack.system(
@@ -507,7 +660,7 @@ describe('invitation link', () => {
     expect((await inspect(link.token)).body).toMatchObject({ code: 'invitation-link.not-found' });
     const actions = (await auditActions(atelierNord)).map(({ action }) => action);
     expect(actions.filter((action) => action === 'invitation-link.disabled')).toHaveLength(1);
-    expect(actions.filter((action) => action === 'invitation-link.regenerated')).toHaveLength(3);
+    expect(actions.filter((action) => action === 'invitation-link.regenerated')).toHaveLength(4);
   });
 
   it('purges the replay records past their 24 hours only', async () => {

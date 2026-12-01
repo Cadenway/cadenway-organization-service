@@ -15,6 +15,41 @@ import type { ReceivedOwnershipTransferView } from '../../../../projections/owne
 export interface OwnershipTransferRepository {
   // #region Methods
   /**
+   * Method lockRollout
+   *
+   * @description
+   * Locks the single row that remembers whether the transfer routes were last started on, until
+   * the commit, so replicas starting together apply their switch one after the other. A system
+   * statement.
+   *
+   * @returns {Promise<boolean>} Whether the routes were on.
+   */
+  lockRollout(): Promise<boolean>;
+
+  /**
+   * Method saveRollout
+   *
+   * @description
+   * Writes whether the transfer routes are on, in the locked row.
+   *
+   * @param {boolean} enabled - Whether they are on.
+   * @returns {Promise<void>} Resolves once written.
+   */
+  saveRollout(enabled: boolean): Promise<void>;
+
+  /**
+   * Method expireAllPending
+   *
+   * @description
+   * Stores every pending transfer of every organization as expired, without an event: the offers a
+   * release without the switch on may have left valid. A system statement, bounded by the
+   * organizations, one pending transfer each at most.
+   *
+   * @returns {Promise<number>} How many transfers it closed.
+   */
+  expireAllPending(): Promise<number>;
+
+  /**
    * Method insert
    *
    * @description

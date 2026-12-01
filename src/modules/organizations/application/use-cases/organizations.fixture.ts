@@ -197,6 +197,9 @@ interface Tables {
   /** The transfers of ownership by id. */
   transfers: Map<string, OwnershipTransferState>;
 
+  /** Whether the transfer routes were last started on. */
+  transfersEnabled: boolean;
+
   /** The replay records of the keyed writes, by scoped key. */
   requestReplays: Map<
     string,
@@ -255,6 +258,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
     heldNames: [],
     links: new Map(),
     transfers: new Map(),
+    transfersEnabled: false,
     requestReplays: new Map(),
   };
 
@@ -309,11 +313,6 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
   /** Which timeout made the fake database cancel a statement before any commit. */
   public timeoutOf(error: unknown): 'statement' | 'idle' | 'lease' | null {
     return error instanceof Error && this.cancellations.has(error) ? 'statement' : null;
-  }
-
-  /** The fake database never times out a lock wait. */
-  public lockTimedOut(): boolean {
-    return false;
   }
 
   /** Runs the work on a copy of the data, committed when it resolves. */
@@ -426,6 +425,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
       heldNames: [...this.tables.heldNames],
       links: new Map(this.tables.links),
       transfers: new Map(this.tables.transfers),
+      transfersEnabled: this.tables.transfersEnabled,
       requestReplays: new Map(this.tables.requestReplays),
     };
     this.onCheckout?.();
@@ -483,6 +483,10 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           return Promise.resolve(state === undefined ? null : Organization.restore(state));
         },
         findForUpdate: (organizationId: string): Promise<Organization | null> => {
+          const state: OrganizationState | undefined = tables.organizations.get(organizationId);
+          return Promise.resolve(state === undefined ? null : Organization.restore(state));
+        },
+        findForChange: (organizationId: string): Promise<Organization | null> => {
           const state: OrganizationState | undefined = tables.organizations.get(organizationId);
           return Promise.resolve(state === undefined ? null : Organization.restore(state));
         },
@@ -586,6 +590,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
             ),
           ),
         lockSeatAdmission: (): Promise<void> => Promise.resolve(),
+        lockAccountAdmission: (): Promise<void> => Promise.resolve(),
         countSeats: (organizationId: string): Promise<number> =>
           Promise.resolve(seats(organizationId)),
         countByRole: (organizationId: string): Promise<RoleCounts> => {
@@ -1164,6 +1169,20 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
         },
       },
       ownershipTransfers: {
+        lockRollout: (): Promise<boolean> => Promise.resolve(tables.transfersEnabled),
+        saveRollout: (enabled: boolean): Promise<void> => {
+          tables.transfersEnabled = enabled;
+          return Promise.resolve();
+        },
+        expireAllPending: (): Promise<number> => {
+          const pending = [...tables.transfers.values()].filter(
+            (state) => state.status === 'pending',
+          );
+          for (const state of pending) {
+            tables.transfers.set(state.id, { ...state, status: 'expired', version: 2 });
+          }
+          return Promise.resolve(pending.length);
+        },
         insert: (draft: OwnershipTransferDraft): Promise<OwnershipTransfer> => {
           const state: OwnershipTransferState = { ...draft, id: this.nextId() };
           tables.transfers.set(state.id, state);
@@ -1250,6 +1269,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
         },
       },
       requestReplays: {
+        lockKey: (): Promise<boolean> => Promise.resolve(true),
         findLive: (scope: ReplayScope, request: string): Promise<ReplayRecord | null> => {
           const stored = tables.requestReplays.get(requestReplayKeyOf(scope));
           return Promise.resolve(

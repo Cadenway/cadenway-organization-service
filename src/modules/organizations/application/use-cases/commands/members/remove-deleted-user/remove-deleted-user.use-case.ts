@@ -112,7 +112,7 @@ export class RemoveDeletedUser {
               removed,
               { type: 'system', id: 'organization-service' },
               null,
-              now,
+              this.clock.now(),
             );
           }
           // Recorded after the directory forgot the account, so the entries name nobody. The names

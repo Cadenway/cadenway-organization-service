@@ -18,7 +18,8 @@ import type { GetInvitationLinkInput } from './get-invitation-link.input.js';
  * @description
  * Reads the invitation link of the organization of the token, expired or not, with its token
  * opened, so the owner and the admins copy it again (`GET /internal/v1/organization/invitation-link`);
- * `404 invitation-link.not-found` without one. One tenant read-only transaction.
+ * `404 invitation-link.not-found` without one. One tenant `REPEATABLE READ READ ONLY` snapshot holds
+ * the role of the actor and the link together.
  */
 export class GetInvitationLink {
   // #region Constructor
@@ -71,7 +72,10 @@ export class GetInvitationLink {
           }
           return invitationLinkViewOf(store, stored, this.secrets.open(stored.sealedToken), now);
         },
-        { readOnly: true },
+        // One snapshot for the role and the token: a demotion and a rotation that commit while the
+        // read runs are either both seen (403) or neither (the previous token, which the actor was
+        // allowed to read), never the new token to a former admin.
+        { readOnly: true, isolationLevel: 'repeatable read' },
       );
     } catch (error) {
       throw toOrganizationRefusal(error);

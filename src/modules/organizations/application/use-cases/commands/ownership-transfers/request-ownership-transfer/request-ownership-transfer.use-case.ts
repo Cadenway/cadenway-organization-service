@@ -7,6 +7,7 @@ import { OrganizationRefusal } from '../../../../models/refusals/organization-re
 import type { ReplayRecord } from '../../../../models/replays/replay-record.model.js';
 import type { ReplayScope } from '../../../../models/replays/replay-scope.model.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
+import { StaleLockSetError } from '../../../../models/transactions/stale-lock-set-error.model.js';
 import type { Clock } from '../../../../ports/outbound/time/organizations/clock.port.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import type { MemberView } from '../../../../projections/members/member-view.projection.js';
@@ -14,6 +15,7 @@ import type { OwnershipTransferView } from '../../../../projections/ownership-tr
 import { userAction } from '../../../../services/audit/user-action.service.js';
 import { senderNameOf } from '../../../../services/invitations/sender-name.service.js';
 import { ownershipTransferViewOf } from '../../../../services/ownership-transfers/ownership-transfer-view.service.js';
+import { retryOnStaleLockSet } from '../../../../services/transactions/stale-lock-retry.service.js';
 import { assertVersionMatches } from '../../../../services/versions/version-check.service.js';
 import type { RequestOwnershipTransferInput } from './request-ownership-transfer.input.js';
 
@@ -23,19 +25,24 @@ import type { RequestOwnershipTransferInput } from './request-ownership-transfer
  * @description
  * Creates a pending transfer of the organization of the token to an admin or a member, valid 7
  * days (`POST /internal/v1/organization/ownership-transfer`), with the checks in the order of the
- * contract: the owner only (`403 organization.role-forbidden`); the `Idempotency-Key`, whose live
- * record replays the stored `201` while its transfer is still the pending one, else
- * `409 ownership-transfer.replay-superseded`, and another body `422 idempotency.key-reused`; the
- * optional `If-Match` on the version of the organization (`412`); the member
- * (`404 member.not-found`); an admin or a member, never a guest nor the owner
- * (`422 ownership-transfer.recipient-ineligible`). A pending transfer is cancelled in the same
- * transaction with `reason: replaced`, one already expired is stored as expired without an event.
- * The transfer, `organization.ownership-transfer-requested.v1`, the audit entries and the replay
- * record commit together. The recent authentication of the session is the gateway's.
+ * contract: the owner only (`403 organization.role-forbidden`); the `Idempotency-Key` (`400` when
+ * missing or malformed), whose live record replays the stored `201` while its transfer is still the
+ * pending one, else `409 ownership-transfer.replay-superseded`, and another body
+ * `422 idempotency.key-reused`; the optional `If-Match` on the version of the organization (`400`
+ * when malformed, `412`); the member (`404 member.not-found`); an admin or a member, never a guest
+ * nor the owner (`422 ownership-transfer.recipient-ineligible`). A pending transfer is cancelled in
+ * the same transaction with `reason: replaced`, one already expired is stored as expired without an
+ * event. The transfer, `organization.ownership-transfer-requested.v1`, the audit entries and the
+ * replay record commit together. The recent authentication of the session is the gateway's.
  *
- * Locks, in this order: the directory entries of the accounts it names (share), the organization
- * (`FOR UPDATE`, which serializes the requests of one organization and keeps its version), the
- * memberships of the actor and of the recipient, then the pending transfer.
+ * Locks, in the global order of the module: the scoped key (a retry of a key still running waits
+ * for it, then replays; `409 idempotency.request-in-progress` only past that wait), the directory
+ * entries of the accounts it names (share), the organization (`FOR NO KEY UPDATE`, which serializes
+ * the requests of one organization and holds its version without blocking the foreign-key checks
+ * of a concurrent member change), the memberships of the actor and the recipient, then the pending
+ * transfer. The time of the request is read once all are held, so the requests of one organization
+ * are dated in the order they commit. A pending transfer whose recipient was not among the entries
+ * held runs the work again (`StaleLockSetError`).
  */
 export class RequestOwnershipTransfer {
   // #region Constructor
@@ -65,22 +72,19 @@ export class RequestOwnershipTransfer {
    * @param {RequestOwnershipTransferInput} input - The actor, the organization, the key and the
    * proposed member.
    * @returns {Promise<OwnershipTransferView>} The pending transfer.
-   * @throws {OrganizationRefusal} `organization-not-found`, `role-forbidden`,
+   * @throws {OrganizationRefusal} `organization-not-found`, `role-forbidden`, `invalid-header`,
    * `idempotency-key-reused`, `idempotency-request-in-progress`,
    * `ownership-transfer-replay-superseded`, `version-mismatch`, `member-not-found` or
    * `ownership-transfer-recipient-ineligible`.
    */
   public async execute(input: RequestOwnershipTransferInput): Promise<OwnershipTransferView> {
-    const now: Date = this.clock.now();
     try {
-      return await this.unitOfWork.runInRequestOrganization(
-        (store: OrganizationsStore): Promise<OwnershipTransferView> =>
-          this.request(store, input, now),
+      return await retryOnStaleLockSet(() =>
+        this.unitOfWork.runInRequestOrganization(
+          (store: OrganizationsStore): Promise<OwnershipTransferView> => this.request(store, input),
+        ),
       );
     } catch (error) {
-      if (this.unitOfWork.lockTimedOut(error)) {
-        throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
-      }
       throw toOrganizationRefusal(error);
     }
   }
@@ -93,27 +97,38 @@ export class RequestOwnershipTransfer {
    *
    * @param {OrganizationsStore} store - The store of the transaction.
    * @param {RequestOwnershipTransferInput} input - The request.
-   * @param {Date} now - When it is asked.
    * @returns {Promise<OwnershipTransferView>} The pending transfer.
    */
   private async request(
     store: OrganizationsStore,
     input: RequestOwnershipTransferInput,
-    now: Date,
   ): Promise<OwnershipTransferView> {
     const organizationId: string = input.organizationId;
+    const key: string | null =
+      typeof input.idempotencyKey === 'string' ? input.idempotencyKey : null;
+    const scope: ReplayScope | null =
+      key === null
+        ? null
+        : {
+            organizationId,
+            actorUserId: input.actorUserId,
+            operation: 'ownership-transfer.request',
+            key,
+          };
+    if (scope !== null && !(await store.requestReplays.lockKey(scope))) {
+      throw new OrganizationRefusal({ reason: 'idempotency-request-in-progress' });
+    }
     const target: MemberView | null = await store.members.view(organizationId, input.memberId);
-    const previous: OwnershipTransfer | null = await store.ownershipTransfers.findPending(
+    const seen: OwnershipTransfer | null = await store.ownershipTransfers.findPending(
       organizationId,
       false,
     );
-    await store.audit.holdNames(
-      [input.actorUserId, target?.userId, previous?.snapshot.toUserId].filter(
-        (userId: string | undefined): userId is string => userId !== undefined,
-      ),
-    );
+    const held: string[] = [input.actorUserId, target?.userId, seen?.snapshot.toUserId]
+      .filter((userId: string | undefined): userId is string => userId !== undefined)
+      .map((userId: string): string => userId.toLowerCase());
+    await store.audit.holdNames(held);
     const organization: Organization | null =
-      await store.organizations.findForUpdate(organizationId);
+      await store.organizations.findForChange(organizationId);
     const rows: readonly Member[] = await store.members.lockActorAndTarget(
       organizationId,
       input.actorUserId,
@@ -128,18 +143,24 @@ export class RequestOwnershipTransfer {
     if (actor.role !== 'owner') {
       throw new RoleForbiddenError();
     }
-    const scope: ReplayScope = {
-      organizationId,
-      actorUserId: input.actorUserId,
-      operation: 'ownership-transfer.request',
-      key: input.idempotencyKey,
-    };
-    const request: string = input.memberId.toLowerCase();
-    const replay: ReplayRecord | null = await store.requestReplays.findLive(scope, request);
+    if (scope === null) {
+      throw new OrganizationRefusal({
+        reason: 'invalid-header',
+        header: 'Idempotency-Key',
+        code:
+          typeof input.idempotencyKey === 'string' ? 'invalid_type' : input.idempotencyKey.issue,
+      });
+    }
     const pending: OwnershipTransfer | null = await store.ownershipTransfers.findPending(
       organizationId,
       true,
     );
+    if (pending !== null && !held.includes(pending.snapshot.toUserId.toLowerCase())) {
+      throw new StaleLockSetError();
+    }
+    const now: Date = this.clock.now();
+    const request: string = input.memberId.toLowerCase();
+    const replay: ReplayRecord | null = await store.requestReplays.findLive(scope, request);
     if (replay !== null) {
       if (!replay.sameRequest) {
         throw new OrganizationRefusal({ reason: 'idempotency-key-reused' });
@@ -151,6 +172,13 @@ export class RequestOwnershipTransfer {
         });
       }
       return JSON.parse(replay.response) as OwnershipTransferView;
+    }
+    if (input.expectedVersion === 'malformed') {
+      throw new OrganizationRefusal({
+        reason: 'invalid-header',
+        header: 'If-Match',
+        code: 'invalid_format',
+      });
     }
     assertVersionMatches(input.expectedVersion, organization.snapshot.version);
     const recipient: Member | undefined = rows.find((row: Member): boolean => row.id === request);

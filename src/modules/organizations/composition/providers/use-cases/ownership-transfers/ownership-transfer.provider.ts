@@ -5,6 +5,7 @@ import type { AppConfig } from '../../../../../../config/app-config.js';
 import type { Clock } from '../../../../application/ports/outbound/time/organizations/clock.port.js';
 import type { OrganizationsUnitOfWork } from '../../../../application/ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import { AcceptOwnershipTransfer } from '../../../../application/use-cases/commands/ownership-transfers/accept-ownership-transfer/accept-ownership-transfer.use-case.js';
+import { ApplyOwnershipTransferRollout } from '../../../../application/use-cases/commands/ownership-transfers/apply-ownership-transfer-rollout/apply-ownership-transfer-rollout.use-case.js';
 import { CancelOwnershipTransfer } from '../../../../application/use-cases/commands/ownership-transfers/cancel-ownership-transfer/cancel-ownership-transfer.use-case.js';
 import { DeclineOwnershipTransfer } from '../../../../application/use-cases/commands/ownership-transfers/decline-ownership-transfer/decline-ownership-transfer.use-case.js';
 import { RequestOwnershipTransfer } from '../../../../application/use-cases/commands/ownership-transfers/request-ownership-transfer/request-ownership-transfer.use-case.js';
@@ -25,10 +26,23 @@ import { UNIT_OF_WORK } from '../../../tokens/organizations/unit-of-work.token.j
  */
 export const ownershipTransferProviders: readonly FactoryProvider[] = [
   {
+    provide: ApplyOwnershipTransferRollout,
+    inject: [UNIT_OF_WORK],
+    useFactory: (unitOfWork: OrganizationsUnitOfWork): ApplyOwnershipTransferRollout =>
+      new ApplyOwnershipTransferRollout(unitOfWork),
+  },
+  {
+    // The switch is applied to the rollout row before the routes it gates can be served: a
+    // replica that turns them on closes the offers a release without them may have left valid.
     provide: CheckOwnershipTransfersServed,
-    inject: [CONFIG],
-    useFactory: (config: AppConfig): CheckOwnershipTransfersServed =>
-      new CheckOwnershipTransfersServed(config.OWNERSHIP_TRANSFERS_ENABLED),
+    inject: [CONFIG, ApplyOwnershipTransferRollout],
+    useFactory: async (
+      config: AppConfig,
+      rollout: ApplyOwnershipTransferRollout,
+    ): Promise<CheckOwnershipTransfersServed> => {
+      await rollout.execute(config.OWNERSHIP_TRANSFERS_ENABLED);
+      return new CheckOwnershipTransfersServed(config.OWNERSHIP_TRANSFERS_ENABLED);
+    },
   },
   {
     provide: GetOwnershipTransfer,

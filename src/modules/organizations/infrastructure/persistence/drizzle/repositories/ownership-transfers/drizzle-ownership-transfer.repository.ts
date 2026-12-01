@@ -12,6 +12,7 @@ import type { OwnershipTransferState } from '../../../../../domain/value-objects
 import { toPage } from '../../mappers/pagination/page.mapper.js';
 import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
 import { organizations } from '../../schemas/organizations/organization.schema.js';
+import { ownershipTransferRollouts } from '../../schemas/ownership-transfers/ownership-transfer-rollout.schema.js';
 import { ownershipTransfers } from '../../schemas/ownership-transfers/ownership-transfer.schema.js';
 
 /**
@@ -135,6 +136,61 @@ export class DrizzleOwnershipTransferRepository implements OwnershipTransferRepo
 
   // #region Methods
   /**
+   * Method lockRollout
+   *
+   * @description
+   * Locks the row of `ownership_transfer_rollouts` and reads it.
+   *
+   * @returns {Promise<boolean>} Whether the routes were on.
+   * @throws {Error} When the row the migration inserts is missing.
+   */
+  public async lockRollout(): Promise<boolean> {
+    const rows: { enabled: boolean }[] = await this.db
+      .select({ enabled: ownershipTransferRollouts.enabled })
+      .from(ownershipTransferRollouts)
+      .where(eq(ownershipTransferRollouts.id, 1))
+      .for('update');
+    const row: { enabled: boolean } | undefined = rows[0];
+    if (row === undefined) {
+      throw new Error('The row of ownership_transfer_rollouts is missing.');
+    }
+    return row.enabled;
+  }
+
+  /**
+   * Method saveRollout
+   *
+   * @description
+   * Writes the switch in the locked row.
+   *
+   * @param {boolean} enabled - Whether the routes are on.
+   * @returns {Promise<void>} Resolves once written.
+   */
+  public async saveRollout(enabled: boolean): Promise<void> {
+    await this.db
+      .update(ownershipTransferRollouts)
+      .set({ enabled, changedAt: sql`now()` })
+      .where(eq(ownershipTransferRollouts.id, 1));
+  }
+
+  /**
+   * Method expireAllPending
+   *
+   * @description
+   * Stores every pending transfer as expired, at version 2, by the partial pending index.
+   *
+   * @returns {Promise<number>} How many transfers it closed.
+   */
+  public async expireAllPending(): Promise<number> {
+    const closed: { id: string }[] = await this.db
+      .update(ownershipTransfers)
+      .set({ status: 'expired', version: 2, updatedAt: sql`now()` })
+      .where(eq(ownershipTransfers.status, 'pending'))
+      .returning({ id: ownershipTransfers.id });
+    return closed.length;
+  }
+
+  /**
    * Method insert
    *
    * @description
@@ -203,7 +259,9 @@ export class DrizzleOwnershipTransferRepository implements OwnershipTransferRepo
       .select()
       .from(ownershipTransfers)
       .where(eq(ownershipTransfers.organizationId, organizationId))
-      .orderBy(desc(ownershipTransfers.requestedAt), desc(ownershipTransfers.id))
+      // The id is a UUID v7 of the database clock, assigned in the order the requests of the
+      // organization serialize on its lock, unlike the clock of a replica.
+      .orderBy(desc(ownershipTransfers.id))
       .limit(1);
     const row: OwnershipTransferRow | undefined = rows[0];
     return row === undefined ? null : toTransfer(row);

@@ -7,11 +7,13 @@ import {
   RequestOwnershipTransferInternalResponse,
 } from '@cadenway/contracts/validators/internal/organization-service';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import pg from 'pg';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { z } from 'zod';
 
+import { ApplyOwnershipTransferRollout } from '../src/modules/organizations/application/use-cases/commands/ownership-transfers/apply-ownership-transfer-rollout/apply-ownership-transfer-rollout.use-case.js';
 import { DeclaredErrors } from './support/declared-errors.js';
 import type { SeenError } from './support/declared-errors.js';
 import { newId, ServiceStack } from './support/service-stack.js';
@@ -199,7 +201,18 @@ describe('ownership transfer', () => {
   let toInes: OwnershipTransfer;
 
   it('asks Inès for the owner only, after the key, the version and the recipient', async () => {
-    expect((await ask(camille, ines, null)).status).toBe(400);
+    expect(await stack.system(`select enabled from ownership_transfer_rollouts`)).toEqual([
+      { enabled: true },
+    ]);
+    expect((await ask(ines, hugo, null)).body).toMatchObject({
+      status: 403,
+      code: 'organization.role-forbidden',
+    });
+    expect((await ask(camille, ines, null)).body).toMatchObject({
+      status: 400,
+      code: 'request.invalid',
+      details: { issues: [expect.objectContaining({ in: 'header', path: 'Idempotency-Key' })] },
+    });
     expect((await ask(ines, hugo, 'ines-key')).body).toMatchObject({
       status: 403,
       code: 'organization.role-forbidden',
@@ -444,6 +457,64 @@ describe('ownership transfer', () => {
       cancelledBefore,
     );
     expect((await cancel(ines)).status).toBe(204);
+  });
+
+  it('refuses an acceptance that waited on the organization until the transfer expired', async () => {
+    const toCamille = (await ask(ines, camille, 'ines-key-4')).body as OwnershipTransfer;
+    const holder = new pg.Client({
+      connectionString: (stack.migrator.options as { connectionString: string }).connectionString,
+    });
+    await holder.connect();
+    try {
+      await holder.query('begin');
+      await holder.query(`select set_config('app.system_access', 'on', true)`);
+      await holder.query(`select id from organizations where id = $1 for update`, [atelierNord]);
+      await holder.query(
+        `update ownership_transfers set expires_at = clock_timestamp() + interval '1 second'
+         where id = $1`,
+        [toCamille.id],
+      );
+      const acceptance = answer(camille, toCamille.id, 'accept');
+      await vi.waitFor(async () => {
+        const waits = await stack.system<{ count: string }>(
+          `select count(distinct pid) from pg_locks where not granted`,
+        );
+        expect(Number(waits[0]?.count)).toBe(1);
+      });
+      await holder.query('select pg_sleep(1.5)');
+      await holder.query('commit');
+
+      expect((await acceptance).body).toMatchObject({
+        status: 409,
+        code: 'ownership-transfer.not-pending',
+        details: { status: 'expired' },
+      });
+    } finally {
+      await holder.end();
+    }
+    expect(await membership(camille)).toMatchObject({ role: 'admin' });
+  });
+
+  it('closes the offers left pending when the routes come back on', async () => {
+    const toCamille = (await ask(ines, camille, 'ines-key-5')).body as OwnershipTransfer;
+    // A replica that started with the routes off, or a release without them, came in between.
+    await stack.system(`update ownership_transfer_rollouts set enabled = false`);
+    const cancelledBefore = stack.lastEvent('organization.ownership-transfer-cancelled.v1');
+
+    expect(await app.get(ApplyOwnershipTransferRollout).execute(true)).toBe(1);
+
+    expect((await answer(camille, toCamille.id, 'accept')).body).toMatchObject({
+      status: 409,
+      code: 'ownership-transfer.not-pending',
+      details: { status: 'expired' },
+    });
+    expect((await read(ines)).body).toMatchObject({ id: toCamille.id, status: 'expired' });
+    expect(stack.lastEvent('organization.ownership-transfer-cancelled.v1')).toEqual(
+      cancelledBefore,
+    );
+    expect(await stack.system(`select enabled from ownership_transfer_rollouts`)).toEqual([
+      { enabled: true },
+    ]);
   });
 
   it('cancels the transfer to an account deleted by identity-service, from the system', async () => {

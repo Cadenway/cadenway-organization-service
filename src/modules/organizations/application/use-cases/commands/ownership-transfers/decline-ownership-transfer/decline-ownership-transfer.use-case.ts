@@ -55,7 +55,6 @@ export class DeclineOwnershipTransfer {
   public async execute(input: TransferAnswer): Promise<void> {
     try {
       const located: OwnershipTransfer = await locateProposedTransfer(this.unitOfWork, input);
-      const now: Date = this.clock.now();
       await this.unitOfWork.runInOrganizationOfTransfer(
         located,
         input.actorUserId,
@@ -67,7 +66,8 @@ export class DeclineOwnershipTransfer {
             located,
             input.actorUserId,
           );
-          const declined: OwnershipTransfer = transfer.decline(now);
+          // Read once the transfer is held: a refusal that waited past the expiry is refused.
+          const declined: OwnershipTransfer = transfer.decline(this.clock.now());
           await store.ownershipTransfers.update(declined);
           await store.events.ownershipTransferCancelled(declined, {
             type: 'user',

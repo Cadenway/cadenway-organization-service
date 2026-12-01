@@ -24,8 +24,10 @@ import { OwnershipTransfersServedGuard } from '../../guards/ownership-transfers/
 import { toClientAddress } from '../../mappers/context/client-address.mapper.js';
 import { toActorUserId, toOrganizationId } from '../../mappers/context/request-context.mapper.js';
 import { toOwnershipTransferResponse } from '../../mappers/ownership-transfers/ownership-transfer-response.mapper.js';
-import { transferRequestKey } from '../../validation/ownership-transfers/ownership-transfer.validation.js';
-import { toVersionCondition } from '../../validation/versions/if-match.validation.js';
+import {
+  transferRequestKey,
+  transferVersionCondition,
+} from '../../validation/ownership-transfers/ownership-transfer.validation.js';
 
 /**
  * Class OwnershipTransferController
@@ -108,15 +110,13 @@ export class OwnershipTransferController {
     @Res({ passthrough: true }) response: Response,
     @Req() request: Request,
   ): Promise<OwnershipTransfer> {
-    const idempotencyKey: string = transferRequestKey(requestKey);
-    const expectedVersion = toVersionCondition(ifMatch);
     const view: OwnershipTransferView = await answerRefusals(() =>
       this.requestOwnershipTransfer.execute({
         actorUserId: toActorUserId(),
         organizationId: toOrganizationId(),
         clientAddress: toClientAddress(request),
-        idempotencyKey,
-        expectedVersion,
+        idempotencyKey: transferRequestKey(requestKey),
+        expectedVersion: transferVersionCondition(ifMatch),
         memberId: body.memberId,
       }),
     );
