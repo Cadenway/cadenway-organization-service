@@ -13,7 +13,7 @@ Organizations and who belongs to them.
 
 **API**: Organizations, members, roles, invitations, domains, ownership transfer, deletion, audit log and CSV export.
 
-**Events emitted**: `organization.created.v1`, `organization.updated.v1`, `member.joined.v1`, `member.role-changed.v1`, `member.removed.v1`, `invitation.issued.v1` (`asyncapi/organization-service.yaml`; none restricted). Later phases (deletion, verified domains) add their own versioned events once `cadenway-api-contracts` publishes them.
+**Events emitted**: `organization.created.v1`, `organization.updated.v1`, `member.joined.v1`, `member.role-changed.v1`, `member.removed.v1`, `invitation.issued.v1`, `organization.ownership-transfer-requested.v1`, `organization.ownership-transfer-cancelled.v1`, `organization.ownership-transferred.v1` (`asyncapi/organization-service.yaml`; none restricted). Later phases (deletion, verified domains) add their own versioned events once `cadenway-api-contracts` publishes them.
 
 **Events consumed**: `user.signed-up.v1`, `user.email-verified.v1`, `user.profile-updated.v1`, `user.email-changed.v1` and `user.two-step-verification-changed.v1` of identity-service, into the user directory (names and addresses of the members, the verified address that accepts an invitation, whether each account has two-step verification, which only the owner and the admins see), and `user.deleted.v1`, which removes the memberships of a deleted account and keeps it in the directory as « Ancien membre ». `subscription.changed.v1` of billing-service projects the seat entitlement; with `quota.threshold-reached.v1` it also feeds the audit log, and `user.deleted.v1` clears the name of the account from the audit log.
 
@@ -28,7 +28,7 @@ Organizations and who belongs to them.
 - An invitation is valid 7 days; a resend starts them again; it is accepted only by the account whose verified address is the invited one (decision 5).
 - An invitation email goes out at most once an hour (a resend sooner answers `429 invitation.resend-throttled`), and an organization causes at most 100 invitation emails in any 24 hours, issues, creation invitations and resends together (`429 invitation.daily-limit-reached`; a batch over what remains is refused as a whole). Decision 1 of the P2b security follow-ups.
 - A resource of another organization answers 404, never 403 (decision 9). The address slug is unique across organizations (decision 10).
-- Transferring ownership requires choosing a member (later phase).
+- Transferring ownership: the owner asks an admin or a member, who accepts or declines within 7 days; the acceptance alone moves the role `owner` (`organization.ownership-transferred.v1`, never `member.role-changed.v1`), served once `OWNERSHIP_TRANSFERS_ENABLED` is on.
 - Deleting the organization requires typing its exact name.
 - Audit entries are kept 90 days, 2 years on the plan `enterprise`; the owner and the admins read them (`openapi/public/organizations.yaml`, Audit log).
 

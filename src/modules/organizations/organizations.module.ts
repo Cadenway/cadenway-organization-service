@@ -51,6 +51,9 @@ import {
   InvitationLinkInspectionController,
 } from './presentation/http/controllers/invitation-links/invitation-link-joins.controller.js';
 import { InvitationLinkController } from './presentation/http/controllers/invitation-links/invitation-link.controller.js';
+import { ownershipTransferProviders } from './composition/providers/use-cases/ownership-transfers/ownership-transfer.provider.js';
+import { OwnershipTransferController } from './presentation/http/controllers/ownership-transfers/ownership-transfer.controller.js';
+import { ReceivedOwnershipTransfersController } from './presentation/http/controllers/ownership-transfers/received-ownership-transfers.controller.js';
 import { BillingAuthorityController } from './presentation/http/controllers/billing/billing-authority.controller.js';
 import { AutomationRecipientController } from './presentation/http/controllers/automation/automation-recipient.controller.js';
 import { QuotaNotificationRecipientsController } from './presentation/http/controllers/billing/quota-notification-recipients.controller.js';
@@ -100,11 +103,14 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
     InvitationLinkController,
     InvitationLinkInspectionController,
     InvitationLinkAcceptanceController,
+    OwnershipTransferController,
+    ReceivedOwnershipTransfersController,
   ],
   providers: [
     unitOfWorkProvider,
     clockProvider,
     ...invitationLinkProviders,
+    ...ownershipTransferProviders,
     ...organizationLogoProviders,
     ...billingAuthorityProviders,
     applySeatEntitlementProvider,

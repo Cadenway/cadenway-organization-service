@@ -3,7 +3,10 @@ import type { Member } from '../../../../../domain/aggregates/member/member.aggr
 import type { Organization } from '../../../../../domain/aggregates/organization/organization.aggregate.js';
 import type { Role } from '../../../../../domain/value-objects/members/role.value-object.js';
 import type { OrganizationField } from '../../../../../domain/value-objects/organizations/organization-field.value-object.js';
+import type { OwnershipTransfer } from '../../../../../domain/aggregates/ownership-transfer/ownership-transfer.aggregate.js';
 import type { InvitationMail } from '../../../../models/invitations/invitation-mail.model.js';
+import type { TransferEventActor } from '../../../../models/ownership-transfers/transfer-event-actor.model.js';
+import type { TransferRequestFacts } from '../../../../models/ownership-transfers/transfer-request-facts.model.js';
 
 /**
  * Interface OrganizationEvents
@@ -55,6 +58,56 @@ export interface OrganizationEvents {
    * @returns {Promise<void>} Resolves once appended.
    */
   memberJoined(member: Member, invitationLinkId?: string): Promise<void>;
+
+  /**
+   * Method ownershipTransferRequested
+   *
+   * @description
+   * Appends `organization.ownership-transfer-requested.v1`, version 1; its actor is the owner.
+   *
+   * @param {OwnershipTransfer} transfer - The new pending transfer.
+   * @param {TransferRequestFacts} facts - The names and the role the event carries.
+   * @returns {Promise<void>} Resolves once appended.
+   */
+  ownershipTransferRequested(
+    transfer: OwnershipTransfer,
+    facts: TransferRequestFacts,
+  ): Promise<void>;
+
+  /**
+   * Method ownershipTransferCancelled
+   *
+   * @description
+   * Appends `organization.ownership-transfer-cancelled.v1`, version 2, with its `reason`:
+   * `declined` for a declined transfer, else the reason of its cancellation.
+   *
+   * @param {OwnershipTransfer} transfer - The transfer after its end.
+   * @param {TransferEventActor} actor - Who ended it.
+   * @returns {Promise<void>} Resolves once appended.
+   */
+  ownershipTransferCancelled(transfer: OwnershipTransfer, actor: TransferEventActor): Promise<void>;
+
+  /**
+   * Method ownershipTransferred
+   *
+   * @description
+   * Appends `organization.ownership-transferred.v1`, the only event of the two role changes of an
+   * accepted transfer, each with its membership version; `version` is the organization's.
+   *
+   * @param {Organization} organization - The organization after the transfer.
+   * @param {OwnershipTransfer} transfer - The accepted transfer.
+   * @param {Member} newOwner - The membership of the new owner, after the change.
+   * @param {Member} previousOwner - The membership of the previous owner, after the change.
+   * @param {'admin' | 'member'} newOwnerPreviousRole - The role of the new owner before it.
+   * @returns {Promise<void>} Resolves once appended.
+   */
+  ownershipTransferred(
+    organization: Organization,
+    transfer: OwnershipTransfer,
+    newOwner: Member,
+    previousOwner: Member,
+    newOwnerPreviousRole: 'admin' | 'member',
+  ): Promise<void>;
 
   /**
    * Method memberRoleChanged

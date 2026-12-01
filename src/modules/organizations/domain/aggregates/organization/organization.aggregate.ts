@@ -212,6 +212,25 @@ export class Organization {
   }
 
   /**
+   * Method transferOwnership
+   *
+   * @description
+   * The organization once a transfer of ownership is accepted: its owner is the new one and its
+   * version moves by one (`organization.ownership-transferred.v1`, whose `version` a consumer of
+   * `organization.updated.v1` skips over).
+   *
+   * @param {string} newOwnerUserId - The account of the new owner.
+   * @returns {Organization} The organization after the transfer.
+   */
+  public transferOwnership(newOwnerUserId: string): Organization {
+    return new Organization({
+      ...this.state,
+      ownerUserId: newOwnerUserId.toLowerCase(),
+      version: this.state.version + 1,
+    });
+  }
+
+  /**
    * Method change
    *
    * @description

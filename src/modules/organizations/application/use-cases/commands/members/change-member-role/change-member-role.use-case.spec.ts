@@ -29,7 +29,7 @@ describe('ChangeMemberRole and RemoveMember', () => {
 
   beforeEach(async () => {
     scenario = await atelierNord();
-    change = new ChangeMemberRole(scenario.store);
+    change = new ChangeMemberRole(scenario.store, scenario.clock);
     remove = new RemoveMember(scenario.store, scenario.clock);
   });
 
@@ -126,7 +126,7 @@ describe('ChangeMemberRole and RemoveMember', () => {
     for (const id of ['extra-one', 'extra-two']) {
       scenario.store.tables.members.set(id, { ...member, id, userId: id });
     }
-    const guardedChange = new ChangeMemberRole(scenario.store, true);
+    const guardedChange = new ChangeMemberRole(scenario.store, scenario.clock, true);
     await expect(
       guardedChange.execute({
         actorUserId: CAMILLE.id,
@@ -158,7 +158,7 @@ describe('ChangeMemberRole and RemoveMember', () => {
       plan: 'team',
       seatLimit: 6,
     });
-    const guardedChange = new ChangeMemberRole(scenario.store, true);
+    const guardedChange = new ChangeMemberRole(scenario.store, scenario.clock, true);
     const request = {
       actorUserId: CAMILLE.id,
       organizationId: scenario.organizationId,

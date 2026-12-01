@@ -36,6 +36,7 @@ describe('appConfigSchema', () => {
       ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: false,
       AUDIT_LOG_BILLING_EVENTS_ENABLED: false,
       INVITATION_BATCH_BUDGET_ENFORCED: false,
+      OWNERSHIP_TRANSFERS_ENABLED: false,
       INTERNAL_TOKEN_AUDIENCE: 'organization-service',
       INTERNAL_TOKEN_TRUSTED_ISSUERS: {
         'api-gateway': [

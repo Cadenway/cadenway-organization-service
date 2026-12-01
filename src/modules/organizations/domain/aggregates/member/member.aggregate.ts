@@ -1,5 +1,7 @@
 import { MemberRemovedError } from '../../errors/members/member-removed.error.js';
 import { OwnerProtectedError } from '../../errors/members/owner-protected.error.js';
+import { RoleForbiddenError } from '../../errors/members/role-forbidden.error.js';
+import { OwnershipTransferRecipientIneligibleError } from '../../errors/ownership-transfers/ownership-transfer-recipient-ineligible.error.js';
 import { InvalidStoredStateError } from '../../errors/organizations/invalid-stored-state.error.js';
 import type { AssignableRole } from '../../value-objects/members/assignable-role.value-object.js';
 import type { MemberDraft } from '../../value-objects/members/member-draft.value-object.js';
@@ -215,6 +217,49 @@ export class Member {
   public remove(now: Date): Member {
     this.assertChangeable();
     return new Member({ ...this.state, removedAt: now, version: this.state.version + 1 });
+  }
+
+  /**
+   * Method becomeOwner
+   *
+   * @description
+   * The membership of the proposed owner once it accepts a transfer of ownership, the only change
+   * that gives the role `owner` (`organization.ownership-transferred.v1`): an active admin or member
+   * becomes the owner, its version moves by one.
+   *
+   * @returns {Member} The membership after the change.
+   * @throws {MemberRemovedError} For a removed membership.
+   * @throws {OwnershipTransferRecipientIneligibleError} For a guest or the owner.
+   */
+  public becomeOwner(): Member {
+    if (this.state.removedAt !== null) {
+      throw new MemberRemovedError();
+    }
+    if (this.state.role !== 'admin' && this.state.role !== 'member') {
+      throw new OwnershipTransferRecipientIneligibleError(this.state.role);
+    }
+    return new Member({ ...this.state, role: 'owner', version: this.state.version + 1 });
+  }
+
+  /**
+   * Method handOverOwnership
+   *
+   * @description
+   * The membership of the previous owner once a transfer of ownership is accepted: it becomes an
+   * admin ("Vous deviendrez Administratrice."), its version moves by one.
+   *
+   * @returns {Member} The membership after the change.
+   * @throws {MemberRemovedError} For a removed membership.
+   * @throws {RoleForbiddenError} For a membership that is not the owner.
+   */
+  public handOverOwnership(): Member {
+    if (this.state.removedAt !== null) {
+      throw new MemberRemovedError();
+    }
+    if (this.state.role !== 'owner') {
+      throw new RoleForbiddenError();
+    }
+    return new Member({ ...this.state, role: 'admin', version: this.state.version + 1 });
   }
 
   /**

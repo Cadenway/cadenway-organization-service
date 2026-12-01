@@ -13,6 +13,8 @@ import type { OrganizationsUnitOfWork } from '../../../../../application/ports/o
 import type { Invitation } from '../../../../../domain/aggregates/invitation/invitation.aggregate.js';
 import type { InvitationLink } from '../../../../../domain/aggregates/invitation-link/invitation-link.aggregate.js';
 import { DrizzleInvitationLinkRepository } from '../../repositories/invitation-links/drizzle-invitation-link.repository.js';
+import type { OwnershipTransfer } from '../../../../../domain/aggregates/ownership-transfer/ownership-transfer.aggregate.js';
+import { DrizzleOwnershipTransferRepository } from '../../repositories/ownership-transfers/drizzle-ownership-transfer.repository.js';
 import { DrizzleRequestReplayRepository } from '../../repositories/replays/drizzle-request-replay.repository.js';
 import { OutboxOrganizationEvents } from '../../../../messaging/outbox/organizations/outbox-organization-events.adapter.js';
 import { DrizzleAuditLogRepository } from '../../repositories/audit/drizzle-audit-log.repository.js';
@@ -274,6 +276,26 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
   }
 
   /**
+   * Method runInOrganizationOfTransfer
+   *
+   * @description
+   * Runs `work` in the tenant transaction of the organization of a located transfer of ownership,
+   * for the actor of the request.
+   *
+   * @param {OwnershipTransfer} transfer - The located transfer.
+   * @param {string} actorUserId - The verified actor of the request.
+   * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
+   * @returns {Promise<TResult>} What the work resolved with, once committed.
+   */
+  public runInOrganizationOfTransfer<TResult>(
+    transfer: OwnershipTransfer,
+    actorUserId: string,
+    work: (store: OrganizationsStore) => Promise<TResult>,
+  ): Promise<TResult> {
+    return this.runInStoredOrganization(transfer.snapshot.organizationId, actorUserId, work);
+  }
+
+  /**
    * Method runInStoredOrganization
    *
    * @description
@@ -371,6 +393,7 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
             auditLog: new DrizzleAuditLogRepository(transaction.db),
             invitationLinks: new DrizzleInvitationLinkRepository(transaction.db),
             requestReplays: new DrizzleRequestReplayRepository(transaction.db),
+            ownershipTransfers: new DrizzleOwnershipTransferRepository(transaction.db),
             events: new OutboxOrganizationEvents(transaction, this.outbox, (): void => {
               appends.count += 1;
             }),

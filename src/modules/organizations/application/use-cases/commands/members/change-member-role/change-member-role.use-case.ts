@@ -4,7 +4,9 @@ import { toMemberViewFor } from '../../../../mappers/members/member-view.mapper.
 import { toOrganizationRefusal } from '../../../../mappers/refusals/organization-refusal.mapper.js';
 import { OrganizationRefusal } from '../../../../models/refusals/organization-refusal.model.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
+import type { Clock } from '../../../../ports/outbound/time/organizations/clock.port.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
+import { cancelTransferToIneligibleRecipient } from '../../../../services/ownership-transfers/ineligible-recipient.service.js';
 import type { MemberView } from '../../../../projections/members/member-view.projection.js';
 import { requireManagingMembership } from '../../../../services/members/actor-membership.service.js';
 import { requireAvailableSeat } from '../../../../services/members/seat-limit.service.js';
@@ -23,7 +25,8 @@ import { userAction } from '../../../../services/audit/user-action.service.js';
  * or an admin (`role-forbidden`), the member exists in it (`member-not-found`), `If-Match` matches
  * (`version-mismatch`), and the member is not the owner (`owner-protected`). The same role answers
  * the member unchanged and appends nothing; another one writes the next version and appends
- * `member.role-changed.v1` in the same transaction.
+ * `member.role-changed.v1` in the same transaction; a change to `guest` also cancels the pending
+ * transfer of ownership proposed to the member (`reason: recipient-ineligible`).
  */
 export class ChangeMemberRole {
   // #region Properties
@@ -47,10 +50,13 @@ export class ChangeMemberRole {
    * Takes the ports of the change.
    *
    * @param {OrganizationsUnitOfWork} unitOfWork - The transactions of the module.
+   * @param {Clock} clock - The time of the change, for a transfer it cancels.
+   * @param {boolean} seatQuotaEnabled - Whether to enforce the committed seat limit.
    * @constructor
    */
   public constructor(
     unitOfWork: OrganizationsUnitOfWork,
+    private readonly clock: Clock,
     private readonly seatQuotaEnabled: boolean = false,
   ) {
     this.unitOfWork = unitOfWork;
@@ -93,6 +99,13 @@ export class ChangeMemberRole {
                 target: { type: 'member', id: changed.id },
                 details: { role: changed.role, previousRole: member.role },
               }),
+            );
+            await cancelTransferToIneligibleRecipient(
+              store,
+              changed,
+              { type: 'user', id: input.actorUserId },
+              input.clientAddress ?? null,
+              this.clock.now(),
             );
           }
           const view: MemberView | null = await store.members.view(

@@ -41,5 +41,9 @@ export type Refusal =
       readonly allowedEmailDomain: string;
     }
   | { readonly reason: 'invitation-link-replay-superseded'; readonly invitationLinkId: string }
+  | { readonly reason: 'ownership-transfer-not-found' }
+  | { readonly reason: 'ownership-transfer-not-pending'; readonly status: string }
+  | { readonly reason: 'ownership-transfer-replay-superseded'; readonly transferId: string }
+  | { readonly reason: 'ownership-transfer-recipient-ineligible'; readonly role: string }
   | { readonly reason: 'user-not-found' }
   | { readonly reason: 'user-not-synchronized' };

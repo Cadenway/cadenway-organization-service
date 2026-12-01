@@ -534,6 +534,22 @@ describe('invitation link', () => {
     expect(after.every(({ operation }) => operation === 'invitation-link.regenerate')).toBe(true);
   });
 
+  it('does not serve the transfer routes while OWNERSHIP_TRANSFERS_ENABLED is off', async () => {
+    const owner = await request(app.getHttpServer())
+      .post('/internal/v1/organization/ownership-transfer')
+      .set('Authorization', await stack.bearer(camille.id, atelierNord))
+      .set('Idempotency-Key', 'transfer-key')
+      .send({ memberId: newId() });
+    const recipient = await request(app.getHttpServer())
+      .get(`/internal/v1/users/${ines.id}/ownership-transfers`)
+      .set('Authorization', await stack.bearer(ines.id, null));
+
+    for (const response of [owner, recipient]) {
+      expect(response.body).toMatchObject({ status: 404, code: 'http.not-found' });
+    }
+    expect(await stack.system(`select id from ownership_transfers`)).toEqual([]);
+  });
+
   it('answers only the codes the contract declares', () => {
     const declared: DeclaredErrors = DeclaredErrors.load();
 

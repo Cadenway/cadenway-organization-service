@@ -65,6 +65,9 @@ const optionalCursorSecret = z.preprocess(
  * - `INVITATION_BATCH_BUDGET_ENFORCED`: enforces the replay record budget of keyed invitation
  *   batches (`429 invitation.keyed-batch-limit-reached`). Defaults to false: enable it only once
  *   every serving gateway relays that code, and disable it before rolling the gateway back.
+ * - `OWNERSHIP_TRANSFERS_ENABLED`: serves the transfer of ownership routes. Defaults to false: the
+ *   contract enables them only once identity-service, task-service and realtime-gateway consume
+ *   `organization.ownership-transferred.v1`; off, they answer `404` (`503` at the gateway).
  *
  * `OTEL_EXPORTER_OTLP_ENDPOINT` is read by `telemetry.ts`, before the application exists.
  */
@@ -82,6 +85,7 @@ export type AppConfig = BaseConfig &
     readonly ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: boolean;
     readonly AUDIT_LOG_BILLING_EVENTS_ENABLED: boolean;
     readonly INVITATION_BATCH_BUDGET_ENFORCED: boolean;
+    readonly OWNERSHIP_TRANSFERS_ENABLED: boolean;
   };
 
 /**
@@ -127,6 +131,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .default('false')
       .transform((value) => value === 'true'),
     INVITATION_BATCH_BUDGET_ENFORCED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    OWNERSHIP_TRANSFERS_ENABLED: z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),

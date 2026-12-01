@@ -6,6 +6,7 @@ import { DeletedOwnerRefusal } from '../../../../models/members/deleted-owner-re
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
 import type { Clock } from '../../../../ports/outbound/time/organizations/clock.port.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
+import { cancelTransferToIneligibleRecipient } from '../../../../services/ownership-transfers/ineligible-recipient.service.js';
 import type { RemoveDeletedUserInput } from './remove-deleted-user.input.js';
 
 /**
@@ -102,6 +103,18 @@ export class RemoveDeletedUser {
             removals.push(removed);
           }
           await store.directory.save(entry.applyDeletion(input.version));
+          // The pending transfers proposed to the account end with it, as for any removal of the
+          // proposed owner (`reason: recipient-ineligible`, the system as actor), recorded once the
+          // directory forgot the account, like the removals below.
+          for (const removed of removals) {
+            await cancelTransferToIneligibleRecipient(
+              store,
+              removed,
+              { type: 'system', id: 'organization-service' },
+              null,
+              now,
+            );
+          }
           // Recorded after the directory forgot the account, so the entries name nobody. The names
           // the account left in the log are hidden at once when read, and the hourly
           // reconciliation clears them in bounded batches (`ForgetDeletedAccounts`): no unbounded

@@ -3,6 +3,10 @@ import type { TransactionScope } from '@cadenway/nest-common/database';
 import type { OutboxWriter } from '@cadenway/nest-messaging/outbox';
 
 import type { InvitationMail } from '../../../../application/models/invitations/invitation-mail.model.js';
+import type { TransferEventActor } from '../../../../application/models/ownership-transfers/transfer-event-actor.model.js';
+import type { TransferRequestFacts } from '../../../../application/models/ownership-transfers/transfer-request-facts.model.js';
+import type { OwnershipTransfer } from '../../../../domain/aggregates/ownership-transfer/ownership-transfer.aggregate.js';
+import type { OwnershipTransferState } from '../../../../domain/value-objects/ownership-transfers/ownership-transfer-state.value-object.js';
 import type { OrganizationEvents } from '../../../../application/ports/outbound/messaging/organizations/organization-events.port.js';
 import type { Invitation } from '../../../../domain/aggregates/invitation/invitation.aggregate.js';
 import type { Member } from '../../../../domain/aggregates/member/member.aggregate.js';
@@ -173,6 +177,127 @@ export class OutboxOrganizationEvents implements OrganizationEvents {
       invitationId: state.invitationId,
       ...(invitationLinkId === undefined ? {} : { invitationLinkId }),
     });
+    this.onAppend();
+  }
+
+  /**
+   * Method ownershipTransferRequested
+   *
+   * @description
+   * Appends `organization.ownership-transfer-requested.v1`, version 1; its actor is the owner.
+   *
+   * @param {OwnershipTransfer} transfer - The new pending transfer.
+   * @param {TransferRequestFacts} facts - The names and the role the event carries.
+   * @returns {Promise<void>} Resolves once appended.
+   */
+  public async ownershipTransferRequested(
+    transfer: OwnershipTransfer,
+    facts: TransferRequestFacts,
+  ): Promise<void> {
+    const state: OwnershipTransferState = transfer.snapshot;
+    await this.outbox.append(
+      this.transaction,
+      eventSchemas,
+      'organization.ownership-transfer-requested.v1',
+      {
+        organizationId: state.organizationId,
+        actor: { type: 'user', id: state.fromUserId },
+        version: 1,
+        transferId: state.id,
+        requester: {
+          userId: state.fromUserId,
+          memberId: state.fromMemberId,
+          name: facts.requesterName,
+        },
+        recipient: {
+          userId: state.toUserId,
+          memberId: state.toMemberId,
+          role: facts.recipientRole,
+        },
+        organization: { name: facts.organizationName },
+        expiresAt: state.expiresAt.toISOString(),
+      },
+    );
+    this.onAppend();
+  }
+
+  /**
+   * Method ownershipTransferCancelled
+   *
+   * @description
+   * Appends `organization.ownership-transfer-cancelled.v1`, version 2, `reason` `declined` for a
+   * declined transfer, else its cancellation.
+   *
+   * @param {OwnershipTransfer} transfer - The ended transfer.
+   * @param {TransferEventActor} actor - Who ended it.
+   * @returns {Promise<void>} Resolves once appended.
+   */
+  public async ownershipTransferCancelled(
+    transfer: OwnershipTransfer,
+    actor: TransferEventActor,
+  ): Promise<void> {
+    const state: OwnershipTransferState = transfer.snapshot;
+    await this.outbox.append(
+      this.transaction,
+      eventSchemas,
+      'organization.ownership-transfer-cancelled.v1',
+      {
+        organizationId: state.organizationId,
+        actor: { type: actor.type, id: actor.id },
+        version: 2,
+        transferId: state.id,
+        recipientUserId: state.toUserId,
+        reason: state.status === 'declined' ? 'declined' : (state.reason ?? 'cancelled'),
+      },
+    );
+    this.onAppend();
+  }
+
+  /**
+   * Method ownershipTransferred
+   *
+   * @description
+   * Appends `organization.ownership-transferred.v1`; its actor is the new owner.
+   *
+   * @param {Organization} organization - The organization after the transfer.
+   * @param {OwnershipTransfer} transfer - The accepted transfer.
+   * @param {Member} newOwner - The new owner's membership after the change.
+   * @param {Member} previousOwner - The previous owner's membership after the change.
+   * @param {'admin' | 'member'} newOwnerPreviousRole - The role of the new owner before it.
+   * @returns {Promise<void>} Resolves once appended.
+   */
+  public async ownershipTransferred(
+    organization: Organization,
+    transfer: OwnershipTransfer,
+    newOwner: Member,
+    previousOwner: Member,
+    newOwnerPreviousRole: 'admin' | 'member',
+  ): Promise<void> {
+    await this.outbox.append(
+      this.transaction,
+      eventSchemas,
+      'organization.ownership-transferred.v1',
+      {
+        organizationId: organization.id,
+        actor: { type: 'user', id: newOwner.userId },
+        version: organization.snapshot.version,
+        transferId: transfer.id,
+        newOwner: {
+          memberId: newOwner.id,
+          userId: newOwner.userId,
+          role: 'owner',
+          previousRole: newOwnerPreviousRole,
+          membershipVersion: newOwner.snapshot.version,
+        },
+        previousOwner: {
+          memberId: previousOwner.id,
+          userId: previousOwner.userId,
+          role: 'admin',
+          previousRole: 'owner',
+          membershipVersion: previousOwner.snapshot.version,
+        },
+      },
+    );
     this.onAppend();
   }
 

@@ -5,6 +5,12 @@ import type { InvitationLinkDraft } from '../../domain/value-objects/invitation-
 import type { InvitationLinkState } from '../../domain/value-objects/invitation-links/invitation-link-state.value-object.js';
 import type { IssuedInvitationLinkToken } from '../models/invitation-links/issued-invitation-link-token.model.js';
 import type { StoredInvitationLink } from '../models/invitation-links/stored-invitation-link.model.js';
+import { OwnershipTransfer } from '../../domain/aggregates/ownership-transfer/ownership-transfer.aggregate.js';
+import type { OwnershipTransferDraft } from '../../domain/value-objects/ownership-transfers/ownership-transfer-draft.value-object.js';
+import type { OwnershipTransferState } from '../../domain/value-objects/ownership-transfers/ownership-transfer-state.value-object.js';
+import type { TransferEventActor } from '../models/ownership-transfers/transfer-event-actor.model.js';
+import type { TransferRequestFacts } from '../models/ownership-transfers/transfer-request-facts.model.js';
+import type { ReceivedOwnershipTransferView } from '../projections/ownership-transfers/received-ownership-transfer-view.projection.js';
 import type { ReplayRecord } from '../models/replays/replay-record.model.js';
 import type { ReplayScope } from '../models/replays/replay-scope.model.js';
 import { Member } from '../../domain/aggregates/member/member.aggregate.js';
@@ -188,6 +194,9 @@ interface Tables {
     { readonly state: InvitationLinkState; readonly digest: string; readonly sealedToken: string }
   >;
 
+  /** The transfers of ownership by id. */
+  transfers: Map<string, OwnershipTransferState>;
+
   /** The replay records of the keyed writes, by scoped key. */
   requestReplays: Map<
     string,
@@ -245,6 +254,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
     audit: [],
     heldNames: [],
     links: new Map(),
+    transfers: new Map(),
     requestReplays: new Map(),
   };
 
@@ -334,6 +344,15 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
   }
 
   /** Runs the work on a copy of the data, committed when it resolves. */
+  public runInOrganizationOfTransfer<TResult>(
+    _transfer: OwnershipTransfer,
+    _actorUserId: string,
+    work: (store: OrganizationsStore) => Promise<TResult>,
+  ): Promise<TResult> {
+    return this.run(work);
+  }
+
+  /** Runs the work on a copy of the data, committed when it resolves. */
   public runAcrossOrganizations<TResult>(
     work: (store: OrganizationsStore) => Promise<TResult>,
   ): Promise<TResult> {
@@ -406,6 +425,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
       audit: [...this.tables.audit],
       heldNames: [...this.tables.heldNames],
       links: new Map(this.tables.links),
+      transfers: new Map(this.tables.transfers),
       requestReplays: new Map(this.tables.requestReplays),
     };
     this.onCheckout?.();
@@ -1027,6 +1047,45 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           });
           return Promise.resolve();
         },
+        ownershipTransferRequested: (
+          transfer: OwnershipTransfer,
+          facts: TransferRequestFacts,
+        ): Promise<void> => {
+          tables.events.push({
+            name: 'organization.ownership-transfer-requested.v1',
+            payload: { ...transfer.snapshot, ...facts },
+          });
+          return Promise.resolve();
+        },
+        ownershipTransferCancelled: (
+          transfer: OwnershipTransfer,
+          actor: TransferEventActor,
+        ): Promise<void> => {
+          tables.events.push({
+            name: 'organization.ownership-transfer-cancelled.v1',
+            payload: { ...transfer.snapshot, actor },
+          });
+          return Promise.resolve();
+        },
+        ownershipTransferred: (
+          organization: Organization,
+          transfer: OwnershipTransfer,
+          newOwner: Member,
+          previousOwner: Member,
+          newOwnerPreviousRole: 'admin' | 'member',
+        ): Promise<void> => {
+          tables.events.push({
+            name: 'organization.ownership-transferred.v1',
+            payload: {
+              organizationId: organization.id,
+              version: organization.snapshot.version,
+              transferId: transfer.id,
+              newOwner: { ...newOwner.snapshot, previousRole: newOwnerPreviousRole },
+              previousOwner: { ...previousOwner.snapshot },
+            },
+          });
+          return Promise.resolve();
+        },
         memberRoleChanged: (
           member: Member,
           previousRole: Role,
@@ -1102,6 +1161,92 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
         locate: (digest: string): Promise<InvitationLink | null> => {
           const found = [...tables.links.values()].find((link) => link.digest === digest);
           return Promise.resolve(found === undefined ? null : InvitationLink.restore(found.state));
+        },
+      },
+      ownershipTransfers: {
+        insert: (draft: OwnershipTransferDraft): Promise<OwnershipTransfer> => {
+          const state: OwnershipTransferState = { ...draft, id: this.nextId() };
+          tables.transfers.set(state.id, state);
+          return Promise.resolve(OwnershipTransfer.restore(state));
+        },
+        update: (transfer: OwnershipTransfer): Promise<void> => {
+          tables.transfers.set(transfer.id, transfer.snapshot);
+          return Promise.resolve();
+        },
+        findLatest: (organizationId: string): Promise<OwnershipTransfer | null> => {
+          const latest = [...tables.transfers.values()]
+            .filter((state) => state.organizationId === organizationId)
+            .sort(
+              (a, b) => b.requestedAt.getTime() - a.requestedAt.getTime() || (a.id < b.id ? 1 : -1),
+            )
+            .at(0);
+          return Promise.resolve(latest === undefined ? null : OwnershipTransfer.restore(latest));
+        },
+        findPending: (organizationId: string): Promise<OwnershipTransfer | null> => {
+          const pending = [...tables.transfers.values()].find(
+            (state) => state.organizationId === organizationId && state.status === 'pending',
+          );
+          return Promise.resolve(pending === undefined ? null : OwnershipTransfer.restore(pending));
+        },
+        findPendingOfRecipientForUpdate: (
+          organizationId: string,
+          memberId: string,
+        ): Promise<OwnershipTransfer | null> => {
+          const pending = [...tables.transfers.values()].find(
+            (state) =>
+              state.organizationId === organizationId &&
+              state.status === 'pending' &&
+              state.toMemberId === memberId,
+          );
+          return Promise.resolve(pending === undefined ? null : OwnershipTransfer.restore(pending));
+        },
+        findForUpdate: (
+          organizationId: string,
+          transferId: string,
+        ): Promise<OwnershipTransfer | null> => {
+          const state = tables.transfers.get(transferId);
+          return Promise.resolve(
+            state?.organizationId === organizationId ? OwnershipTransfer.restore(state) : null,
+          );
+        },
+        locate: (transferId: string): Promise<OwnershipTransfer | null> => {
+          const state = tables.transfers.get(transferId);
+          return Promise.resolve(state === undefined ? null : OwnershipTransfer.restore(state));
+        },
+        listReceived: (
+          userId: string,
+          now: Date,
+          after: PagePosition | null,
+          limit: number,
+        ): Promise<Page<ReceivedOwnershipTransferView>> => {
+          const items = [...tables.transfers.values()]
+            .filter(
+              (state) =>
+                state.toUserId === userId.toLowerCase() &&
+                state.status === 'pending' &&
+                state.expiresAt.getTime() > now.getTime(),
+            )
+            .sort((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime())
+            .map((state) => {
+              const organization = tables.organizations.get(state.organizationId);
+              return {
+                item: {
+                  id: state.id,
+                  organization: {
+                    id: state.organizationId,
+                    name: organization?.name ?? '',
+                    slug: organization?.slug ?? '',
+                  },
+                  requestedBy: {
+                    userId: state.fromUserId,
+                    name: tables.directory.get(state.fromUserId)?.name ?? null,
+                  },
+                  expiresAt: state.expiresAt,
+                },
+                position: { key: state.requestedAt.toISOString(), id: state.id },
+              };
+            });
+          return Promise.resolve(pageOf(items, after, limit));
         },
       },
       requestReplays: {

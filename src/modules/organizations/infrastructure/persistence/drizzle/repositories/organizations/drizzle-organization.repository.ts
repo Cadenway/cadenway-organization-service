@@ -272,6 +272,7 @@ export class DrizzleOrganizationRepository implements OrganizationRepository {
           description: state.description,
           website: state.website,
           defaultLanguage: state.defaultLanguage,
+          ownerUserId: state.ownerUserId,
           version: state.version,
           updatedAt: sql`now()`,
         })

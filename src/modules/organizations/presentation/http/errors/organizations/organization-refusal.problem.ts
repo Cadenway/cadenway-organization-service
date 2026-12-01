@@ -172,6 +172,26 @@ function shapeOf(refusal: Refusal): ProblemShape {
         code: 'invitation-link.replay-superseded',
         details: { invitationLinkId: refusal.invitationLinkId },
       };
+    case 'ownership-transfer-not-found':
+      return { status: 404, code: 'ownership-transfer.not-found' };
+    case 'ownership-transfer-not-pending':
+      return {
+        status: 409,
+        code: 'ownership-transfer.not-pending',
+        details: { status: refusal.status },
+      };
+    case 'ownership-transfer-replay-superseded':
+      return {
+        status: 409,
+        code: 'ownership-transfer.replay-superseded',
+        details: { transferId: refusal.transferId },
+      };
+    case 'ownership-transfer-recipient-ineligible':
+      return {
+        status: 422,
+        code: 'ownership-transfer.recipient-ineligible',
+        details: { role: refusal.role },
+      };
     case 'user-not-found':
       return { status: 404, code: 'user.not-found' };
     case 'user-not-synchronized':
