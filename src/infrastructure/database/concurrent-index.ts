@@ -80,6 +80,9 @@ export class ConcurrentIndexLockTimeoutError extends Error {
 /** SQLSTATE `lock_not_available`, raised when a lock wait reaches the role's `lock_timeout`. */
 const LOCK_NOT_AVAILABLE = '55P03';
 
+/** SQLSTATE `deadlock_detected`, raised on the transaction PostgreSQL aborts to break a deadlock. */
+const DEADLOCK_DETECTED = '40P01';
+
 /** Attempts of one finalization, the first included. */
 const LOCK_TIMEOUT_ATTEMPTS = 5;
 
@@ -119,8 +122,9 @@ export function finishConcurrentIndex(
 }
 
 /**
- * Runs an idempotent finalization of the migrator (`work`, which must read the catalog again on
- * each run) and runs it again when it fails on the role's `lock_timeout` (`55P03`): after 1, 2, 4
+ * Runs an idempotent step of the migrator (`work`, which must read the catalog again on each run,
+ * or roll back whole) and runs it again when it fails on the role's `lock_timeout` (`55P03`) or as
+ * the victim of a deadlock (`40P01`): after 1, 2, 4
  * then 8 seconds, five attempts in all, each retry reported under `index`. The fifth lock timeout
  * throws `ConcurrentIndexLockTimeoutError`; any other error passes through at once.
  *
@@ -147,13 +151,19 @@ export async function retryOnLockTimeout(
   }
 }
 
-/** Whether a statement failed on the role's `lock_timeout`. */
+/**
+ * Whether a statement failed on a transient lock wait: the role's `lock_timeout` (`55P03`), or
+ * PostgreSQL chose it as the victim of a deadlock (`40P01`, a migration transaction whose lock
+ * order crossed a live one). Both leave nothing applied, so the work runs again. The error may be
+ * wrapped (Drizzle's `DrizzleQueryError`): its `cause` chain is read.
+ */
 function isLockTimeout(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { readonly code?: unknown }).code === LOCK_NOT_AVAILABLE
-  );
+  for (let current: unknown = error; typeof current === 'object' && current !== null;) {
+    const { code, cause } = current as { readonly code?: unknown; readonly cause?: unknown };
+    if (code === LOCK_NOT_AVAILABLE || code === DEADLOCK_DETECTED) return true;
+    current = cause;
+  }
+  return false;
 }
 
 /** One attempt of the finalization, under the advisory lock of the index. */

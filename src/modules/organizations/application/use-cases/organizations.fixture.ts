@@ -18,7 +18,7 @@ import { Organization } from '../../domain/aggregates/organization/organization.
 import { SlugTakenError } from '../../domain/errors/organizations/slug-taken.error.js';
 import { takesSeat } from '../../domain/policies/members/seat.policy.js';
 import type { SeatEntitlement } from '../../domain/value-objects/billing/seat-entitlement.value-object.js';
-import { FREE_SEAT_ENTITLEMENT } from '../../domain/value-objects/billing/seat-entitlement.value-object.js';
+import { LEGACY_FREE_SEAT_ENTITLEMENT } from '../../domain/value-objects/billing/seat-entitlement.value-object.js';
 import { EmailAddress } from '../../domain/value-objects/email/email-address.value-object.js';
 import type { DirectoryUserState } from '../../domain/value-objects/directory/directory-user-state.value-object.js';
 import { FORMER_MEMBER_NAME } from '../../domain/value-objects/directory/former-member-name.value-object.js';
@@ -522,7 +522,8 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
                         role: member.role,
                         memberCount: seats(organization.id),
                         plan: (
-                          tables.seatEntitlements.get(organization.id) ?? FREE_SEAT_ENTITLEMENT
+                          tables.seatEntitlements.get(organization.id) ??
+                          LEGACY_FREE_SEAT_ENTITLEMENT
                         ).plan,
                         joinedAt: member.joinedAt,
                       },

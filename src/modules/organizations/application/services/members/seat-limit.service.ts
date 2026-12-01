@@ -1,4 +1,4 @@
-import { FREE_SEAT_ENTITLEMENT } from '../../../domain/value-objects/billing/seat-entitlement.value-object.js';
+import { LEGACY_FREE_SEAT_ENTITLEMENT } from '../../../domain/value-objects/billing/seat-entitlement.value-object.js';
 import type { SeatEntitlement } from '../../../domain/value-objects/billing/seat-entitlement.value-object.js';
 import { OrganizationRefusal } from '../../models/refusals/organization-refusal.model.js';
 import type { OrganizationsStore } from '../../models/transactions/organizations-store.model.js';
@@ -14,7 +14,7 @@ export async function readSeatEntitlement(
   store: OrganizationsStore,
   organizationId: string,
 ): Promise<SeatEntitlement> {
-  return (await store.seatEntitlements.find(organizationId)) ?? FREE_SEAT_ENTITLEMENT;
+  return (await store.seatEntitlements.find(organizationId)) ?? LEGACY_FREE_SEAT_ENTITLEMENT;
 }
 
 /**

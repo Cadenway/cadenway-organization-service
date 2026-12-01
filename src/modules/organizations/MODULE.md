@@ -318,6 +318,16 @@ list across organizations. The table is new and empty, so its indexes are built 
 transaction. Additive: the previous release never reads it, and a rollback keeps it (see Transfer of
 ownership).
 
+`migrations/0020_widen_seat_limit_check.sql` widens `organization_seat_entitlements_limit_check`
+from 5 to 1 seat at least, the contract's minimum, so a Team seat decrease below five applies. It
+sets `lock_timeout` to 5 s and locks the table first, and touches no other one, so it never
+deadlocks halfway through with a live transaction; a wait past the timeout, or a deadlock all the
+same, rolls the migration transaction back whole, and `src/migrate.ts` runs it again after 1, 2, 4
+then 8 seconds and exits with `75` after the fifth attempt (`docs/development.md`, Migrations). The
+check is added `NOT VALID`: every existing row satisfies the former, narrower one, so no scan runs
+while the table is locked; new rows are checked. The previous release writes no limit below 5, and
+a rollback keeps the wider check, which it never violates.
+
 ## API
 
 From `openapi/internal/organization-service.yaml` of the installed `@cadenway/contracts`; issuer
@@ -378,9 +388,15 @@ does not take part in these reads.
 The internal `ApplySeatEntitlement` operation uses the same lock to classify a verified Billing
 snapshot and apply it atomically using a one-row compare-and-set on the version classified.
 It keeps the projection for identical replays and refuses older or conflicting same-version
-values. Only a newer canonical Free snapshot of five seats and 2,000,000,000 bytes can decrease
-the seat limit. This remains true if the consumer missed an intervening plan version. Existing
-members keep their access if the organization is over the reduced limit.
+values. Any newer snapshot applies, a lower limit included: a Team seat decrease
+(`@cadenway/contracts` 0.52.0, seat quantity changes of `subscription.changed.v1`) or a return to
+Free, even if the consumer missed an intervening version. A Free snapshot must be canonical: at
+version zero only the legacy baseline of five seats and 2,000,000,000 bytes; at a committed
+version the current Free allowance of ten seats and 5,000,000,000 bytes, or the former one, which
+Billing committed before it migrated the organization. An organization without a projection keeps
+the legacy baseline, Billing's version zero, until Billing commits the current Free allowance at
+the next version. Existing members keep their access if the organization is over the reduced
+limit; admission refuses new seats until the count falls under it.
 
 | Route                                                                                | Organization | Success                     | Refusals                                                                                                                                                                                                                                                                                          |
 | ------------------------------------------------------------------------------------ | ------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1047,6 +1063,25 @@ A malformed envelope goes straight to the dead-letter path. An operator may repl
 dead letter after resolving the delivery failure. A malformed envelope requires a correction
 at the producer. Replaying retained messages covers the `EVENTS` retention window. Recovery
 of an expired snapshot through the signed Billing entitlement endpoint is a separate rollout step.
+
+**Rollback rule (`@cadenway/contracts` 0.52.0 limits).** A release before the one that accepts the
+current Free allowance and lower Team limits refuses those snapshots: a Free snapshot of ten seats
+and 5,000,000,000 bytes, and any Team snapshot below the projected limit. It still acknowledges
+them, and the deduplicator records their event ids with the refusal, so neither a redelivery nor a
+replay of `EVENTS` applies them once this release is back. Hence:
+
+- **Once billing-service enables `BILLING_NEW_FREE_LIMITS_ENABLED` or
+  `BILLING_SEAT_DECREASE_ENABLED`, never roll this service back below this release.**
+- If a rollback is unavoidable, set `ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED=false` on the older
+  release before it starts, and keep it off until this release runs again: the durable then
+  consumes nothing, and the snapshots published meanwhile stay in `EVENTS` (seven days) for this
+  release, which resumes the durable from its position. Admission meanwhile keeps the projection
+  as it was, so an organization keeps its previous limit.
+- **Known gap**: nothing recovers a snapshot an older release refused, or one that left `EVENTS`
+  before this release resumed. Billing publishes no snapshot again on request, and this service
+  does not read `getBillingEntitlementInternal` to reconcile its projection yet (storage-service
+  does, for its byte limit); the organization keeps the stale limit until its next subscription
+  change. A reconciliation from that operation is the separate rollout step above.
 
 ### Billing facts in the audit log
 

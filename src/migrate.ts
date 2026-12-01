@@ -10,7 +10,10 @@ import pg from 'pg';
 import { migrationConfigSchema } from './config/app-config.js';
 import type { MigrationConfig } from './config/app-config.js';
 import { jobQueues } from './config/job-queues.js';
-import { ConcurrentIndexLockTimeoutError } from './infrastructure/database/concurrent-index.js';
+import {
+  ConcurrentIndexLockTimeoutError,
+  retryOnLockTimeout,
+} from './infrastructure/database/concurrent-index.js';
 import type { LockTimeoutRetry } from './infrastructure/database/concurrent-index.js';
 import { finishInvitationBatchReservationIndex } from './infrastructure/database/invitation-batch-reservation-index.js';
 import { finishMemberUserOrganizationIndex } from './infrastructure/database/member-user-organization-index.js';
@@ -29,8 +32,9 @@ import { finishOutboxLeaseIndex } from './infrastructure/database/outbox-lease-i
 // are finished on the same session, outside any transaction: the outbox lease expiry index
 // (0010, with its two status checks validated), the reservation index of the invitation batch
 // replays (0013) and the account and organization index of the active members (0015), which then
-// drops the index it replaces. A lock wait of any of these three finalizations that reaches the
-// role's lock_timeout is retried with backoff, each retry logged. When one times out on every
+// drops the index it replaces. A lock wait of the migration transaction or of any of these three
+// finalizations that reaches the role's lock_timeout, or a deadlock that aborts one of them, is
+// retried with backoff, each retry logged; the migration transaction rolls back whole first. When one times out on every
 // attempt, the migrator logs why on the standard error and exits with LOCK_TIMEOUT_EXIT_CODE (75,
 // EX_TEMPFAIL of sysexits.h): a transient failure, retryable by running the migrator again for the
 // same revision (docs/development.md). Every other failure exits with 1.
@@ -73,7 +77,13 @@ async function applyMigrations(): Promise<void> {
       await client.query(
         "select pg_advisory_lock(hashtextextended('organization-service:migrations', 0))",
       );
-      await migrate(drizzle({ client }), { migrationsFolder });
+      // One transaction for every pending migration: a lock wait past the role's lock_timeout or a
+      // deadlock rolls it back whole, so it runs again, as the finalizations below do.
+      await retryOnLockTimeout(
+        'the migration transaction',
+        () => migrate(drizzle({ client }), { migrationsFolder }),
+        logRetry,
+      );
       await finishOutboxLeaseIndex(client, logRetry);
       await finishInvitationBatchReservationIndex(client, logRetry);
       await finishMemberUserOrganizationIndex(client, logRetry);
