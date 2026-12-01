@@ -19,9 +19,12 @@ import { organizations } from '../organizations/organization.schema.js';
  * identity-service, never a foreign key into another service. A removed membership is kept with
  * `removed_at` and its last version; at most one active membership per account and organization,
  * and one active owner per organization, both by partial unique indexes. `organization_id` comes
- * first in every index a tenant query uses; `members_user_active_index` serves the list of the
- * organizations of an account, a system query (a bounded exception of `MODULE.md`). Row-level
- * security on `organization_id`, forced by the migration.
+ * first in every index a tenant query uses. The system queries filtered on an account (bounded
+ * exceptions of `MODULE.md`) use `members_user_organization_active_index` (`user_id`,
+ * `organization_id`, `id`) of the active rows, which also serves their order by organization and
+ * lets the memberships of an account be read from the index alone. `0015` declares it in place of
+ * `members_user_active_index` (`user_id`); `src/migrate.ts` builds it concurrently, then drops the
+ * older one concurrently. Row-level security on `organization_id`, forced by the migration.
  */
 export const members = pgTable(
   'members',
@@ -48,8 +51,8 @@ export const members = pgTable(
     uniqueIndex('members_organization_owner_unique')
       .on(table.organizationId)
       .where(sql`${table.role} = 'owner' and ${table.removedAt} is null`),
-    index('members_user_active_index')
-      .on(table.userId)
+    index('members_user_organization_active_index')
+      .on(table.userId, table.organizationId, table.id)
       .where(sql`${table.removedAt} is null`),
     index('members_organization_membership_index').on(table.organizationId, table.id),
     check('members_role_check', sql`${table.role} in ('owner', 'admin', 'member', 'guest')`),

@@ -192,6 +192,24 @@ release never sets the setting, so during a rolling upgrade or after a rollback 
 records as it always did, late ones included, and the trigger checks only the writers that know
 the deadline (the migration test checks both). A rollback keeps the trigger.
 
+`migrations/0015_member_user_organization_index.sql` replaces the partial index
+`members_user_active_index` (`user_id`) of the active members with
+`members_user_organization_active_index` (`user_id`, `organization_id`, `id`), still where
+`removed_at is null`. The memberships of an account for Realtime filter on the account and seek and
+order on the organization: the new index starts each page at the cursor's organization and reads
+`limit + 1` entries in order, from the index alone once the pages are all-visible, with no sort.
+Like `0013`, the file holds no statement: `src/migrate.ts` builds the new index concurrently
+(`finishMemberUserOrganizationIndex`, the same idempotent build as `0013`), and only once it is
+valid drops the older one with `drop index concurrently if exists`. The older index cannot stay:
+the row-level security predicate makes the planner expect a few rows per account, so with both
+present it kept scanning and sorting every active membership of the account for the first page.
+Every query that used it (an equality on `user_id` of the active rows: the organizations of an
+account, the removal of a deleted account and the owned organizations of the deletion reservation)
+can use the new one, whose leading column and predicate are the same, so a rollback runs the
+previous release unchanged on it (`tests/member-user-organization-index-migration.int-spec.ts`). The planner still
+prefers a bitmap scan and a sort for the first page while most pages of the table are not
+all-visible, as after a bulk load, until autovacuum catches up.
+
 `0005_organization_logo` adds the nullable opaque `organizations.logo_id`, an independent
 `logo_generation` and tenant-owned upload reservations. A reservation binds the uploader,
 declaration and generation for up to five minutes. Its optional 24-hour replay record holds a
@@ -821,12 +839,12 @@ with the kit's transaction runners:
     Identity use their own system actor and a token with a null organization;
   - `GET /internal/v1/users/{userId}/memberships`: a `REPEATABLE READ READ ONLY` page of at most
     101 rows (100 and a lookahead) of the active memberships of one account, filtered on
-    `members.user_id` and `removed_at is null` (`members_user_active_index`), after the
+    `members.user_id` and `removed_at is null` (`members_user_organization_active_index`), after the
     organization ID of the cursor; Realtime uses its own system actor and a null organization;
   - the projection of the directory: one entry by its account id, in the transaction of the
     deduplicator;
   - the removal of a deleted account: its directory entry and its active memberships in every
-    organization, filtered on the account (`members_user_active_index`), locked by organization then
+    organization, filtered on the account (`members_user_organization_active_index`), locked by organization then
     id, with one `member.removed.v1` per organization, in the transaction of the deduplicator, since
     the event belongs to no organization and the kit opens no tenant transaction inside a system
     one.

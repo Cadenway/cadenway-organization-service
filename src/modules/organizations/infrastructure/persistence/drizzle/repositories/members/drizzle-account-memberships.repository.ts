@@ -10,7 +10,9 @@ const MAX_PAGE_WITH_LOOKAHEAD = 101;
 /**
  * Reads the active memberships of one account in a read-only system snapshot. The query crosses
  * organizations, so no tenant context applies: it names its rows by `members.user_id` and
- * `removed_at is null`, served by the partial `members_user_active_index`.
+ * `removed_at is null`. The partial `members_user_organization_active_index` (`user_id`,
+ * `organization_id`) serves it: the scan starts after the cursor's organization, in order, and
+ * stops at the limit, without a sort.
  */
 export class DrizzleAccountMembershipsReader implements AccountMembershipsReader {
   // #region Constructor
