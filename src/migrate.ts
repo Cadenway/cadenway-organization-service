@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '@cadenway/nest-common';
 import { provisionJobs } from '@cadenway/nest-jobs/provisioning';
-import { finishOutboxLeaseMigration } from '@cadenway/nest-messaging/outbox/schema';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
@@ -15,6 +14,7 @@ import { ConcurrentIndexLockTimeoutError } from './infrastructure/database/concu
 import type { LockTimeoutRetry } from './infrastructure/database/concurrent-index.js';
 import { finishInvitationBatchReservationIndex } from './infrastructure/database/invitation-batch-reservation-index.js';
 import { finishMemberUserOrganizationIndex } from './infrastructure/database/member-user-organization-index.js';
+import { finishOutboxLeaseIndex } from './infrastructure/database/outbox-lease-index.js';
 
 // Entry point of the one-off migration container (`node dist/migrate.js`), which the GitOps agent of
 // cadenway-ops runs before it starts a new version. drizzle-kit is a development dependency and is
@@ -27,12 +27,13 @@ import { finishMemberUserOrganizationIndex } from './infrastructure/database/mem
 //
 // Once the Drizzle transaction commits, the indexes a migration leaves to be built concurrently
 // are finished on the same session, outside any transaction: the outbox lease expiry index
-// (0010), the reservation index of the invitation batch replays (0013) and the account and
-// organization index of the active members (0015), which then drops the index it replaces. A lock
-// wait of these concurrent statements that reaches the role's lock_timeout is retried with backoff,
-// each retry logged. When it times out on every attempt, the migrator logs why on the standard
-// error and exits with LOCK_TIMEOUT_EXIT_CODE (75, EX_TEMPFAIL of sysexits.h): a transient failure,
-// which the deployment may retry by running the migrator again. Every other failure exits with 1.
+// (0010, with its two status checks validated), the reservation index of the invitation batch
+// replays (0013) and the account and organization index of the active members (0015), which then
+// drops the index it replaces. A lock wait of any of these three finalizations that reaches the
+// role's lock_timeout is retried with backoff, each retry logged. When one times out on every
+// attempt, the migrator logs why on the standard error and exits with LOCK_TIMEOUT_EXIT_CODE (75,
+// EX_TEMPFAIL of sysexits.h): a transient failure, retryable by running the migrator again for the
+// same revision (docs/development.md). Every other failure exits with 1.
 //
 // The migrator also provisions pg-boss and grants its runtime privileges to organization_app.
 /**
@@ -73,7 +74,7 @@ async function applyMigrations(): Promise<void> {
         "select pg_advisory_lock(hashtextextended('organization-service:migrations', 0))",
       );
       await migrate(drizzle({ client }), { migrationsFolder });
-      await finishOutboxLeaseMigration(client);
+      await finishOutboxLeaseIndex(client, logRetry);
       await finishInvitationBatchReservationIndex(client, logRetry);
       await finishMemberUserOrganizationIndex(client, logRetry);
       console.log('Migrations applied.');

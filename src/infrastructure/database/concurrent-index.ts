@@ -110,27 +110,38 @@ const FIRST_RETRY_DELAY_MS = 1_000;
  * @throws When another migrator holds the lock, the table is missing, the index differs or is not
  * valid after the build, or a statement fails otherwise.
  */
-export async function finishConcurrentIndex(
+export function finishConcurrentIndex(
   client: pg.PoolClient,
   index: ConcurrentIndex,
+  report?: LockTimeoutRetryReporter,
+): Promise<void> {
+  return retryOnLockTimeout(index.name, () => finishOnce(client, index), report);
+}
+
+/**
+ * Runs an idempotent finalization of the migrator (`work`, which must read the catalog again on
+ * each run) and runs it again when it fails on the role's `lock_timeout` (`55P03`): after 1, 2, 4
+ * then 8 seconds, five attempts in all, each retry reported under `index`. The fifth lock timeout
+ * throws `ConcurrentIndexLockTimeoutError`; any other error passes through at once.
+ *
+ * @throws {ConcurrentIndexLockTimeoutError} When the lock waits time out on all five attempts.
+ */
+export async function retryOnLockTimeout(
+  index: string,
+  work: () => Promise<void>,
   report: LockTimeoutRetryReporter = (): void => undefined,
 ): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await finishOnce(client, index);
+      await work();
       return;
     } catch (error) {
       if (!isLockTimeout(error)) throw error;
       if (attempt === LOCK_TIMEOUT_ATTEMPTS) {
-        throw new ConcurrentIndexLockTimeoutError(index.name, LOCK_TIMEOUT_ATTEMPTS, error);
+        throw new ConcurrentIndexLockTimeoutError(index, LOCK_TIMEOUT_ATTEMPTS, error);
       }
       const delayMs = FIRST_RETRY_DELAY_MS * 2 ** (attempt - 1);
-      report({
-        index: index.name,
-        nextAttempt: attempt + 1,
-        attempts: LOCK_TIMEOUT_ATTEMPTS,
-        delayMs,
-      });
+      report({ index, nextAttempt: attempt + 1, attempts: LOCK_TIMEOUT_ATTEMPTS, delayMs });
       await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
     }
   }

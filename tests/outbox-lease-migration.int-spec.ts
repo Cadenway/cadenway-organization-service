@@ -6,6 +6,9 @@ import { readMigrationFiles } from 'drizzle-orm/migrator';
 import pg from 'pg';
 import { expect, it, vi } from 'vitest';
 
+import type { LockTimeoutRetry } from '../src/infrastructure/database/concurrent-index.js';
+import { finishOutboxLeaseIndex } from '../src/infrastructure/database/outbox-lease-index.js';
+
 const composeFile = fileURLToPath(new URL('../compose.dev.yaml', import.meta.url));
 const project = `cadenway-organization-outbox-test-${String(process.pid)}`;
 
@@ -18,6 +21,18 @@ networks:
   default:
     external: true
     name: bridge
+`;
+
+/** The validated status checks and whether the lease expiry index is usable. */
+const finalizationQuery = `
+  select (
+    select count(*)::int from pg_constraint
+     where conrelid = 'public.outbox_events'::regclass and convalidated
+       and conname in ('outbox_events_status_check', 'outbox_events_lease_check')
+  ) as checks, (
+    select indisvalid and indisready from pg_index
+     where indexrelid = to_regclass('public.outbox_events_lease_expiry_index')
+  ) as usable
 `;
 
 function compose(...args: readonly string[]): string {
@@ -35,6 +50,7 @@ function compose(...args: readonly string[]): string {
 
 it('preserves the legacy outbox and resumes expiry index finalization after an upgrade', async () => {
   let owner: pg.Client | undefined;
+  let blocker: pg.Client | undefined;
   try {
     compose('up', '--detach', '--wait', '--wait-timeout', '60', 'postgres');
     const port = compose('port', 'postgres', '5432').trim().split(':').at(-1);
@@ -79,16 +95,7 @@ it('preserves the legacy outbox and resumes expiry index finalization after an u
       log.mockRestore();
     }
 
-    const finalization = await owner.query(`
-      select (
-        select count(*)::int from pg_constraint
-         where conrelid = 'public.outbox_events'::regclass and convalidated
-           and conname in ('outbox_events_status_check', 'outbox_events_lease_check')
-      ) as checks, (
-        select indisvalid and indisready from pg_index
-         where indexrelid = to_regclass('public.outbox_events_lease_expiry_index')
-      ) as usable
-    `);
+    const finalization = await owner.query(finalizationQuery);
     expect(finalization.rows).toEqual([{ checks: 2, usable: true }]);
     expect(
       (await owner.query('select count(*)::int as applied from drizzle.__drizzle_migrations')).rows,
@@ -108,9 +115,44 @@ it('preserves the legacy outbox and resumes expiry index finalization after an u
       [eventId],
     );
     expect(sent.rows).toEqual([{ status: 'sent' }]);
+
+    // A lock wait of the kit step that reaches the lock_timeout (500 ms on this session) is retried:
+    // a transaction holding outbox_events keeps the rebuild of the dropped index waiting until the
+    // first attempt times out, and is released when the step reports its first retry.
+    await owner.query('drop index concurrently public.outbox_events_lease_expiry_index');
+    blocker = new pg.Client(connectionString);
+    await blocker.connect();
+    const holder: pg.Client = blocker;
+    await holder.query('begin');
+    await holder.query('lock table outbox_events in share update exclusive mode');
+    const shortLocks = new pg.Pool({
+      connectionString: `${connectionString}?options=${encodeURIComponent('-c lock_timeout=500')}`,
+      max: 1,
+    });
+    try {
+      const session = await shortLocks.connect();
+      const retries: LockTimeoutRetry[] = [];
+      let released: Promise<unknown> = Promise.resolve();
+      try {
+        await finishOutboxLeaseIndex(session, (retry) => {
+          retries.push(retry);
+          if (retries.length === 1) released = holder.query('rollback');
+        });
+      } finally {
+        session.release(true);
+      }
+      await released;
+      expect(retries.map(({ index, nextAttempt }) => ({ index, nextAttempt }))).toEqual([
+        { index: 'outbox_events_lease_expiry_index', nextAttempt: 2 },
+      ]);
+    } finally {
+      await shortLocks.end();
+    }
+    expect((await owner.query(finalizationQuery)).rows).toEqual([{ checks: 2, usable: true }]);
   } finally {
     vi.unstubAllEnvs();
     try {
+      await blocker?.end();
       await owner?.end();
     } finally {
       compose('down', '--volumes', '--remove-orphans');
