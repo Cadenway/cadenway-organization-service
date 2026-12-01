@@ -144,6 +144,39 @@ it('builds the account and organization index of active members concurrently, th
     expect(await memberIndex()).toEqual(expected);
     expect(await olderIndexExists()).toBe(false);
 
+    // A lock wait that reaches the lock_timeout (shortened to 500 ms here) is retried: a
+    // transaction holding the table keeps the drop of the older index waiting until the first
+    // attempt times out, then lets the retry through.
+    await restoreOlderIndex();
+    await blocker.query('begin');
+    await blocker.query('lock table members in share update exclusive mode');
+    vi.stubEnv(
+      'MIGRATION_DATABASE_URL',
+      `${connectionString}?options=${encodeURIComponent('-c lock_timeout=500')}`,
+    );
+    const retries: string[] = [];
+    const holder: pg.Client = blocker;
+    let released: Promise<unknown> = Promise.resolve();
+    const log = vi.spyOn(console, 'log').mockImplementation((message: unknown) => {
+      if (typeof message === 'string' && message.includes('lock wait timed out')) {
+        retries.push(message);
+        if (retries.length === 1) released = holder.query('rollback');
+      }
+    });
+    try {
+      vi.resetModules();
+      await import('../src/migrate.js');
+    } finally {
+      log.mockRestore();
+    }
+    await released;
+    expect(retries).toEqual([
+      'A lock wait timed out while finishing the account and organization index of the active members; attempt 2 of 5 in 1000 ms.',
+    ]);
+    expect(await memberIndex()).toEqual(expected);
+    expect(await olderIndexExists()).toBe(false);
+    vi.stubEnv('MIGRATION_DATABASE_URL', connectionString);
+
     // Another definition under the name stops the migration rather than being replaced, and the
     // older index is not dropped.
     await restoreOlderIndex();

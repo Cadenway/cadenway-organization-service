@@ -33,23 +33,73 @@ export interface ConcurrentIndex {
 
   /** What the index is, for the error messages. */
   readonly description: string;
+
+  /** An older index of the table this one replaces, dropped concurrently once this one is valid. */
+  readonly replaces?: string;
   // #endregion
 }
 
+/** Reports a lock timeout that the finalization of an index waits out before its next attempt. */
+export type LockTimeoutRetryReporter = (message: string) => void;
+
+/** SQLSTATE `lock_not_available`, raised when a lock wait reaches the role's `lock_timeout`. */
+const LOCK_NOT_AVAILABLE = '55P03';
+
+/** Attempts of one finalization, the first included. */
+const LOCK_TIMEOUT_ATTEMPTS = 5;
+
+/** Pause before the first retry, doubled before each next one: 1, 2, 4 then 8 seconds. */
+const FIRST_RETRY_DELAY_MS = 1_000;
+
 /**
  * Builds `index` with `create index concurrently`, so the writes of its table never wait on the
- * build. It mirrors `finishOutboxLeaseMigration` of `@cadenway/nest-messaging`: an invalid index of
- * the expected definition, which an interrupted build leaves, is dropped concurrently and built
- * again; a valid one is kept, so the step is idempotent; an index of another definition under the
- * name stops the migration. A session advisory lock keyed by the index serializes migrators. The
- * caller supplies a dedicated migrator session outside any transaction and releases it afterwards.
+ * build, then drops the index it `replaces`, concurrently too. It mirrors
+ * `finishOutboxLeaseMigration` of `@cadenway/nest-messaging`: an invalid index of the expected
+ * definition, which an interrupted build leaves, is dropped concurrently and built again; a valid
+ * one is kept, so the step is idempotent; an index of another definition under the name stops the
+ * migration and drops nothing. A session advisory lock keyed by the index serializes migrators.
  *
- * @throws When another migrator holds the lock, the table is missing, or the index differs.
+ * Each concurrent statement first waits for a lock on the table, bounded by the role's
+ * `lock_timeout` (5 s for the migrator). A wait that reaches it (`55P03`, a long transaction on the
+ * table) is transient: the whole finalization runs again, catalog read included, after 1, 2, 4 then
+ * 8 seconds, five attempts in all, so a migration is not lost to one busy moment. Any other error,
+ * and the last lock timeout, stop the migration. The caller supplies a dedicated migrator session
+ * outside any transaction and releases it afterwards.
+ *
+ * @throws When another migrator holds the lock, the table is missing, the index differs, the lock
+ * waits time out five times, or a statement fails otherwise.
  */
 export async function finishConcurrentIndex(
   client: pg.PoolClient,
   index: ConcurrentIndex,
+  report: LockTimeoutRetryReporter = (): void => undefined,
 ): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await finishOnce(client, index);
+      return;
+    } catch (error) {
+      if (!isLockTimeout(error) || attempt === LOCK_TIMEOUT_ATTEMPTS) throw error;
+      const delay = FIRST_RETRY_DELAY_MS * 2 ** (attempt - 1);
+      report(
+        `A lock wait timed out while finishing the ${index.description}; attempt ${String(attempt + 1)} of ${String(LOCK_TIMEOUT_ATTEMPTS)} in ${String(delay)} ms.`,
+      );
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
+/** Whether a statement failed on the role's `lock_timeout`. */
+function isLockTimeout(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { readonly code?: unknown }).code === LOCK_NOT_AVAILABLE
+  );
+}
+
+/** One attempt of the finalization, under the advisory lock of the index. */
+async function finishOnce(client: pg.PoolClient, index: ConcurrentIndex): Promise<void> {
   const lockKey = `organization-service:${index.name}`;
   const lock = await client.query<{ acquired: boolean }>(
     'select pg_try_advisory_lock(hashtextextended($1, 0)) as acquired',
@@ -77,6 +127,9 @@ export async function finishConcurrentIndex(
       await client.query(`create index concurrently if not exists ${index.name}
         on public.${index.table} using btree (${index.columns.join(', ')})
         where ${index.where}`);
+    }
+    if (index.replaces !== undefined) {
+      await client.query(`drop index concurrently if exists public.${index.replaces}`);
     }
   } finally {
     await client.query('select pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]);
