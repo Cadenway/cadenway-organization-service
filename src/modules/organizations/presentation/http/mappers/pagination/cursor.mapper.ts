@@ -93,6 +93,11 @@ export function isInstant(key: string): boolean {
   );
 }
 
+/** Checks a sort key that is an ID, as the memberships of an account sort by organization ID. */
+export function isUuid(key: string): boolean {
+  return UUID_FORMAT.test(key);
+}
+
 /**
  * Function toNextCursor
  *

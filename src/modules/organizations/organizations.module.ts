@@ -25,6 +25,7 @@ import { revokeInvitationProvider } from './composition/providers/use-cases/invi
 import { organizationLogoProviders } from './composition/providers/use-cases/logo/organization-logo.provider.js';
 import { changeMemberRoleProvider } from './composition/providers/use-cases/members/change-member-role.provider.js';
 import { getMemberProvider } from './composition/providers/use-cases/members/get-member.provider.js';
+import { listAccountMembershipsProvider } from './composition/providers/use-cases/members/list-account-memberships.provider.js';
 import { listMembersProvider } from './composition/providers/use-cases/members/list-members.provider.js';
 import { lookupMemberNamesProvider } from './composition/providers/use-cases/members/lookup-member-names.provider.js';
 import { removeDeletedUserProvider } from './composition/providers/use-cases/members/remove-deleted-user.provider.js';
@@ -45,6 +46,7 @@ import { InvitationsController } from './presentation/http/controllers/invitatio
 import { ReceivedInvitationsController } from './presentation/http/controllers/invitations/received-invitations.controller.js';
 import { OrganizationLogoController } from './presentation/http/controllers/logo/organization-logo.controller.js';
 import { MembersController } from './presentation/http/controllers/members/members.controller.js';
+import { AccountMembershipsController } from './presentation/http/controllers/members/account-memberships.controller.js';
 import { AccountDeletionReservationsController } from './presentation/http/controllers/members/account-deletion-reservations.controller.js';
 import { MemberNamesController } from './presentation/http/controllers/members/member-names.controller.js';
 import { OrganizationsController } from './presentation/http/controllers/organizations/organizations.controller.js';
@@ -71,6 +73,7 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
     OrganizationLogoController,
     MembersController,
     AccountDeletionReservationsController,
+    AccountMembershipsController,
     MemberNamesController,
     InvitationsController,
     InvitationBatchesController,
@@ -99,6 +102,7 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
     listMembersProvider,
     lookupMemberNamesProvider,
     getMemberProvider,
+    listAccountMembershipsProvider,
     changeMemberRoleProvider,
     removeMemberProvider,
     inviteMembersProvider,

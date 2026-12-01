@@ -221,6 +221,20 @@ snapshot returns the active membership ID, role and membership version. Task and
 call only this membership route. Identity, Task and Realtime sign it without a delegated role
 or scopes.
 
+Realtime also calls `GET /internal/v1/users/{userId}/memberships` (`@cadenway/contracts` 0.49.0)
+when identity-service reports that the status message of an account changed, to relay
+`member.status-message-changed.v1` to the room of each of its organizations. Only the issuer
+`realtime-gateway` with its own `system` actor and no organization, role or scopes is accepted;
+any other actor answers `403 auth.actor-not-allowed`, an organization claim
+`403 auth.organization-not-allowed`, as for the other unscoped system routes. It answers a page of
+`{ organizationId, memberId }` for the account's active memberships, at most 100, in ascending
+organization ID order, each page read in one system snapshot; a removed membership is never
+listed and an unknown account answers an empty last page. Its cursor is the kit's opaque cursor
+bound to the list and the account: a cursor of another account or list, or whose position is not
+an organization ID, answers `400 request.invalid`. A failed read answers
+`503 organization.unavailable`, never a partial page, and Realtime leaves the fact for
+redelivery. Every response, refusals included, sends `Cache-Control: private, no-store`.
+
 Billing uses `GET /internal/v1/billing-organizations` with the Billing system identity and no
 organization claim. `GET /internal/v1/billing-memberships` requires the Billing identity
 with an organization claim and returns the active and removed member versions for that tenant.
@@ -280,6 +294,7 @@ members keep their access if the organization is over the reduced limit.
 | `DELETE /internal/v1/invitations/{invitationId}`           | Required     | 204                     | 400, 403, 404 `invitation.not-found`, 409 `invitation.answered`                                                                                           |
 | `POST /internal/v1/invitations/{invitationId}/resend`      | Required     | 200, `ETag`             | 400, 403, 404, 409 `invitation.revoked`, `invitation.answered`, 429 `invitation.resend-throttled`, `invitation.daily-limit-reached`                       |
 | `GET /internal/v1/users/{userId}/invitations`              | None         | 200                     | 400, 404 `user.not-found`                                                                                                                                 |
+| `GET /internal/v1/users/{userId}/memberships` (Realtime)   | None         | 200, `no-store`         | 400, 403 `auth.actor-not-allowed`, `auth.organization-not-allowed`, 503 `organization.unavailable`                                                        |
 | `POST /internal/v1/users/{userId}/invitations/{id}/accept` | None         | 200                     | 400, 403 `invitation.email-mismatch`, 404 `invitation.not-found`, `user.not-found`, 409 `invitation.revoked`, `invitation.answered`, `invitation.expired` |
 | `POST /internal/v1/users/{userId}/invitations/{id}/refuse` | None         | 204                     | As the acceptance                                                                                                                                         |
 
@@ -658,7 +673,8 @@ retry. Storage uses the authoritative abandonment fact to reclaim the associated
 
 `DrizzleOrganizationsUnitOfWork` runs organization, member and invitation use cases in the kit's
 transactions. It runs invitation acceptance and refusal in two (a read-only check, then the write).
-The Search readers open their snapshots directly with the kit's transaction runners:
+The Search readers and the reader of the memberships of an account open their snapshots directly
+with the kit's transaction runners:
 
 - Tenant transaction of the organization of the token: reading and patching the organization,
   every member and invitation route. The membership of the actor, the change, its version check
@@ -803,6 +819,10 @@ The Search readers open their snapshots directly with the kit's transaction runn
   - `GET /internal/v1/search-organizations`: a `REPEATABLE READ READ ONLY` export of at most 100
     active organization IDs per page up to the first snapshot's high-water UUID. Search and
     Identity use their own system actor and a token with a null organization;
+  - `GET /internal/v1/users/{userId}/memberships`: a `REPEATABLE READ READ ONLY` page of at most
+    101 rows (100 and a lookahead) of the active memberships of one account, filtered on
+    `members.user_id` and `removed_at is null` (`members_user_active_index`), after the
+    organization ID of the cursor; Realtime uses its own system actor and a null organization;
   - the projection of the directory: one entry by its account id, in the transaction of the
     deduplicator;
   - the removal of a deleted account: its directory entry and its active memberships in every
@@ -1012,7 +1032,8 @@ Any failure rolls back the business rows and the outbox rows together
      travels on `evt.`; an address already member or already invited is answered per address; the
      creation form may invite addresses as `member` in the same transaction (decision 5).
   5. A resource of another organization answers 404, never 403; the reads across organizations
-     (my organizations, the invitations addressed to me, the directory) run in the system runner
+     (my organizations, the invitations addressed to me, the directory, the memberships of an
+     account for Realtime) run in the system runner
      with an explicit user filter, the bounded exceptions of Transactions (decision 9).
   6. The address is derived from the name as the mockup does and unique across organizations; a
      taken one answers 409 (decision 10).
