@@ -33,7 +33,6 @@ CREATE TABLE "audit_log_states" (
 	CONSTRAINT "audit_log_states_single_row_check" CHECK ("audit_log_states"."id" = 1)
 );
 --> statement-breakpoint
-ALTER TABLE "organization_seat_entitlements" DROP CONSTRAINT "organization_seat_entitlements_version_check";--> statement-breakpoint
 ALTER TABLE "audit_entries" ADD CONSTRAINT "audit_entries_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "audit_entries_organization_occurred_index" ON "audit_entries" USING btree ("organization_id","occurred_at","id");--> statement-breakpoint
 CREATE INDEX "audit_entries_organization_category_index" ON "audit_entries" USING btree ("organization_id","category","occurred_at","id");--> statement-breakpoint
@@ -42,6 +41,5 @@ CREATE UNIQUE INDEX "audit_entries_organization_source_event_unique" ON "audit_e
 CREATE INDEX "audit_entries_actor_user_index" ON "audit_entries" USING btree ("actor_id") WHERE "audit_entries"."actor_type" = 'user' and "audit_entries"."actor_name" is not null;--> statement-breakpoint
 CREATE INDEX "audit_entries_target_user_index" ON "audit_entries" USING btree ("target_user_id") WHERE "audit_entries"."target_label" is not null;--> statement-breakpoint
 CREATE INDEX "audit_entries_previous_owner_index" ON "audit_entries" USING btree (("details" ->> 'previousOwnerUserId')) WHERE ("audit_entries"."details" ->> 'previousOwnerName') is not null;--> statement-breakpoint
-ALTER TABLE "organization_seat_entitlements" ADD CONSTRAINT "organization_seat_entitlements_version_check" CHECK ("organization_seat_entitlements"."version" between 0 and 9007199254740991);--> statement-breakpoint
 CREATE POLICY "audit_entries_organization_isolation" ON "audit_entries" AS PERMISSIVE FOR ALL TO public USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on') WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on');--> statement-breakpoint
 INSERT INTO "audit_log_states" ("id") VALUES (1) ON CONFLICT ("id") DO NOTHING;

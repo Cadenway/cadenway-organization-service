@@ -1,46 +1,39 @@
-import type { AuditRetentionRule } from '../../../../models/audit/audit-retention-rule.model.js';
 import type { DueOrganization } from '../../../../models/audit/due-organization.model.js';
 
 /**
  * The maintenance of the audit log across organizations, in bounded system transactions: the
- * deletion of the entries the retention no longer keeps, and the forgetting of the names of the
- * accounts the user directory holds as deleted.
- *
- * The retention of an organization is that of its plan when the Billing projection confirms it
- * (a row of `organization_seat_entitlements`, the legacy Free baseline of version zero included),
- * and otherwise 730 days, the longest: its plan is unknown, and the longest retention neither keeps
- * an entry indefinitely nor deletes the history of an `enterprise` organization early.
+ * deletion of the entries a retention no longer keeps, and the forgetting of the names of the
+ * accounts the user directory holds as deleted. The retention of an organization is decided by the
+ * caller, from Billing; this port never reads a plan.
  */
 export interface ExpiredAuditEntries {
   // #region Methods
   /**
-   * The organizations after `after`, in id order, that hold an entry the purge may delete: older
-   * than the retention of a confirmed plan, or, without one, older than the shortest retention,
-   * since confirming the plan may let the purge delete it. Read in one read-only statement.
+   * The organizations after `after`, in id order, that hold an entry older than `shortestDays`,
+   * with whether one of them is younger than `longestDays` (only a plan can let the purge delete
+   * it). Read in one read-only statement.
    *
-   * @param {AuditRetentionRule} rule - The retention of the plans.
    * @param {string | null} after - The organization the previous run stopped after, or `null`.
+   * @param {object} retention - The shortest and the longest retention, in days.
    * @param {number} limit - The most organizations to answer.
    * @returns {Promise<readonly DueOrganization[]>} The organizations.
    */
   listDueOrganizations(
-    rule: AuditRetentionRule,
     after: string | null,
+    retention: { readonly shortestDays: number; readonly longestDays: number },
     limit: number,
   ): Promise<readonly DueOrganization[]>;
 
   /**
-   * Deletes, in one transaction, at most `limit` entries of one organization older than the
-   * retention of its plan, read again under the seat admission lock that `ApplySeatEntitlement`
-   * holds while it applies a Billing snapshot: a change of plan committed meanwhile is honored, and
-   * one being applied waits for the deletion. Without a confirmed plan, the longest retention.
+   * Deletes, in one transaction, at most `limit` of the oldest entries of one organization older
+   * than `days`.
    *
    * @param {string} organizationId - The organization.
-   * @param {AuditRetentionRule} rule - The retention of the plans.
+   * @param {number} days - The retention to apply, in days.
    * @param {number} limit - The most entries to delete.
    * @returns {Promise<number>} How many were deleted.
    */
-  deleteExpiredOf(organizationId: string, rule: AuditRetentionRule, limit: number): Promise<number>;
+  deleteOlderThan(organizationId: string, days: number, limit: number): Promise<number>;
 
   /**
    * Where the next run of the purge starts: after the organization the previous run handled last.

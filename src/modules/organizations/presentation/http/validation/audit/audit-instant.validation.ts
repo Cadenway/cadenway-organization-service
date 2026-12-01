@@ -91,3 +91,45 @@ export function compareInstants(left: ExactInstant, right: ExactInstant): number
   const b: string = right.fraction.padEnd(length, '0');
   return a === b ? 0 : a < b ? -1 : 1;
 }
+
+/** The sort key a page of the log puts in its cursor: UTC with exactly six fractional digits. */
+const CURSOR_KEY: RegExp = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.\d{6}Z$/u;
+
+/**
+ * Whether a decoded cursor key is an instant a page of the log made: UTC with its six fractional
+ * digits, a real calendar date of the years 0001 to 9999 and a real time of day, checked field by
+ * field rather than through `Date.parse`, which rolls `02-30` over to March and reads two-digit
+ * years in the 1900s. The key reaches the SQL as written, so its microseconds are kept.
+ *
+ * @param {string} key - The decoded key.
+ * @returns {boolean} `true` for a key the list could have made.
+ */
+export function isAuditCursorKey(key: string): boolean {
+  const parts: RegExpExecArray | null = CURSOR_KEY.exec(key);
+  if (parts === null) {
+    return false;
+  }
+  const [year, month, day, hour, minute, second] = parts.slice(1, 7).map(Number);
+  if (
+    year === undefined ||
+    month === undefined ||
+    day === undefined ||
+    hour === undefined ||
+    minute === undefined ||
+    second === undefined
+  ) {
+    return false;
+  }
+  const leap: boolean = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const days: readonly number[] = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return (
+    year >= 1 &&
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= (days[month - 1] ?? 0) &&
+    hour <= 23 &&
+    minute <= 59 &&
+    second <= 59
+  );
+}

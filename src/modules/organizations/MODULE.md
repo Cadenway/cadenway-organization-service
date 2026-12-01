@@ -269,15 +269,6 @@ transaction. Additive: the previous release never reads it, and a rollback keeps
 then miss the actions the previous release does not record). The foreign key to `organizations` is
 `no action`: the deletion of an organization, a later phase, deletes its entries first.
 
-The same migration lets `organization_seat_entitlements.version` be 0 (its check was 1 or more):
-the legacy Free baseline the purge reads from Billing is stored as version 0, and a snapshot of
-version 1 or more replaces it as it replaces no row (`writeNext`, an upsert guarded by version 0).
-**Rollback**: a previous release treats a stored version 0 as a conflict when a Billing snapshot
-arrives (its insert expects no row) and retries it until the dead letter; before rolling back
-below this release, delete those rows as `organization_migrator`, which loses nothing since no row
-means the same Free: `DELETE FROM organization_seat_entitlements WHERE version = 0;` (under the
-system access of the policy, as for the invitation batch replays).
-
 ## API
 
 From `openapi/internal/organization-service.yaml` of the installed `@cadenway/contracts`; issuer
@@ -558,37 +549,33 @@ migrator).
 
 1. **Fair start.** A run resumes after the organization the previous run handled last
    (`audit_log_states.purge_after_organization_id`) and reads, in one read-only statement, at most
-   100 organizations, in id order, that hold an entry the purge may delete: every organization, the
-   Billing projection joined for its plan, probes its oldest entry on the organization index (one
-   index probe each; an entry references its organization, so none is missed). With a confirmed
-   plan, an entry past its retention makes it due; without one, an entry past 90 days, since
-   confirming the plan may allow its deletion.
-2. **Confirmed plan.** For an organization the projection holds no row for, the run first reads
-   Billing's signed `getBillingEntitlementInternal` (`HttpBillingEntitlements`, outside any
-   transaction, `BILLING_SERVICE_URL` and the Organization signing key; the client's circuit
-   breaker fails fast after 5 consecutive failures) and stores the answer through
-   `ApplySeatEntitlement`, in the tenant context of the organization and under its seat admission
-   lock: the legacy Free baseline as version 0, a newer snapshot as any missed one, never over a
-   stored newer version. An unavailable Billing (`503 billing.unavailable`, a timeout, an open
-   circuit, an answer outside the contract) or a snapshot the projection refuses leaves the plan
-   unconfirmed for this run.
-3. **Deletion.** Then one system transaction per batch takes the seat admission lock
-   `ApplySeatEntitlement` holds while it applies a Billing snapshot (`pg_advisory_xact_lock` of
-   `organization-seat-admission:<id>`), reads the plan again under it, and deletes at most 1,000 of
-   the oldest expired entries by primary key: a change of plan committed meanwhile is honored, and
-   one being applied waits for the batch. At most 5 batches for one organization a visit and 50 a
-   run; a large backlog drains over several visits and never starves the organizations after it.
-   The run records the last organization it handled, or `null` after the last one (it wraps
-   around). The instant is the database's `statement_timestamp()`. A change of plan applies to the
-   entries already kept: an organization leaving `enterprise` loses its entries older than 90 days
-   at the next run.
+   100 organizations, in id order, that hold an entry older than 90 days, with whether one of them
+   is younger than 730 days (two index probes each on the organization index; an entry references
+   its organization, so none is missed).
+2. **Retention of this run.** An organization whose entries past 90 days are all past 730 days
+   gets 730 days without asking anyone. Otherwise the run asks Billing's signed
+   `getBillingEntitlementInternal` **afresh**, outside any transaction (`HttpBillingEntitlements`,
+   `BILLING_SERVICE_URL` and the Organization signing key; the client's circuit breaker fails fast
+   after 5 consecutive failures), and uses the answer for this run only, never storing it: a plan
+   other than `enterprise` (the legacy Free baseline of version 0 included) keeps 90 days,
+   `enterprise` 730, and any failure (`503 billing.unavailable`, a timeout, an open circuit, an
+   answer outside the contract, Billing not configured) 730.
+3. **Deletion.** Then one system transaction per batch deletes at most 1,000 of the oldest entries
+   past that retention, by primary key; at most 5 batches for one organization a visit and 50 a
+   run, so a large backlog drains over several visits and never starves the organizations after
+   it. The run records the last organization it handled, or `null` after the last one (it wraps
+   around). The instant is the database's `statement_timestamp()`.
 
-**Retention by plan**: 90 days on a confirmed plan other than `enterprise` (the Free baseline
-included), 730 on `enterprise`, and **730 days while the plan is unconfirmed** (Billing not
-configured or unavailable), the longest retention: deleting at 90 days could irreversibly lose the
-history of an `enterprise` organization, and keeping everything would keep names, addresses and
-client addresses indefinitely. The list answers the 90 days of Free for an unconfirmed plan, as the
-rest of the service shows it, so the older kept entries stay hidden until the plan is known.
+**The plan is Billing's, asked at each run.** The local Billing projection
+(`organization_seat_entitlements`) takes no part in the purge, which writes nothing to it: a
+projection that is off, behind or missing a Free baseline can neither delete an `enterprise`
+history early nor keep an entry beyond 730 days. A change of plan applies to the entries already
+kept from the next run on: an organization leaving `enterprise` loses its entries older than 90
+days then. Residual: a plan that changes in Billing while a run deletes for its organization takes
+effect at the next run. The list and the export still read the projection for `retentionDays` and
+their retention bound, **for display only**: an organization the projection holds nothing for
+answers the 90 days of Free, so its older entries kept by the purge stay hidden until the
+projection says otherwise.
 
 The same run then reconciles the log with the tombstones of the user directory
 (`ForgetDeletedAccounts`): it clears the names that accounts the directory holds as deleted still
@@ -601,10 +588,6 @@ name, which forgotten entries leave; revisit if the tombstones grow large. A fai
 by its queue (the defaults of `@cadenway/nest-jobs`) and the next hour continues; deleting expired
 entries or clearing names again is harmless. An exhausted run goes to the dead-letter queue: an
 operator checks its error, fixes the cause, and the next tick drains the backlog.
-
-**The plan comes from the Billing seat projection**, the one source of the plan in this service
-(`organization_seat_entitlements`, written by `organization-service__project-seat-entitlement`
-and by the purge's reads of Billing above).
 
 ## Events emitted
 
@@ -1108,9 +1091,9 @@ with the kit's transaction runners:
   transaction or the system transaction of the creation and of a deleted account; the list and the
   export read in a tenant `REPEATABLE READ READ ONLY` transaction; a fact of billing-service in the
   tenant transaction of its delivery; the purge in system transactions, another bounded exception
-  of decision 9: one read-only statement for the due organizations, then, per organization, the
-  seat admission lock and one bounded `delete` filtered on the retention of its plan read under it;
-  the reconciliation of deleted accounts in system transactions of one bounded `update` each. Every
+  of decision 9: one read-only statement for the due organizations and its cursor, then, per
+  organization, bounded `delete` statements past the retention Billing answered for this run (asked
+  outside any transaction); the reconciliation of deleted accounts in system transactions of one bounded `update` each. Every
   audited use case holds the directory entries of the accounts it names first, in share mode.
 
 Any failure rolls back the business rows, the audit entries and the outbox rows together
@@ -1322,19 +1305,21 @@ Any failure rolls back the business rows, the audit entries and the outbox rows 
   of its own because every audited action must record its entry in the transaction of that action,
   which a separate module could only join through a shared transaction port.
 - The audit log (B11, `@cadenway/contracts` 0.51.0):
-  - the plan of the retention is the Billing seat projection, the one place this service keeps the
-    plan (see Audit log purge), rather than a second projection of `subscription.changed.v1`;
+  - the purge takes the plan from Billing afresh at each run (`getBillingEntitlementInternal`) and
+    stores nothing, rather than reading or extending the local Billing projection: earlier revisions
+    used the projection (missing for organizations that never changed plan, off by default) and
+    then stored a Free baseline in it (which a previous release could not read back on rollback);
+    asking each run needs no stored state and no rollback step. The list keeps reading the
+    projection for display;
   - the entries of this service's own actions are dated by `clock_timestamp()` at their insert,
     after the locks of the change, so serialized changes keep the order they took effect in; the facts of billing-service keep their
     `occurredAt`;
   - the creation records `member.joined` for its owner and `invitation.issued` for each address it
     invites, as it publishes those events, besides `organization.created`;
-  - the purge applies the retention of the plan the Billing projection confirms, under the seat
-    admission lock; it confirms a missing plan from Billing's `getBillingEntitlementInternal` and
-    stores the legacy Free baseline as version 0, and keeps 730 days, the longest, while Billing does
-    not answer: never an early deletion of an `enterprise` history, never an indefinite retention of
-    personal data; it resumes after the organization handled last, a few batches per organization a
-    visit, so no backlog starves the others;
+  - the purge keeps 730 days, the longest, while Billing does not answer, and deletes past 730 days
+    without asking: never an early deletion of an `enterprise` history, never an indefinite
+    retention of personal data; it resumes after the organization handled last, a few batches per
+    organization a visit, so no backlog starves the others;
   - `user.deleted.v1` updates no audit entry: an update of every entry of the account across
     organizations is unbounded and would roll the deletion back on a timeout; the names are hidden
     at read time from the commit and cleared by the bounded hourly reconciliation;

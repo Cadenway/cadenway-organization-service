@@ -4,7 +4,10 @@ export interface DueOrganization {
   /** The organization. */
   readonly organizationId: string;
 
-  /** Whether the Billing projection confirms its plan; without it, the purge asks Billing first. */
-  readonly confirmed: boolean;
+  /**
+   * Whether it holds an entry between the shortest and the longest retention, which only its plan,
+   * asked to Billing, can let the purge delete; entries past the longest are deleted without it.
+   */
+  readonly needsPlan: boolean;
   // #endregion
 }

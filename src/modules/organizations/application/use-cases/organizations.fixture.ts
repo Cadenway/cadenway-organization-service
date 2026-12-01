@@ -546,12 +546,6 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           tables.seatEntitlements.set(organizationId, entitlement);
           return Promise.resolve(true);
         },
-        writeBaseline: (organizationId: string, baseline: SeatEntitlement): Promise<void> => {
-          if (!tables.seatEntitlements.has(organizationId)) {
-            tables.seatEntitlements.set(organizationId, baseline);
-          }
-          return Promise.resolve();
-        },
       },
       invitations: {
         insertPending: (draft: InvitationDraft): Promise<Invitation | null> => {

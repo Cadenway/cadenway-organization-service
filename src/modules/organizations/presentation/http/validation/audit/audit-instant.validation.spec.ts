@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { compareInstants, toExactInstant } from './audit-instant.validation.js';
+import { compareInstants, isAuditCursorKey, toExactInstant } from './audit-instant.validation.js';
 import type { ExactInstant } from './audit-instant.validation.js';
 
 /** A bound the spec knows to be supported. */
@@ -45,5 +45,18 @@ describe('exact instants of the audit log', () => {
     ).toBeLessThan(0);
     expect(toExactInstant('9999-12-31T23:30:00-01:00')).toBeNull();
     expect(toExactInstant('0000-06-01T00:00:00Z')).toBeNull();
+  });
+
+  it('accepts as cursor key only a real instant of a page, with its six fractional digits', () => {
+    expect(isAuditCursorKey('2026-11-07T18:03:00.000123Z')).toBe(true);
+    expect(isAuditCursorKey('2028-02-29T23:59:59.999999Z')).toBe(true);
+    expect(isAuditCursorKey('0001-01-01T00:00:00.000000Z')).toBe(true);
+    // Date.parse would roll these over or read them as another instant.
+    expect(isAuditCursorKey('2026-02-30T18:03:00.000000Z')).toBe(false);
+    expect(isAuditCursorKey('2027-02-29T18:03:00.000000Z')).toBe(false);
+    expect(isAuditCursorKey('2026-11-07T24:00:00.000000Z')).toBe(false);
+    expect(isAuditCursorKey('0000-01-01T00:00:00.000000Z')).toBe(false);
+    expect(isAuditCursorKey('2026-11-07T18:03:00.123Z')).toBe(false);
+    expect(isAuditCursorKey('2026-11-07T18:03:00.000123+01:00')).toBe(false);
   });
 });

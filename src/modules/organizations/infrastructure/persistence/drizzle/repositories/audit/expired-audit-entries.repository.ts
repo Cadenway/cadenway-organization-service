@@ -1,31 +1,28 @@
 import type { SystemTransactionRunner } from '@cadenway/nest-common/database';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
-import type { AuditRetentionRule } from '../../../../../application/models/audit/audit-retention-rule.model.js';
 import type { DueOrganization } from '../../../../../application/models/audit/due-organization.model.js';
 import type { ExpiredAuditEntries } from '../../../../../application/ports/outbound/persistence/audit/expired-audit-entries.port.js';
 import { auditEntries } from '../../schemas/audit/audit-entry.schema.js';
 import { auditLogStates } from '../../schemas/audit/audit-log-state.schema.js';
-import { organizationSeatEntitlements } from '../../schemas/billing/organization-seat-entitlement.schema.js';
 import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
 import { organizations } from '../../schemas/organizations/organization.schema.js';
-import { seatAdmissionLock } from '../../transactions/billing/seat-admission-lock.transaction.js';
 
 /**
  * `ExpiredAuditEntries` in system transactions, the bounded exception of the maintenance of the
- * audit log, one statement or one locked step each:
+ * audit log, one statement each:
  *
- * - the due organizations are the organizations after the cursor of the purge, the Billing
- *   projection joined for their plan, each probing its oldest entry on
- *   `audit_entries_organization_occurred_index`: one index probe per organization, and every
+ * - the due organizations are the organizations after the cursor of the purge, each probing its
+ *   oldest entry, and the range between the two retentions, on
+ *   `audit_entries_organization_occurred_index`: two index probes per organization, and every
  *   organization that holds an entry is found (`audit_entries.organization_id` references it);
- *   without a confirmed plan, an entry past the shortest retention makes it due, so the purge asks
- *   Billing for its plan;
- * - a deletion takes the seat admission lock of its organization, reads the plan again under it and
- *   deletes the oldest expired entries by primary key, chosen once in a materialized CTE, since a
- *   `limit` inside an `in (subquery)` may be evaluated again by a semi-join;
+ * - a deletion deletes the oldest entries past the given retention by primary key, chosen once in a
+ *   materialized CTE, since a `limit` inside an `in (subquery)` may be evaluated again by a
+ *   semi-join;
  * - the forgetting walks the deleted entries of the directory and probes, for each, the three
  *   partial indexes of the entries that still carry a name.
+ *
+ * No plan is read here: the purge asks Billing (`BillingEntitlements`).
  */
 export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
   // #region Constructor
@@ -35,38 +32,40 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
 
   // #region Methods
   /**
-   * The organizations after a position with work for the purge.
+   * The organizations after a position that hold an entry past the shortest retention.
    *
-   * @param {AuditRetentionRule} rule - The retention of the plans.
    * @param {string | null} after - The organization to start after, or `null`.
+   * @param {object} retention - The shortest and the longest retention, in days.
    * @param {number} limit - The most organizations to answer.
    * @returns {Promise<readonly DueOrganization[]>} The organizations, in id order.
    */
   public listDueOrganizations(
-    rule: AuditRetentionRule,
     after: string | null,
+    retention: { readonly shortestDays: number; readonly longestDays: number },
     limit: number,
   ): Promise<readonly DueOrganization[]> {
     return this.system.run(
       async ({ db }) => {
-        const result = await db.execute<{ id: string; confirmed: boolean }>(sql`
-          select o.id, s.organization_id is not null as confirmed
+        const shortest = sql`statement_timestamp() - make_interval(days => ${retention.shortestDays}::int)`;
+        const longest = sql`statement_timestamp() - make_interval(days => ${retention.longestDays}::int)`;
+        const result = await db.execute<{ id: string; needs_plan: boolean }>(sql`
+          select o.id,
+            exists (
+              select 1 from ${auditEntries} e
+              where e.organization_id = o.id and e.occurred_at >= ${longest}
+                and e.occurred_at < ${shortest}
+            ) as needs_plan
           from ${organizations} o
-          left join ${organizationSeatEntitlements} s on s.organization_id = o.id
           where (${after}::uuid is null or o.id > ${after}::uuid)
             and exists (
               select 1 from ${auditEntries} e
-              where e.organization_id = o.id
-                and e.occurred_at < statement_timestamp() - make_interval(days => case
-                  when s.plan = ${rule.extendedPlan} then ${rule.extendedDays}::int
-                  else ${rule.standardDays}::int
-                end)
+              where e.organization_id = o.id and e.occurred_at < ${shortest}
             )
           order by o.id
           limit ${limit}`);
-        return result.rows.map((row: { id: string; confirmed: boolean }): DueOrganization => ({
+        return result.rows.map((row: { id: string; needs_plan: boolean }): DueOrganization => ({
           organizationId: row.id,
-          confirmed: row.confirmed,
+          needsPlan: row.needs_plan,
         }));
       },
       { readOnly: true },
@@ -104,32 +103,15 @@ export class DrizzleExpiredAuditEntries implements ExpiredAuditEntries {
   }
 
   /**
-   * Deletes the oldest expired entries of one organization under its seat admission lock.
+   * Deletes the oldest entries of one organization past a retention.
    *
    * @param {string} organizationId - The organization.
-   * @param {AuditRetentionRule} rule - The retention of the plans.
+   * @param {number} days - The retention, in days.
    * @param {number} limit - The most entries to delete.
    * @returns {Promise<number>} How many were deleted.
    */
-  public deleteExpiredOf(
-    organizationId: string,
-    rule: AuditRetentionRule,
-    limit: number,
-  ): Promise<number> {
+  public deleteOlderThan(organizationId: string, days: number, limit: number): Promise<number> {
     return this.system.run(async ({ db }) => {
-      await db.execute(seatAdmissionLock(organizationId));
-      const entitlements: { readonly plan: string }[] = await db
-        .select({ plan: organizationSeatEntitlements.plan })
-        .from(organizationSeatEntitlements)
-        .where(eq(organizationSeatEntitlements.organizationId, organizationId))
-        .limit(1);
-      const plan: string | undefined = entitlements[0]?.plan;
-      const days: number =
-        plan === undefined
-          ? rule.unconfirmedDays
-          : plan === rule.extendedPlan
-            ? rule.extendedDays
-            : rule.standardDays;
       const result = await db.execute(sql`
         with due as materialized (
           select id from ${auditEntries}

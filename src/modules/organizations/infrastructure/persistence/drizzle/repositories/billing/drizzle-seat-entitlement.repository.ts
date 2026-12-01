@@ -38,20 +38,10 @@ export class DrizzleSeatEntitlementRepository implements SeatEntitlementReposito
     this.assertTenant(organizationId);
     if (entitlement.version <= expectedVersion) return false;
     if (expectedVersion === 0) {
-      // No row and a stored Free baseline (version zero) are the same version: both advance.
       const rows = await this.db
         .insert(organizationSeatEntitlements)
         .values({ organizationId, ...entitlement })
-        .onConflictDoUpdate({
-          target: organizationSeatEntitlements.organizationId,
-          set: {
-            plan: entitlement.plan,
-            seatLimit: entitlement.seatLimit,
-            version: entitlement.version,
-            updatedAt: new Date(),
-          },
-          setWhere: eq(organizationSeatEntitlements.version, 0),
-        })
+        .onConflictDoNothing({ target: organizationSeatEntitlements.organizationId })
         .returning({ organizationId: organizationSeatEntitlements.organizationId });
       return rows.length === 1;
     }
@@ -71,21 +61,6 @@ export class DrizzleSeatEntitlementRepository implements SeatEntitlementReposito
       )
       .returning({ organizationId: organizationSeatEntitlements.organizationId });
     return rows.length === 1;
-  }
-
-  /**
-   * Stores the Free baseline of version zero when no snapshot is stored.
-   *
-   * @param {string} organizationId - The organization of the transaction.
-   * @param {SeatEntitlement} baseline - The Free baseline.
-   * @returns {Promise<void>} Resolves once stored or found.
-   */
-  public async writeBaseline(organizationId: string, baseline: SeatEntitlement): Promise<void> {
-    this.assertTenant(organizationId);
-    await this.db
-      .insert(organizationSeatEntitlements)
-      .values({ organizationId, ...baseline })
-      .onConflictDoNothing({ target: organizationSeatEntitlements.organizationId });
   }
 
   /** Rejects attempts to name a tenant other than the transaction's verified tenant. */

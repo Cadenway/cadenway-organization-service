@@ -14,6 +14,7 @@ import type {
   OrganizationCreated,
 } from '@cadenway/contracts/types/internal/organization-service';
 import { ListAuditLogInternalResponse } from '@cadenway/contracts/validators/internal/organization-service';
+import { encodeCursor } from '@cadenway/nest-common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import pg from 'pg';
 import request from 'supertest';
@@ -176,9 +177,7 @@ describe('audit log', () => {
 
   const gratuit: string = newId();
   const indisponible: string = newId();
-  const billingAnswers = new Map<string, Record<string, unknown>>([
-    [gratuit, { plan: 'free', seatLimit: 5, storageByteLimit: 2_000_000_000, version: 0 }],
-  ]);
+  const billingAnswers = new Map<string, Record<string, unknown>>();
   const billingCalls: string[] = [];
   // Billing's `getBillingEntitlementInternal`: the entitlement of the organization the signed token
   // names, if the scenario gives one.
@@ -633,6 +632,32 @@ describe('audit log', () => {
       expect(invertedExport.status).toBe(400);
     });
 
+    it('refuses a cursor whose instant is not a real one, and resumes after a real one', async () => {
+      const unfiltered = { category: null, actorId: null, occurredFrom: null, occurredTo: null };
+      const cursor = (key: string): string =>
+        encodeCursor({ sort: [key], id: newId() }, unfiltered);
+
+      for (const key of [
+        '2026-02-30T18:03:00.000000Z',
+        '2026-11-07T24:00:00.000000Z',
+        '0000-01-01T00:00:00.000000Z',
+        '2026-11-07T18:03:00.123Z',
+      ]) {
+        const refused = await list(camille, atelierSud, { cursor: cursor(key) });
+        expect(refused.status).toBe(400);
+        expect(refused.body).toMatchObject({ code: 'request.invalid' });
+      }
+      const resumed = await list(camille, atelierSud, {
+        cursor: cursor(new Date(now - 86_400_000 * 2.5).toISOString().replace('Z', '000Z')),
+      });
+      expect(resumed.status).toBe(200);
+      const ids = (resumed.body as AuditEntryPage).items.map((item) => item.id);
+      // Every entry older than the key, none of the two newer ones.
+      expect(ids.toSorted()).toEqual(
+        [seeded[2], seeded[3], seeded[4], seeded[5], seeded[6]].toSorted(),
+      );
+    });
+
     it('refuses a category given twice in the list and the export', async () => {
       const listed = await list(camille, atelierSud, { category: 'members,members' });
       expect(listed.status).toBe(400);
@@ -789,12 +814,12 @@ describe('audit log', () => {
       actorId: camille.id,
       actorName: 'Camille Martin',
     });
-    const entitle = (organizationId: string, plan: string): Promise<unknown[]> =>
-      stack.system(
-        `insert into organization_seat_entitlements (organization_id, plan, seat_limit, version)
-         values ($1, $2, 50, 1)`,
-        [organizationId, plan],
-      );
+    const answer = (plan: string): Record<string, unknown> => ({
+      plan,
+      seatLimit: plan === 'free' ? 5 : 50,
+      storageByteLimit: plan === 'free' ? 2_000_000_000 : 100_000_000_000,
+      version: plan === 'free' ? 0 : 1,
+    });
     const remaining = async (ids: readonly string[]): Promise<string[]> =>
       (
         await stack.system<{ id: string }>(
@@ -804,105 +829,42 @@ describe('audit log', () => {
       )
         .map((row) => row.id)
         .toSorted();
+    const projections = async (): Promise<unknown[]> =>
+      stack.system(
+        'select organization_id, plan, version::int from organization_seat_entitlements order by 1',
+      );
 
-    it('purges by the confirmed plan, enterprise and unknown plans keeping two years', async () => {
-      await entitle(enterprise, 'enterprise');
-      await entitle(equipe, 'team');
-      // Coopérative Lumen has no Billing projection: its plan is unknown and it keeps 730 days.
-      const unknownOld = await seed(lumen, entry(120));
-      const unknownOlder = await seed(lumen, entry(731));
-      const teamOld = await seed(equipe, entry(91));
-      const teamKept = await seed(equipe, entry(89));
-      const enterpriseKept = await seed(enterprise, entry(400));
+    it('applies the plan Billing answers now, never the projection, and stores nothing', async () => {
+      // The projection says Free, Billing says Enterprise: Billing decides.
+      await stack.system(
+        `insert into organization_seat_entitlements (organization_id, plan, seat_limit, version)
+         values ($1, 'free', 5, 1)`,
+        [enterprise],
+      );
+      billingAnswers.set(enterprise, answer('enterprise'));
+      billingAnswers.set(gratuit, answer('free'));
+      const enterpriseKept = await seed(enterprise, entry(120));
       const enterpriseOld = await seed(enterprise, entry(731));
-
-      const deleted = await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
-
-      expect(deleted).toBe(3);
-      expect(
-        await remaining([
-          unknownOld,
-          unknownOlder,
-          teamOld,
-          teamKept,
-          enterpriseKept,
-          enterpriseOld,
-        ]),
-      ).toEqual([unknownOld, teamKept, enterpriseKept].toSorted());
-      const page = await list(camille, enterprise);
-      expect((page.body as AuditEntryPage).retentionDays).toBe(730);
-      expect((page.body as AuditEntryPage).items.map((item) => item.id)).toContain(enterpriseKept);
-      expect(await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal)).toBe(0);
-    });
-
-    it('honors an upgrade committed while the purge waits for the seat admission lock', async () => {
-      const upgraded = newId();
-      await addOrganization(upgraded, 'Atelier Montée', 'atelier-montee');
-      await entitle(upgraded, 'team');
-      const old = await seed(upgraded, entry(120));
-      const client = await stack.migrator.connect();
-      let purge: Promise<number> | undefined;
-      try {
-        await client.query('begin');
-        await client.query(`select set_config('app.system_access', 'on', true)`);
-        // The lock ApplySeatEntitlement holds while it applies a Billing snapshot.
-        await client.query(
-          `select pg_advisory_xact_lock(hashtextextended('organization-seat-admission:' || $1::uuid::text, 0))`,
-          [upgraded],
-        );
-        purge = app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
-        await vi.waitFor(
-          async () => {
-            const waiting = await stack.system(
-              `select 1 from pg_locks where locktype = 'advisory' and not granted`,
-            );
-            expect(waiting).toHaveLength(1);
-          },
-          { timeout: 4_000, interval: 50 },
-        );
-        await client.query(
-          `update organization_seat_entitlements set plan = 'enterprise', version = 2
-           where organization_id = $1`,
-          [upgraded],
-        );
-        await client.query('commit');
-      } finally {
-        client.release();
-      }
-
-      await purge;
-      expect(await remaining([old])).toEqual([old]);
-    });
-
-    it('confirms an unknown plan with Billing before deleting, keeping 730 days while it is down', async () => {
       const freeOld = await seed(gratuit, entry(91));
       const freeKept = await seed(gratuit, entry(89));
-      const downOld = await seed(indisponible, entry(91));
-
-      await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
-
-      expect(billingCalls).toEqual(expect.arrayContaining([gratuit, indisponible]));
-      // The legacy Free baseline is stored as the confirmed plan, and the 90 days apply at once.
-      expect(
-        await stack.system<{ plan: string; version: number; seat_limit: number }>(
-          `select plan, version::int, seat_limit::int from organization_seat_entitlements
-           where organization_id = $1`,
-          [gratuit],
-        ),
-      ).toEqual([{ plan: 'free', version: 0, seat_limit: 5 }]);
-      expect(await remaining([freeOld, freeKept, downOld])).toEqual([freeKept, downOld].toSorted());
-      expect(
-        await stack.system(
-          'select 1 from organization_seat_entitlements where organization_id = $1',
-          [indisponible],
-        ),
-      ).toEqual([]);
-
-      // A confirmed plan is not asked again.
+      const downKept = await seed(indisponible, entry(91));
+      // Atelier Équipe holds only an entry past 730 days: deleted without asking Billing.
+      const ancient = await seed(equipe, entry(731));
+      const before = await projections();
       billingCalls.length = 0;
-      await seed(gratuit, entry(95));
+
       await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
-      expect(billingCalls).not.toContain(gratuit);
+
+      expect(
+        await remaining([enterpriseKept, enterpriseOld, freeOld, freeKept, downKept, ancient]),
+      ).toEqual([enterpriseKept, freeKept, downKept].toSorted());
+      expect(billingCalls).toEqual(expect.arrayContaining([enterprise, gratuit, indisponible]));
+      expect(billingCalls).not.toContain(equipe);
+      expect(await projections()).toEqual(before);
+      // Each run asks again: a change of plan in Billing applies at the next run.
+      billingAnswers.set(enterprise, answer('team'));
+      await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
+      expect(await remaining([enterpriseKept])).toEqual([]);
     });
 
     it('reaches every organization in turn, whatever the backlog of the first', async () => {
@@ -910,8 +872,8 @@ describe('audit log', () => {
       const small = 'ffffffff-ffff-7fff-bfff-fffffffffffe';
       await addOrganization(large, 'Atelier Volumineux', 'atelier-volumineux');
       await addOrganization(small, 'Atelier Discret', 'atelier-discret');
-      await entitle(large, 'team');
-      await entitle(small, 'team');
+      billingAnswers.set(large, answer('team'));
+      billingAnswers.set(small, answer('team'));
       await stack.system(
         `insert into audit_entries (organization_id, occurred_at, category, action, actor_type, actor_id)
          select $1, now() - interval '100 days' - make_interval(secs => n), 'members', 'member.joined',
@@ -938,6 +900,7 @@ describe('audit log', () => {
       expect(await left()).toBe(0);
     });
   });
+
   it('records each fact of billing-service once, without address, at the instant of the fact', async () => {
     const start = (
       await stack.system<{ started_at: Date }>('select started_at from audit_log_states')

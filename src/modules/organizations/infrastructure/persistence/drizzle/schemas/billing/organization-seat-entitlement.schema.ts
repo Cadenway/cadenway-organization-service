@@ -4,11 +4,7 @@ import { bigint, check, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-co
 
 import { organizations } from '../organizations/organization.schema.js';
 
-/**
- * Last committed Billing seat entitlement projected for an organization. Version zero is the legacy
- * Free baseline, stored when read from Billing for an organization that never changed plan (the
- * audit log purge confirms a plan that way); no row means the same Free, unconfirmed.
- */
+/** Last committed Billing seat entitlement projected for an organization. */
 export const organizationSeatEntitlements = pgTable(
   'organization_seat_entitlements',
   {
@@ -29,7 +25,7 @@ export const organizationSeatEntitlements = pgTable(
     ),
     check(
       'organization_seat_entitlements_version_check',
-      sql`${table.version} between 0 and 9007199254740991`,
+      sql`${table.version} between 1 and 9007199254740991`,
     ),
     organizationPolicy('organization_seat_entitlements_organization_isolation'),
   ],

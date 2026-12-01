@@ -15,9 +15,10 @@ import { answerRefusals } from '../../errors/organizations/organization-refusal.
 import { toAuditCsv, toAuditCsvDisposition } from '../../mappers/audit/audit-csv.mapper.js';
 import { toAuditEntryResponse } from '../../mappers/audit/audit-entry-response.mapper.js';
 import { toActorUserId, toOrganizationId } from '../../mappers/context/request-context.mapper.js';
-import { isInstant, toNextCursor, toPagePosition } from '../../mappers/pagination/cursor.mapper.js';
+import { toNextCursor, toPagePosition } from '../../mappers/pagination/cursor.mapper.js';
 import {
   compareInstants,
+  isAuditCursorKey,
   toExactInstant,
 } from '../../validation/audit/audit-instant.validation.js';
 import type { ExactInstant } from '../../validation/audit/audit-instant.validation.js';
@@ -151,7 +152,7 @@ export class AuditLogController {
       occurredFrom: filters.occurredFrom,
       occurredTo: filters.occurredTo,
     };
-    const after: PagePosition | null = toPagePosition(query.cursor, binding, isInstant);
+    const after: PagePosition | null = toPagePosition(query.cursor, binding, isAuditCursorKey);
     const output: ListAuditLogOutput = await answerRefusals(() =>
       this.listAuditLog.execute({
         actorUserId: toActorUserId(),

@@ -1,5 +1,5 @@
 {
-  "id": "f1dcf526-2961-45aa-95db-bba1ccb2c68e",
+  "id": "0d388de2-9bc7-469c-94b2-502ccc093093",
   "prevId": "5d4a7415-ef0e-4908-aee7-f5eb61d117fc",
   "version": "7",
   "dialect": "postgresql",
@@ -457,7 +457,7 @@
         },
         "organization_seat_entitlements_version_check": {
           "name": "organization_seat_entitlements_version_check",
-          "value": "\"organization_seat_entitlements\".\"version\" between 0 and 9007199254740991"
+          "value": "\"organization_seat_entitlements\".\"version\" between 1 and 9007199254740991"
         }
       },
       "isRLSEnabled": false

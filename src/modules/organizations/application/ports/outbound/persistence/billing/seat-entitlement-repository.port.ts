@@ -12,15 +12,5 @@ export interface SeatEntitlementRepository {
     expectedVersion: number,
     entitlement: SeatEntitlement,
   ): Promise<boolean>;
-
-  /**
-   * Stores the legacy Free baseline (version zero) of an organization the projection holds nothing
-   * for; a stored snapshot is kept as it is.
-   *
-   * @param {string} organizationId - The organization of the transaction.
-   * @param {SeatEntitlement} baseline - The Free baseline of version zero.
-   * @returns {Promise<void>} Resolves once stored or found.
-   */
-  writeBaseline(organizationId: string, baseline: SeatEntitlement): Promise<void>;
   // #endregion
 }
