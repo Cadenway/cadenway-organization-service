@@ -10,7 +10,7 @@ const INES = '019a5f3c-9e1f-7b2a-8c3d-4e5f6a7b8c31';
 function entry(overrides: Partial<AuditEntryView>): AuditEntryView {
   return {
     id: '019a6f20-7a1b-7c2d-8e3f-4a5b6c7d8e01',
-    occurredAt: new Date('2026-11-07T18:03:00.000Z'),
+    occurredAt: '2026-11-07T18:03:00Z',
     category: 'members',
     action: 'member.role-changed',
     actor: { type: 'user', id: CAMILLE, name: 'Camille Martin' },
@@ -34,11 +34,17 @@ describe('audit log CSV', () => {
     expect(rowsOf(csv)).toEqual(['"Date";"Auteur";"Action";"Cible";"Adresse IP"']);
   });
 
-  it('writes the lines of the mockup with quoted fields, CRLF and UTC instants to the second', () => {
+  it('keeps the fractional seconds of the recorded instant', () => {
+    const csv: string = toAuditCsv([entry({ occurredAt: '2026-11-07T18:03:00.000123Z' })]);
+
+    expect(rowsOf(csv)[1]).toMatch(/^"2026-11-07T18:03:00\.000123Z";/u);
+  });
+
+  it('writes the lines of the mockup with quoted fields, CRLF and UTC instants', () => {
     const csv: string = toAuditCsv([
       entry({}),
       entry({
-        occurredAt: new Date('2026-11-07T11:47:00Z'),
+        occurredAt: '2026-11-07T11:47:00Z',
         category: 'billing',
         action: 'quota.threshold-reached',
         actor: { type: 'system', id: 'billing-service', name: null },
@@ -47,7 +53,7 @@ describe('audit log CSV', () => {
         details: { metric: 'storage', thresholdPercent: 80 },
       }),
       entry({
-        occurredAt: new Date('2026-11-06T16:20:00Z'),
+        occurredAt: '2026-11-06T16:20:00Z',
         category: 'invitations',
         action: 'invitation.issued',
         actor: { type: 'user', id: INES, name: 'Inès Robert' },

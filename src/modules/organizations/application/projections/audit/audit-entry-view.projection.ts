@@ -8,8 +8,11 @@ export interface AuditEntryView {
   /** Id of the entry, a UUID v7. */
   readonly id: string;
 
-  /** When the action was committed. */
-  readonly occurredAt: Date;
+  /**
+   * When the action was committed, UTC ISO 8601 to the microsecond the log stores, without the
+   * trailing zeros of the fraction (`2026-11-07T18:03:00Z`); also the sort key of a cursor.
+   */
+  readonly occurredAt: string;
 
   /** The group of the action. */
   readonly category: string;

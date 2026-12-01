@@ -72,16 +72,18 @@ export const auditEntries = pgTable(
     uniqueIndex('audit_entries_organization_source_event_unique')
       .on(table.organizationId, table.sourceEventId)
       .where(sql`${table.sourceEventId} is not null`),
-    // The forgetting of a deleted account, across organizations (system transaction).
+    // The forgetting of a deleted account, across organizations (system transaction): only the
+    // entries that still carry a name, so an entry leaves the index once forgotten and the
+    // reconciliation of the purge job probes nothing for an account already forgotten.
     index('audit_entries_actor_user_index')
       .on(table.actorId)
-      .where(sql`${table.actorType} = 'user'`),
+      .where(sql`${table.actorType} = 'user' and ${table.actorName} is not null`),
     index('audit_entries_target_user_index')
       .on(table.targetUserId)
-      .where(sql`${table.targetUserId} is not null`),
+      .where(sql`${table.targetLabel} is not null`),
     index('audit_entries_previous_owner_index')
       .on(sql`(${table.details} ->> 'previousOwnerUserId')`)
-      .where(sql`${table.details} ? 'previousOwnerUserId'`),
+      .where(sql`(${table.details} ->> 'previousOwnerName') is not null`),
     check(
       'audit_entries_category_check',
       sql`${table.category} in ('organization', 'members', 'invitations', 'billing')`,

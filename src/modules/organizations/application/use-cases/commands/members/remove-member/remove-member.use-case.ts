@@ -5,6 +5,7 @@ import type { Clock } from '../../../../ports/outbound/time/organizations/clock.
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import { requireManagingMembership } from '../../../../services/members/actor-membership.service.js';
 import type { RemoveMemberInput } from './remove-member.input.js';
+import { holdAuditNames } from '../../../../services/audit/audit-names.service.js';
 import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /**
@@ -77,6 +78,7 @@ export class RemoveMember {
     try {
       await this.unitOfWork.runInRequestOrganization(
         async (store: OrganizationsStore): Promise<void> => {
+          await holdAuditNames(store, input);
           const { member } = await requireManagingMembership(store, input);
           const removed: Member = member.remove(now);
           await store.members.update(removed);

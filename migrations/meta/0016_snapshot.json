@@ -1,5 +1,5 @@
 {
-  "id": "de42c00a-6309-4718-bcd4-c50a55f40f33",
+  "id": "3ed815c5-8021-4064-9a80-19d92864ce8d",
   "prevId": "5d4a7415-ef0e-4908-aee7-f5eb61d117fc",
   "version": "7",
   "dialect": "postgresql",
@@ -203,7 +203,7 @@
             }
           ],
           "isUnique": false,
-          "where": "\"audit_entries\".\"actor_type\" = 'user'",
+          "where": "\"audit_entries\".\"actor_type\" = 'user' and \"audit_entries\".\"actor_name\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -219,7 +219,7 @@
             }
           ],
           "isUnique": false,
-          "where": "\"audit_entries\".\"target_user_id\" is not null",
+          "where": "\"audit_entries\".\"target_label\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -235,7 +235,7 @@
             }
           ],
           "isUnique": false,
-          "where": "\"audit_entries\".\"details\" ? 'previousOwnerUserId'",
+          "where": "(\"audit_entries\".\"details\" ->> 'previousOwnerName') is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}

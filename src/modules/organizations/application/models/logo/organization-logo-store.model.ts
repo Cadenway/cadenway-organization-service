@@ -49,6 +49,9 @@ export interface OrganizationLogoStore {
   /** Appends a terminal reservation decision in this transaction's outbox. */
   appendUploadAbandoned(event: OrganizationLogoUploadAbandoned): Promise<void>;
 
+  /** Holds the directory entries of the accounts an audit entry will name (`AuditRecorder`). */
+  holdAuditNames(userIds: readonly string[]): Promise<void>;
+
   /** Records an entry of the audit log of the organization in this transaction. */
   recordAudit(entry: AuditEntryDraft): Promise<void>;
   // #endregion

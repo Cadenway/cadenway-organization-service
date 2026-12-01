@@ -9,10 +9,13 @@ export interface AuditLogFilters {
   /** The `actor.id` to keep, or `null` for every actor. */
   readonly actorId: string | null;
 
-  /** Keeps the entries that occurred at or after this instant, or `null`. */
-  readonly occurredFrom: Date | null;
+  /**
+   * Keeps the entries that occurred at or after this instant, or `null`: UTC ISO 8601 with six
+   * fractional digits, the microsecond resolution of the log, never rounded through a `Date`.
+   */
+  readonly occurredFrom: string | null;
 
-  /** Keeps the entries that occurred strictly before this instant, or `null`. */
-  readonly occurredTo: Date | null;
+  /** Keeps the entries that occurred strictly before this instant, or `null`, as `occurredFrom`. */
+  readonly occurredTo: string | null;
   // #endregion
 }

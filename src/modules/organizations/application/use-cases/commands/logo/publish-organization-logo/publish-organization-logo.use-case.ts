@@ -24,6 +24,7 @@ export class PublishOrganizationLogo {
   ): Promise<PublishOrganizationLogoOutput> {
     try {
       return await this.work.run(async (store) => {
+        await store.holdAuditNames([input.actorUserId]);
         const logo = await requireAuthorizedLogo(store, input);
         const reservation = await store.lockReservation(
           input.organizationId,

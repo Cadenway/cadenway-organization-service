@@ -170,9 +170,10 @@ function authorOf(entry: AuditEntryView): string {
 /**
  * The CSV file of an export (`exportAuditLogInternal`): UTF-8 with a byte order mark, so that a
  * spreadsheet reads the accents, semicolon-delimited, every field quoted with embedded quotes
- * doubled, CRLF line ends, the header row first even without entries. "Date" is the UTC instant to
- * the second with `Z`. A field starting with `=`, `+`, `-`, `@`, a tab or a carriage return is
- * prefixed with `'`, so a spreadsheet shows it as text rather than running it as a formula.
+ * doubled, CRLF line ends, the header row first even without entries. "Date" is the recorded UTC
+ * instant with `Z`, its fractional seconds included when it has some. A field starting with `=`,
+ * `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`, so a spreadsheet shows it as
+ * text rather than running it as a formula.
  *
  * @param {readonly AuditEntryView[]} entries - The entries, in the order of the list.
  * @returns {string} The file.
@@ -182,13 +183,7 @@ export function toAuditCsv(entries: readonly AuditEntryView[]): string {
     [...HEADERS],
     ...entries.map((entry: AuditEntryView): string[] => {
       const [action, target] = describe(entry);
-      return [
-        entry.occurredAt.toISOString().replace(/\.\d{3}Z$/u, 'Z'),
-        authorOf(entry),
-        action,
-        target,
-        entry.ipAddress ?? NONE,
-      ];
+      return [entry.occurredAt, authorOf(entry), action, target, entry.ipAddress ?? NONE];
     }),
   ];
   return `\uFEFF${stringify(rows, {

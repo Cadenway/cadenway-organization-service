@@ -17,6 +17,7 @@ import type { InvitationView } from '../../../../projections/invitations/invitat
 import { senderNameOf } from '../../../../services/invitations/sender-name.service.js';
 import { requireActorMembership } from '../../../../services/members/actor-membership.service.js';
 import type { ResendInvitationInput } from './resend-invitation.input.js';
+import { holdAuditNames } from '../../../../services/audit/audit-names.service.js';
 import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /**
@@ -98,6 +99,7 @@ export class ResendInvitation {
     try {
       return await this.unitOfWork.runInRequestOrganization(
         async (store: OrganizationsStore): Promise<InvitationView> => {
+          await holdAuditNames(store, input);
           const actor: Member = await requireActorMembership(
             store,
             input.organizationId,

@@ -29,7 +29,7 @@ ALTER TABLE "audit_entries" ADD CONSTRAINT "audit_entries_organization_id_organi
 CREATE INDEX "audit_entries_organization_occurred_index" ON "audit_entries" USING btree ("organization_id","occurred_at","id");--> statement-breakpoint
 CREATE INDEX "audit_entries_organization_actor_index" ON "audit_entries" USING btree ("organization_id","actor_id","occurred_at","id");--> statement-breakpoint
 CREATE UNIQUE INDEX "audit_entries_organization_source_event_unique" ON "audit_entries" USING btree ("organization_id","source_event_id") WHERE "audit_entries"."source_event_id" is not null;--> statement-breakpoint
-CREATE INDEX "audit_entries_actor_user_index" ON "audit_entries" USING btree ("actor_id") WHERE "audit_entries"."actor_type" = 'user';--> statement-breakpoint
-CREATE INDEX "audit_entries_target_user_index" ON "audit_entries" USING btree ("target_user_id") WHERE "audit_entries"."target_user_id" is not null;--> statement-breakpoint
-CREATE INDEX "audit_entries_previous_owner_index" ON "audit_entries" USING btree (("details" ->> 'previousOwnerUserId')) WHERE "audit_entries"."details" ? 'previousOwnerUserId';--> statement-breakpoint
+CREATE INDEX "audit_entries_actor_user_index" ON "audit_entries" USING btree ("actor_id") WHERE "audit_entries"."actor_type" = 'user' and "audit_entries"."actor_name" is not null;--> statement-breakpoint
+CREATE INDEX "audit_entries_target_user_index" ON "audit_entries" USING btree ("target_user_id") WHERE "audit_entries"."target_label" is not null;--> statement-breakpoint
+CREATE INDEX "audit_entries_previous_owner_index" ON "audit_entries" USING btree (("details" ->> 'previousOwnerUserId')) WHERE ("audit_entries"."details" ->> 'previousOwnerName') is not null;--> statement-breakpoint
 CREATE POLICY "audit_entries_organization_isolation" ON "audit_entries" AS PERMISSIVE FOR ALL TO public USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on') WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on');

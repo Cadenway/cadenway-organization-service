@@ -1,5 +1,5 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { and, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
 import type { AuditLogFilters } from '../../../../../application/models/audit/audit-log-filters.model.js';
@@ -16,10 +16,7 @@ interface AuditEntryRow {
   /** `id`. */
   readonly id: string;
 
-  /** `occurred_at`. */
-  readonly occurredAt: Date;
-
-  /** `occurred_at` in UTC with its microseconds. */
+  /** `occurred_at` in UTC with its six fractional digits. */
   readonly occurredKey: string;
 
   /** `category`. */
@@ -62,6 +59,17 @@ interface AuditEntryRow {
 const OCCURRED_KEY: SQL<string> = sql<string>`to_char(${auditEntries.occurredAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 /**
+ * The instant of an entry as the contract answers it: UTC, to the microsecond, without the
+ * trailing zeros of its fraction (`2026-11-07T18:03:00Z`, `2026-11-07T18:03:00.25Z`).
+ *
+ * @param {string} key - The stored instant with six fractional digits.
+ * @returns {string} The instant.
+ */
+export function toOccurredAt(key: string): string {
+  return key.replace(/(\.\d*?)0+Z$/u, '$1Z').replace(/\.Z$/u, 'Z');
+}
+
+/**
  * Maps a row to the entry the contract answers.
  *
  * @param {AuditEntryRow} row - The row.
@@ -70,7 +78,7 @@ const OCCURRED_KEY: SQL<string> = sql<string>`to_char(${auditEntries.occurredAt}
 function toView(row: AuditEntryRow): AuditEntryView {
   return {
     id: row.id,
-    occurredAt: row.occurredAt,
+    occurredAt: toOccurredAt(row.occurredKey),
     category: row.category,
     action: row.action,
     actor: { type: row.actorType, id: row.actorId, name: row.actorName },
@@ -117,7 +125,6 @@ export class DrizzleAuditLogRepository implements AuditLogRepository {
     const rows: AuditEntryRow[] = await this.db
       .select({
         id: auditEntries.id,
-        occurredAt: auditEntries.occurredAt,
         occurredKey: OCCURRED_KEY,
         category: auditEntries.category,
         action: auditEntries.action,
@@ -141,8 +148,10 @@ export class DrizzleAuditLogRepository implements AuditLogRepository {
           filters.actorId === null ? undefined : eq(auditEntries.actorId, filters.actorId),
           filters.occurredFrom === null
             ? undefined
-            : gte(auditEntries.occurredAt, filters.occurredFrom),
-          filters.occurredTo === null ? undefined : lt(auditEntries.occurredAt, filters.occurredTo),
+            : sql`${auditEntries.occurredAt} >= ${filters.occurredFrom}::timestamptz`,
+          filters.occurredTo === null
+            ? undefined
+            : sql`${auditEntries.occurredAt} < ${filters.occurredTo}::timestamptz`,
           after === null
             ? undefined
             : sql`(${auditEntries.occurredAt}, ${auditEntries.id}) < (${after.key}::timestamptz, ${after.id}::uuid)`,

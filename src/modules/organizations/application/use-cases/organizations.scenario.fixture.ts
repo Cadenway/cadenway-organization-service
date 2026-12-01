@@ -110,5 +110,6 @@ export async function atelierNord(): Promise<AtelierNord> {
   );
   store.tables.events = [];
   store.tables.audit = [];
+  store.tables.heldNames = [];
   return { store, clock, organizationId, memberIds };
 }

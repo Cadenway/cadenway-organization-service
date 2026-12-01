@@ -2,15 +2,16 @@ import { ExportAuditLogInternalQueryParams } from '@cadenway/contracts/validator
 import { zodDto } from '@cadenway/nest-common';
 import { z } from 'zod';
 
-import { listParameter } from '../../../validation/queries/query-parameter.validation.js';
+import { auditCategoryParameter } from '../../../validation/audit/audit-category.validation.js';
 
 /**
  * The query of `GET /internal/v1/audit-log/export` (`exportAuditLogInternal`): the generated
- * validator, with `category` split on its commas (`style: form`, `explode: false`).
+ * validator, with `category` split on its commas (`style: form`, `explode: false`) and each category
+ * allowed once.
  */
 export class ExportAuditLogQuery extends zodDto(
   z.object({
     ...ExportAuditLogInternalQueryParams.shape,
-    category: listParameter(ExportAuditLogInternalQueryParams.shape.category),
+    category: auditCategoryParameter(ExportAuditLogInternalQueryParams.shape.category),
   }),
 ) {}

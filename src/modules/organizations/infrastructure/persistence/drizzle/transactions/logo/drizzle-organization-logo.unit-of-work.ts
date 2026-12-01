@@ -43,6 +43,7 @@ export class DrizzleOrganizationLogoUnitOfWork implements OrganizationLogoUnitOf
         saveLogo: repository.saveLogo.bind(repository),
         appendLogoChanged: outbox.appendLogoChanged.bind(outbox),
         appendUploadAbandoned: outbox.appendUploadAbandoned.bind(outbox),
+        holdAuditNames: audit.holdNames.bind(audit),
         recordAudit: audit.record.bind(audit),
       });
       return { result, appended };

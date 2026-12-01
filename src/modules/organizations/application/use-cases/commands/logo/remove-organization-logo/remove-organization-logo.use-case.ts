@@ -17,6 +17,7 @@ export class RemoveOrganizationLogo {
   public async execute(input: RemoveOrganizationLogoInput): Promise<RemoveOrganizationLogoOutput> {
     try {
       return await this.work.run(async (store) => {
+        await store.holdAuditNames([input.actorUserId]);
         const logo = await requireAuthorizedLogo(store, input);
         const result = logo.remove(input.actorUserId, input.expectedVersion);
         await store.saveLogo(result.logo);

@@ -1,47 +1,72 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { AuditRetentionRule } from '../../../../models/audit/audit-retention-rule.model.js';
+import type { ExpiredAuditEntries } from '../../../../ports/outbound/persistence/audit/expired-audit-entries.port.js';
 import {
   AUDIT_PURGE_BATCH,
   AUDIT_PURGE_MAX_BATCHES,
+  AUDIT_PURGE_ORGANIZATIONS,
   PurgeExpiredAuditEntries,
 } from './purge-expired-audit-entries.use-case.js';
 
-describe('PurgeExpiredAuditEntries', () => {
-  it('deletes in bounded batches with the retention of the plans until a batch is not full', async () => {
-    const deleteBatch = vi
-      .fn<(rule: AuditRetentionRule, limit: number) => Promise<number>>()
-      .mockResolvedValueOnce(AUDIT_PURGE_BATCH)
-      .mockResolvedValueOnce(12);
+const RULE = { standardDays: 90, extendedPlan: 'enterprise', extendedDays: 730 };
 
-    const deleted = await new PurgeExpiredAuditEntries({ deleteBatch }).execute(
+/** A port whose due organizations and deletions the spec chooses, with its mocks. */
+function port(organizations: readonly string[], deletions: (organizationId: string) => number) {
+  const listDueOrganizations = vi.fn(() => Promise.resolve(organizations));
+  const deleteExpiredOf = vi.fn((organizationId: string) =>
+    Promise.resolve(deletions(organizationId)),
+  );
+  const expired: ExpiredAuditEntries = {
+    listDueOrganizations,
+    deleteExpiredOf,
+    forgetDeletedAccounts: () => Promise.resolve(0),
+  };
+  return { expired, listDueOrganizations, deleteExpiredOf };
+}
+
+describe('PurgeExpiredAuditEntries', () => {
+  it('deletes the expired entries of each due organization in bounded batches', async () => {
+    let atelierBatches = 0;
+    const { expired, listDueOrganizations, deleteExpiredOf } = port(
+      ['atelier', 'lumen'],
+      (organizationId) => {
+        if (organizationId === 'lumen') return 3;
+        atelierBatches += 1;
+        return atelierBatches === 1 ? AUDIT_PURGE_BATCH : 12;
+      },
+    );
+
+    const deleted = await new PurgeExpiredAuditEntries(expired).execute(
       new AbortController().signal,
     );
 
-    expect(deleted).toBe(AUDIT_PURGE_BATCH + 12);
-    expect(deleteBatch).toHaveBeenCalledTimes(2);
-    expect(deleteBatch).toHaveBeenCalledWith(
-      { standardDays: 90, extendedPlan: 'enterprise', extendedDays: 730 },
-      AUDIT_PURGE_BATCH,
-    );
+    expect(deleted).toBe(AUDIT_PURGE_BATCH + 12 + 3);
+    expect(listDueOrganizations).toHaveBeenCalledWith(RULE, AUDIT_PURGE_ORGANIZATIONS);
+    expect(deleteExpiredOf.mock.calls).toEqual([
+      ['atelier', RULE, AUDIT_PURGE_BATCH],
+      ['atelier', RULE, AUDIT_PURGE_BATCH],
+      ['lumen', RULE, AUDIT_PURGE_BATCH],
+    ]);
   });
 
   it('stops after its last batch and leaves the backlog to the next run', async () => {
-    const deleteBatch = vi.fn(() => Promise.resolve(AUDIT_PURGE_BATCH));
+    const { expired, deleteExpiredOf } = port(['atelier', 'lumen'], () => AUDIT_PURGE_BATCH);
 
-    await new PurgeExpiredAuditEntries({ deleteBatch }).execute(new AbortController().signal);
+    await new PurgeExpiredAuditEntries(expired).execute(new AbortController().signal);
 
-    expect(deleteBatch).toHaveBeenCalledTimes(AUDIT_PURGE_MAX_BATCHES);
+    expect(deleteExpiredOf).toHaveBeenCalledTimes(AUDIT_PURGE_MAX_BATCHES);
   });
 
-  it('starts no batch once the job is aborted', async () => {
-    const deleteBatch = vi.fn(() => Promise.resolve(AUDIT_PURGE_BATCH));
+  it('starts no transaction once the job is aborted', async () => {
+    const { expired, listDueOrganizations, deleteExpiredOf } = port(
+      ['atelier'],
+      () => AUDIT_PURGE_BATCH,
+    );
     const abort = new AbortController();
     abort.abort();
 
-    await expect(
-      new PurgeExpiredAuditEntries({ deleteBatch }).execute(abort.signal),
-    ).rejects.toThrow();
-    expect(deleteBatch).not.toHaveBeenCalled();
+    await expect(new PurgeExpiredAuditEntries(expired).execute(abort.signal)).rejects.toThrow();
+    expect(listDueOrganizations).not.toHaveBeenCalled();
+    expect(deleteExpiredOf).not.toHaveBeenCalled();
   });
 });

@@ -461,10 +461,14 @@ of the entries of the organization of the token, `occurredAt` descending then `i
 (`403 organization.role-forbidden` for a member or a guest, `404 organization.not-found` for a
 non-member). The filters `category` (comma-separated), `actorId`, `occurredFrom` (inclusive) and
 `occurredTo` (exclusive) combine; `occurredFrom` later than `occurredTo` answers
-`400 request.invalid`. The cursor is the kit's cursor, bound to the filters (categories sorted and
-deduplicated, instants normalized): sent with other filters it answers `400 request.invalid`. Its
-key is the stored instant with its microseconds, so entries of one millisecond never skip or repeat
-across pages. Only the entries the retention of the current plan keeps are listed, even before the
+`400 request.invalid`, as does a category given twice (`uniqueItems` of the contract, which the
+generated validator does not check). The period bounds are read to the microsecond the log stores
+(`toExactInstant`), never rounded through a `Date`: the range check, the cursor binding and the SQL
+all use the same canonical UTC instant with six fractional digits. The cursor is the kit's cursor,
+bound to the filters (categories sorted, instants canonical): sent with other filters it answers
+`400 request.invalid`. Its key is the stored instant with its microseconds, so entries of one
+millisecond never skip or repeat across pages. `occurredAt` answers the stored instant to the
+microsecond, without the trailing zeros of its fraction (`2026-11-07T18:03:00Z`). Only the entries the retention of the current plan keeps are listed, even before the
 purge deletes the older ones. The actor's role, the plan and the page come from one tenant
 `REPEATABLE READ READ ONLY` snapshot.
 
@@ -474,8 +478,8 @@ same order and snapshot, 10,001 at most: more than 10,000 answer
 built in memory (at most 10,000 rows) and written at once with `end`, so neither the kit's
 `EtagInterceptor` nor Express adds an `ETag`: `text/csv; charset=utf-8`, a UTF-8 byte order mark,
 semicolons, every field quoted with embedded quotes doubled, CRLF line ends, the header row of the
-mockup ("Date", "Auteur", "Action", "Cible", "Adresse IP") even without entries. "Date" is the UTC
-instant to the second with `Z`; "Auteur" the recorded name, "Cadenway" for the system, « Ancien
+mockup ("Date", "Auteur", "Action", "Cible", "Adresse IP") even without entries. "Date" is the recorded
+UTC instant with `Z`, its fractional seconds included, as `occurredAt` answers it; "Auteur" the recorded name, "Cadenway" for the system, « Ancien
 membre » once the account is deleted; "Action" and "Cible" the French labels of
 `presentation/http/mappers/audit/audit-csv.mapper.ts` ("a changé le rôle de Inès Robert",
 "Membre → Administrateur"), an unknown later action showing its code; "Adresse IP" the address or
@@ -502,9 +506,16 @@ event when it has one:
 
 The recorder reads the actor's name and a member target's name from the user directory and an
 organization's name from the organization, in the transaction, so they are the names the action
-committed with (`null` for an account deleted or never synchronized); it fills
-`details.previousOwnerName` from `details.previousOwnerUserId` the same way, for the transfer of
-ownership to come. A replayed keyed batch, a role kept, a patch that moves nothing and a second
+committed with (`null` for an account deleted, `deleted` checked as well, or never
+synchronized); it fills `details.previousOwnerName` from `details.previousOwnerUserId` the same
+way, for the transfer of ownership to come. **Each name is read under a share lock on the directory
+entry of its account**, held until the commit, and every audited use case takes those locks first,
+before any other (`AuditRecorder.holdNames`: its actor and the account of the membership it acts on,
+in account id order; the creation and the acceptance already start by holding the actor's entry).
+`RemoveDeletedUser` locks the same entry for update before it touches the memberships, so the two
+always run one after the other, in one lock order: a deletion that commits first leaves no name to
+read, and one that comes second waits for the action and its forgetting sees the entry
+(`tests/audit-log.int-spec.ts` interleaves both orders). A replayed keyed batch, a role kept, a patch that moves nothing and a second
 revocation record nothing. The invitation link and the transfer of ownership, later phases, record
 their actions through the same port.
 
@@ -518,23 +529,42 @@ entries and the facts of billing-service never carry one.
 
 The system schedule `organization.purge-audit-entries` runs every hour at minute 17 in UTC
 (`PurgeExpiredAuditEntries`, queue declared in `src/config/job-queues.ts` and provisioned by the
-migrator). Each run deletes, one system transaction per batch, at most 1,000 entries older than the
-retention of their organization's current plan, at most 20 batches, until a batch deletes fewer.
-One statement per batch walks the organizations, reads each plan from
-`organization_seat_entitlements` (Free without a row), probes the oldest entries of each on the
-organization index, so an organization whose entries are all kept costs one index probe, and
-deletes the chosen ones by primary key; the instant is the database's `statement_timestamp()`. A
+migrator). Each run first reads, in one read-only statement, at most 100 organizations **whose plan is
+confirmed** (a row of `organization_seat_entitlements`) and that hold an entry older than the
+retention of that plan (one index probe each on the organization index). Then, for each, one system
+transaction per batch takes the seat admission lock `ApplySeatEntitlement` holds while it applies a
+Billing snapshot (`pg_advisory_xact_lock` of `organization-seat-admission:<id>`), reads the plan
+again under it, and deletes at most 1,000 of the oldest expired entries by primary key, until a
+batch deletes fewer, at most 50 batches a run: a change of plan committed meanwhile is honored, and
+one being applied waits for the batch. The instant is the database's `statement_timestamp()`. A
 change of plan applies to the entries already kept: an organization leaving `enterprise` loses its
-entries older than 90 days at the next run. A failed run is retried by its queue (the defaults of
+entries older than 90 days at the next run.
+
+**An organization without a confirmed plan is never purged**: no row of the projection means the
+plan is unknown (the projection is off, or Billing never sent a snapshot: an organization that
+never changed plan has none, its Free being the legacy version 0), and deleting at 90 days would
+irreversibly lose the history of an `enterprise` organization. Its entries are kept until the
+projection records its plan. The list still answers the 90 days of Free for it, as the rest of the
+service shows its plan, so older kept entries stay hidden until the plan says otherwise.
+
+The same run then reconciles the log with the tombstones of the user directory
+(`ForgetDeletedAccounts`): it clears the names that accounts the directory holds as deleted still
+carry, as actor, as the account of a member target or as previous owner, in system transactions of
+at most 1,000 entries, at most 10 a run. It catches what `RemoveDeletedUser` could not: a deletion
+applied by a release without the audit log during a rollout or a rollback, and the entries such a
+release recorded afterwards. Each run walks the deleted entries of the directory (one scan of it)
+and probes, for each, the three partial indexes of the entries that still carry a name, which
+forgotten entries leave; revisit if the tombstones grow large. A failed run is retried by its queue (the defaults of
 `@cadenway/nest-jobs`) and the next hour continues; deleting expired entries again is harmless. An
 exhausted run goes to the dead-letter queue: an operator checks its error, fixes the cause, and the
 next tick drains the backlog.
 
 **The plan comes from the Billing seat projection**, the one source of the plan in this service
 (`organization_seat_entitlements`, written by `organization-service__project-seat-entitlement`,
-see Billing seat entitlement). While `ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED` is off, every
-organization reads Free, and an `enterprise` organization would keep 90 days only: enable it before
-the first entries of this release turn 90 days old (the log holds nothing from before the release).
+see Billing seat entitlement). While `ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED` is off, no
+organization has a confirmed plan and nothing is purged: the log only grows. Recording the Free
+baseline of the organizations that never changed plan (for example through the signed
+`getBillingEntitlementInternal` read) is an open rollout step.
 
 ## Events emitted
 
@@ -627,9 +657,10 @@ Ops protects the stream between the Organization exporter and the Task importer.
   the actor, `target.label` where it is the account of a member target and
   `details.previousOwnerName` where it is `details.previousOwnerUserId`, keeping the ids (one
   `update` over the three partial indexes of `audit_entries`). A deletion applied again changes
-  nothing. Residual: an action of the account itself that read its name before the deletion
-  committed and commits after it keeps that name; identity-service revokes the sessions and tokens
-  of the account before it publishes the event, so no such action is expected.
+  nothing. An action that names the account holds its directory entry in share mode from the start
+  of its transaction (see Audit log, Recording), so it either commits before the deletion locks the
+  entry, and the forgetting sees its entry, or reads no name after it. What a release without the
+  audit log left named is reconciled by the hourly job (see Audit log purge).
 - The entry is locked (`select … for update` after an `insert … on conflict do nothing`), so two
   events of one account apply one after the other. The acceptance of an invitation and the
   creation of an organization hold the entry of their actor in share mode (`select … for share`)
@@ -1030,8 +1061,11 @@ with the kit's transaction runners:
 - Audit log: every entry of an action is written in the transaction of that action, its tenant
   transaction or the system transaction of the creation and of a deleted account; the list and the
   export read in a tenant `REPEATABLE READ READ ONLY` transaction; a fact of billing-service in the
-  tenant transaction of its delivery; the purge in system transactions of one bounded `delete`
-  each, another bounded exception of decision 9, filtered on the retention of each organization.
+  tenant transaction of its delivery; the purge in system transactions, another bounded exception
+  of decision 9: one read-only statement for the due organizations, then, per organization, the
+  seat admission lock and one bounded `delete` filtered on the retention of its plan read under it;
+  the reconciliation of deleted accounts in system transactions of one bounded `update` each. Every
+  audited use case holds the directory entries of the accounts it names first, in share mode.
 
 Any failure rolls back the business rows, the audit entries and the outbox rows together
 (`tests/organizations.int-spec.ts` proves it on the creation).
@@ -1249,6 +1283,14 @@ Any failure rolls back the business rows, the audit entries and the outbox rows 
     `occurredAt`;
   - the creation records `member.joined` for its owner and `invitation.issued` for each address it
     invites, as it publishes those events, besides `organization.created`;
+  - the purge deletes only for a plan the Billing projection confirms, under the seat admission
+    lock, and keeps every entry of an organization without one: a lost history cannot be restored,
+    while a log that grows until the plan is known costs only storage;
+  - every audited use case holds the directory entries of the accounts it names before any other
+    lock, the order the deletion of an account takes, rather than reading the names without a lock,
+    which let an action overlapping a deletion record a name after its forgetting;
+  - the period bounds and `occurredAt` keep the microseconds of `timestamptz`, and the CSV the
+    fractional seconds of the recorded instant;
   - the CSV carries a UTF-8 byte order mark, as the export of the mockup does, so that a
     spreadsheet reads the accents; the contract names UTF-8 without saying either way;
   - the roles of the CSV are the labels of the web application ("Administrateur"): the mockup's

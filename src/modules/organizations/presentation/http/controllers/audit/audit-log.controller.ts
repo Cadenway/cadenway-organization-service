@@ -16,6 +16,8 @@ import { toAuditCsv, toAuditCsvDisposition } from '../../mappers/audit/audit-csv
 import { toAuditEntryResponse } from '../../mappers/audit/audit-entry-response.mapper.js';
 import { toActorUserId, toOrganizationId } from '../../mappers/context/request-context.mapper.js';
 import { isInstant, toNextCursor, toPagePosition } from '../../mappers/pagination/cursor.mapper.js';
+import { toExactInstant } from '../../validation/audit/audit-instant.validation.js';
+import type { ExactInstant } from '../../validation/audit/audit-instant.validation.js';
 
 /** The filters of a request, as the query validator gives them. */
 interface AuditLogQueryFilters {
@@ -36,18 +38,20 @@ interface AuditLogQueryFilters {
 
 /**
  * The filters of a request, with the categories sorted so that a cursor is bound to the filters
- * whatever their order. `occurredFrom` later than `occurredTo` answers `400 request.invalid`.
+ * whatever their order (the query validator refuses a repeated one), and the period bounds kept to
+ * the microsecond the log stores, never rounded through a `Date`, from the range check to the SQL
+ * and the cursor. `occurredFrom` later than `occurredTo` answers `400 request.invalid`.
  *
  * @param {AuditLogQueryFilters} query - The validated query.
  * @returns {AuditLogFilters} The filters.
  * @throws {ProblemException} `400 request.invalid` for an inverted period.
  */
 function toFilters(query: AuditLogQueryFilters): AuditLogFilters {
-  const occurredFrom: Date | null =
-    query.occurredFrom === undefined ? null : new Date(query.occurredFrom);
-  const occurredTo: Date | null =
-    query.occurredTo === undefined ? null : new Date(query.occurredTo);
-  if (occurredFrom !== null && occurredTo !== null && occurredFrom > occurredTo) {
+  const occurredFrom: ExactInstant | null =
+    query.occurredFrom === undefined ? null : toExactInstant(query.occurredFrom);
+  const occurredTo: ExactInstant | null =
+    query.occurredTo === undefined ? null : toExactInstant(query.occurredTo);
+  if (occurredFrom !== null && occurredTo !== null && occurredFrom.micros > occurredTo.micros) {
     throw new ProblemException({
       status: 400,
       code: 'request.invalid',
@@ -68,12 +72,12 @@ function toFilters(query: AuditLogQueryFilters): AuditLogFilters {
     categories:
       query.category === undefined
         ? null
-        : [...new Set(query.category)].toSorted((left: string, right: string): number =>
+        : query.category.toSorted((left: string, right: string): number =>
             left.localeCompare(right),
           ),
     actorId: query.actorId ?? null,
-    occurredFrom,
-    occurredTo,
+    occurredFrom: occurredFrom?.iso ?? null,
+    occurredTo: occurredTo?.iso ?? null,
   };
 }
 
@@ -108,8 +112,8 @@ export class AuditLogController {
     const binding: Readonly<Record<string, unknown>> = {
       category: filters.categories,
       actorId: filters.actorId,
-      occurredFrom: filters.occurredFrom?.toISOString() ?? null,
-      occurredTo: filters.occurredTo?.toISOString() ?? null,
+      occurredFrom: filters.occurredFrom,
+      occurredTo: filters.occurredTo,
     };
     const after: PagePosition | null = toPagePosition(query.cursor, binding, isInstant);
     const output: ListAuditLogOutput = await answerRefusals(() =>

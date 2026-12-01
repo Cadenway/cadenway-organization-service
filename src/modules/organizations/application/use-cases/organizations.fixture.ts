@@ -145,6 +145,9 @@ interface Tables {
 
   /** The deleted accounts the audit log was asked to forget, in order. */
   forgottenAccounts: string[];
+
+  /** The accounts each transaction held the directory entries of for its audit entries. */
+  heldNames: string[][];
   // #endregion
 }
 
@@ -191,6 +194,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
     events: [],
     audit: [],
     forgottenAccounts: [],
+    heldNames: [],
   };
 
   /** The clock of the fake database, which the replay records are written and read on. */
@@ -336,6 +340,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
       events: [...this.tables.events],
       audit: [...this.tables.audit],
       forgottenAccounts: [...this.tables.forgottenAccounts],
+      heldNames: [...this.tables.heldNames],
     };
     this.onCheckout?.();
     const result: TResult = await work(this.storeOf(tables));
@@ -984,6 +989,10 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
         },
       },
       audit: {
+        holdNames: (userIds: readonly string[]): Promise<void> => {
+          tables.heldNames.push([...userIds]);
+          return Promise.resolve();
+        },
         record: (entry: AuditEntryDraft): Promise<void> => {
           tables.audit.push(entry);
           return Promise.resolve();

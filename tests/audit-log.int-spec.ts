@@ -17,6 +17,7 @@ import request from 'supertest';
 import type { Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { ForgetDeletedAccounts } from '../src/modules/organizations/application/use-cases/commands/audit/forget-deleted-accounts/forget-deleted-accounts.use-case.js';
 import { PurgeExpiredAuditEntries } from '../src/modules/organizations/application/use-cases/commands/audit/purge-expired-audit-entries/purge-expired-audit-entries.use-case.js';
 import { newId, ServiceStack } from './support/service-stack.js';
 
@@ -44,6 +45,7 @@ const ines: Person = { id: newId(), name: 'Inès Robert', email: 'ines.robert@at
 const hugo: Person = { id: newId(), name: 'Hugo Dubois', email: 'hugo.dubois@ateliernord.fr' };
 const lea: Person = { id: newId(), name: 'Léa Petit', email: 'lea.petit@ateliernord.fr' };
 const nadia: Person = { id: newId(), name: 'Nadia Garnier', email: 'nadia@cabinet-garnier.fr' };
+const theo: Person = { id: newId(), name: 'Théo Bernard', email: 'theo.bernard@ateliernord.fr' };
 
 /** A stored entry, for the seeding of the log. */
 interface SeededEntry {
@@ -78,6 +80,7 @@ describe('audit log', () => {
   const lumen: string = newId();
   const enterprise: string = newId();
   const ouest: string = newId();
+  const equipe: string = newId();
   const memberIds: Map<string, string> = new Map<string, string>();
 
   /** Adds an organization owned by Camille, without going through the creation. */
@@ -169,12 +172,13 @@ describe('audit log', () => {
       `insert into directory_users (user_id, name, name_key, email, email_verified)
        select (p->>'id')::uuid, p->>'name', lower(p->>'name'), p->>'email', true
        from jsonb_array_elements($1::jsonb) as p`,
-      [JSON.stringify([camille, ines, hugo, lea, nadia])],
+      [JSON.stringify([camille, ines, hugo, lea, nadia, theo])],
     );
     await addOrganization(atelierSud, 'Atelier Sud', 'atelier-sud');
     await addOrganization(lumen, 'Coopérative Lumen', 'cooperative-lumen');
     await addOrganization(enterprise, 'Atelier Grand Compte', 'atelier-grand-compte');
     await addOrganization(ouest, 'Atelier Ouest', 'atelier-ouest');
+    await addOrganization(equipe, 'Atelier Équipe', 'atelier-equipe');
     vi.stubEnv('AUDIT_LOG_BILLING_EVENTS_ENABLED', 'true');
     app = await stack.startApplication();
 
@@ -189,6 +193,7 @@ describe('audit log', () => {
     await addMember(atelierNord, hugo, 'member');
     await addMember(atelierNord, lea, 'member');
     await addMember(atelierNord, nadia, 'guest');
+    await addMember(atelierNord, theo, 'admin');
   });
 
   afterAll(async () => {
@@ -479,6 +484,85 @@ describe('audit log', () => {
       expect((await list(camille, atelierSud, { category: 'security' })).status).toBe(400);
     });
 
+    it('keeps sub-millisecond bounds and instants in the filters, the cursor and the export', async () => {
+      const micro = newId();
+      await addOrganization(micro, 'Atelier Micro', 'atelier-micro');
+      const second = new Date(Math.floor(now / 1000) * 1000 - 86_400_000)
+        .toISOString()
+        .slice(0, 19);
+      const instant = (micros: string): string => `${second}.${micros}Z`;
+      for (const micros of ['000100', '000200', '000300']) {
+        await seed(micro, {
+          occurredAt: instant(micros),
+          category: 'members',
+          action: 'member.joined',
+          actorId: camille.id,
+          actorName: 'Camille Martin',
+          details: { role: 'member' },
+        });
+      }
+      const times = (response: Response): string[] =>
+        (response.body as AuditEntryPage).items.map((item) => item.occurredAt);
+
+      // A bound rounded to the millisecond would let in the entry of 100 microseconds.
+      const bounded = await list(camille, micro, {
+        occurredFrom: instant('000200'),
+        occurredTo: instant('000300'),
+      });
+      expect(bounded.status).toBe(200);
+      conforms(bounded);
+      expect(times(bounded)).toEqual([instant('0002')]);
+      const inverted = await list(camille, micro, {
+        occurredFrom: instant('000201'),
+        occurredTo: instant('000200'),
+      });
+      expect(inverted.status).toBe(400);
+      expect(inverted.body).toMatchObject({ code: 'request.invalid' });
+
+      // A cursor of the same millisecond resumes at the next microsecond, nothing skipped or repeated.
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = await list(camille, micro, {
+          limit: 1,
+          occurredFrom: instant('000100'),
+          ...(cursor === null ? {} : { cursor }),
+        });
+        expect(page.status).toBe(200);
+        seen.push(...times(page));
+        cursor = (page.body as AuditEntryPage).nextCursor;
+      } while (cursor !== null);
+      expect(seen).toEqual([instant('0003'), instant('0002'), instant('0001')]);
+
+      const exported = await request(app.getHttpServer())
+        .get('/internal/v1/audit-log/export')
+        .query({ occurredFrom: instant('000200') })
+        .set('Authorization', await stack.bearer(camille.id, micro));
+      expect(exported.status).toBe(200);
+      expect(
+        exported.text
+          .split('\r\n')
+          .slice(1, 3)
+          .map((line) => line.split(';')[0]),
+      ).toEqual([`"${instant('0003')}"`, `"${instant('0002')}"`]);
+      const invertedExport = await request(app.getHttpServer())
+        .get('/internal/v1/audit-log/export')
+        .query({ occurredFrom: instant('000201'), occurredTo: instant('000200') })
+        .set('Authorization', await stack.bearer(camille.id, micro));
+      expect(invertedExport.status).toBe(400);
+    });
+
+    it('refuses a category given twice in the list and the export', async () => {
+      const listed = await list(camille, atelierSud, { category: 'members,members' });
+      expect(listed.status).toBe(400);
+      expect(listed.body).toMatchObject({ code: 'request.invalid' });
+      const exported = await request(app.getHttpServer())
+        .get('/internal/v1/audit-log/export')
+        .query({ category: 'billing,billing' })
+        .set('Authorization', await stack.bearer(camille.id, atelierSud));
+      expect(exported.status).toBe(400);
+    });
+
     it('lets the application role read and write the log of its organization only', async () => {
       const pool = new pg.Pool({
         connectionString: (process.env.MIGRATION_DATABASE_URL ?? '').replaceAll(
@@ -526,7 +610,7 @@ describe('audit log', () => {
       expect(lines[0]).toBe('"Date";"Auteur";"Action";"Cible";"Adresse IP"');
       expect(lines.slice(1, 4)).toEqual([
         expect.stringMatching(
-          /^"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ";"Cadenway";"a envoyé une alerte de quota";"Stockage à 80 %";"—"$/u,
+          /^"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z";"Cadenway";"a envoyé une alerte de quota";"Stockage à 80 %";"—"$/u,
         ),
         expect.stringMatching(
           /;"'=SUM\(1\+1\)";"a modifié le profil de l’organisation";"Nom";"192\.0\.2\.14"$/u,
@@ -610,12 +694,7 @@ describe('audit log', () => {
       }
     });
   });
-  it('purges the entries past the retention of each plan, enterprise keeping two years', async () => {
-    await stack.system(
-      `insert into organization_seat_entitlements (organization_id, plan, seat_limit, version)
-       values ($1, 'enterprise', 50, 1)`,
-      [enterprise],
-    );
+  describe('purge', () => {
     const at = (days: number): string => new Date(Date.now() - days * 86_400_000).toISOString();
     const entry = (days: number): SeededEntry => ({
       occurredAt: at(days),
@@ -624,25 +703,91 @@ describe('audit log', () => {
       actorId: camille.id,
       actorName: 'Camille Martin',
     });
-    const freeOld = await seed(lumen, entry(91));
-    const freeKept = await seed(lumen, entry(89));
-    const enterpriseKept = await seed(enterprise, entry(400));
-    const enterpriseOld = await seed(enterprise, entry(731));
+    const entitle = (organizationId: string, plan: string): Promise<unknown[]> =>
+      stack.system(
+        `insert into organization_seat_entitlements (organization_id, plan, seat_limit, version)
+         values ($1, $2, 50, 1)`,
+        [organizationId, plan],
+      );
+    const remaining = async (ids: readonly string[]): Promise<string[]> =>
+      (
+        await stack.system<{ id: string }>(
+          'select id from audit_entries where id = any($1::uuid[])',
+          [ids],
+        )
+      )
+        .map((row) => row.id)
+        .toSorted();
 
-    const deleted = await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
+    it('purges by the confirmed plan only, enterprise keeping two years, unknown plans everything', async () => {
+      await entitle(enterprise, 'enterprise');
+      await entitle(equipe, 'team');
+      // Coopérative Lumen has no Billing projection: its plan is unknown and it keeps everything.
+      const unknownOld = await seed(lumen, entry(91));
+      const unknownOlder = await seed(lumen, entry(800));
+      const teamOld = await seed(equipe, entry(91));
+      const teamKept = await seed(equipe, entry(89));
+      const enterpriseKept = await seed(enterprise, entry(400));
+      const enterpriseOld = await seed(enterprise, entry(731));
 
-    expect(deleted).toBeGreaterThanOrEqual(2);
-    const left = await stack.system<{ id: string }>(
-      'select id from audit_entries where id = any($1::uuid[])',
-      [[freeOld, freeKept, enterpriseKept, enterpriseOld]],
-    );
-    expect(left.map((row) => row.id).toSorted()).toEqual([freeKept, enterpriseKept].toSorted());
-    const page = await list(camille, enterprise);
-    expect((page.body as AuditEntryPage).retentionDays).toBe(730);
-    expect((page.body as AuditEntryPage).items.map((item) => item.id)).toContain(enterpriseKept);
-    expect(await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal)).toBe(0);
+      const deleted = await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
+
+      expect(deleted).toBe(2);
+      expect(
+        await remaining([
+          unknownOld,
+          unknownOlder,
+          teamOld,
+          teamKept,
+          enterpriseKept,
+          enterpriseOld,
+        ]),
+      ).toEqual([unknownOld, unknownOlder, teamKept, enterpriseKept].toSorted());
+      const page = await list(camille, enterprise);
+      expect((page.body as AuditEntryPage).retentionDays).toBe(730);
+      expect((page.body as AuditEntryPage).items.map((item) => item.id)).toContain(enterpriseKept);
+      expect(await app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal)).toBe(0);
+    });
+
+    it('honors an upgrade committed while the purge waits for the seat admission lock', async () => {
+      const upgraded = newId();
+      await addOrganization(upgraded, 'Atelier Montée', 'atelier-montee');
+      await entitle(upgraded, 'team');
+      const old = await seed(upgraded, entry(120));
+      const client = await stack.migrator.connect();
+      let purge: Promise<number> | undefined;
+      try {
+        await client.query('begin');
+        await client.query(`select set_config('app.system_access', 'on', true)`);
+        // The lock ApplySeatEntitlement holds while it applies a Billing snapshot.
+        await client.query(
+          `select pg_advisory_xact_lock(hashtextextended('organization-seat-admission:' || $1::uuid::text, 0))`,
+          [upgraded],
+        );
+        purge = app.get(PurgeExpiredAuditEntries).execute(new AbortController().signal);
+        await vi.waitFor(
+          async () => {
+            const waiting = await stack.system(
+              `select 1 from pg_locks where locktype = 'advisory' and not granted`,
+            );
+            expect(waiting).toHaveLength(1);
+          },
+          { timeout: 4_000, interval: 50 },
+        );
+        await client.query(
+          `update organization_seat_entitlements set plan = 'enterprise', version = 2
+           where organization_id = $1`,
+          [upgraded],
+        );
+        await client.query('commit');
+      } finally {
+        client.release();
+      }
+
+      await purge;
+      expect(await remaining([old])).toEqual([old]);
+    });
   });
-
   it('records each fact of billing-service once, without address, at the instant of the fact', async () => {
     const yesterday = new Date(Math.floor(Date.now() / 1000) * 1000 - 86_400_000);
     const subscriptionAt = yesterday.toISOString();
@@ -681,7 +826,7 @@ describe('audit log', () => {
     expect(billing).toEqual([
       {
         id: expect.any(String) as unknown,
-        occurredAt: subscriptionAt,
+        occurredAt: subscriptionAt.replace('.000Z', 'Z'),
         category: 'billing',
         action: 'subscription.changed',
         actor: { type: 'system', id: 'billing-service', name: null },
@@ -691,7 +836,7 @@ describe('audit log', () => {
       },
       {
         id: expect.any(String) as unknown,
-        occurredAt: quotaAt,
+        occurredAt: quotaAt.replace('.000Z', 'Z'),
         category: 'billing',
         action: 'quota.threshold-reached',
         actor: { type: 'system', id: 'billing-service', name: null },
@@ -769,6 +914,201 @@ describe('audit log', () => {
     expect(sud.find((item) => item.action === 'member.joined')).toMatchObject({
       actor: { id: hugo.id, name: null },
       target: { label: null },
+    });
+  });
+  describe('a deletion overlapping an action that names the account', () => {
+    /** Waits until at least `count` sessions wait for a lock. */
+    async function waiting(count: number): Promise<void> {
+      await vi.waitFor(
+        async () => {
+          const rows = await stack.system('select 1 from pg_locks where not granted');
+          expect(rows.length).toBeGreaterThanOrEqual(count);
+        },
+        { timeout: 3_000, interval: 25 },
+      );
+    }
+
+    it('records no name when the deletion commits while the action waits for it', async () => {
+      const client = await stack.migrator.connect();
+      let pending: Promise<Response> | undefined;
+      try {
+        await client.query('begin');
+        await client.query('select 1 from directory_users where user_id = $1 for update', [
+          theo.id,
+        ]);
+        const authorization = await stack.bearer(theo.id, atelierNord);
+        pending = request(app.getHttpServer())
+          .patch('/internal/v1/organization')
+          .set('Authorization', authorization)
+          .set('X-Forwarded-For', '203.0.113.77')
+          .send({ description: 'Atelier de design' })
+          .then((response) => response);
+        await waiting(1);
+        await client.query(
+          `update directory_users
+              set name = null, name_key = null, email = null, email_verified = false, deleted = true
+            where user_id = $1`,
+          [theo.id],
+        );
+        await client.query('commit');
+      } finally {
+        client.release();
+      }
+
+      const response = await pending;
+      expect(response.status).toBe(200);
+      expect((await entriesOf(atelierNord))[0]).toMatchObject({
+        action: 'organization.updated',
+        actor: { type: 'user', id: theo.id, name: null },
+        ipAddress: '203.0.113.77',
+      });
+    });
+
+    it('forgets the name of an action that committed while the deletion waited for it', async () => {
+      // Inès revokes an invitation, which locks no row the deletion of her account needs but her
+      // directory entry. Her entry waits on an advisory lock the test holds, so her deletion arrives
+      // while the action runs, after it held that entry.
+      const invited = await request(app.getHttpServer())
+        .post('/internal/v1/invitations')
+        .set('Authorization', await stack.bearer(camille.id, atelierNord))
+        .send({ emails: ['marc.roux@ateliernord.fr'], role: 'member' });
+      expect(invited.status).toBe(200);
+      const invitationId = (invited.body as { invitations: { invitationId: string }[] })
+        .invitations[0]?.invitationId;
+      await stack.system(
+        `create function delay_audit_entry() returns trigger language plpgsql as $$
+         begin
+           if new.actor_id = '${ines.id}' then perform pg_advisory_xact_lock(4242); end if;
+           return new;
+         end $$`,
+      );
+      await stack.system(
+        `create trigger delay_audit_entry before insert on audit_entries
+         for each row execute function delay_audit_entry()`,
+      );
+      const deletion = identityEvents['user.deleted.v1'].parse({
+        id: newId(),
+        occurredAt: new Date().toISOString(),
+        organizationId: null,
+        actor: { type: 'system', id: 'identity-service' },
+        version: 5,
+        userId: ines.id,
+      });
+      const gate = await stack.migrator.connect();
+      try {
+        await gate.query('select pg_advisory_lock(4242)');
+        const pending = request(app.getHttpServer())
+          .delete(`/internal/v1/invitations/${invitationId ?? ''}`)
+          .set('Authorization', await stack.bearer(ines.id, atelierNord))
+          .then((response) => response);
+        await waiting(1);
+        stack.publish('user.deleted.v1', deletion);
+        // The deletion now waits for the directory entry the action holds.
+        await waiting(2);
+        await gate.query('select pg_advisory_unlock(4242)');
+
+        expect((await pending).status).toBe(204);
+        await vi.waitFor(
+          async () => {
+            expect(
+              await stack.system('select 1 from processed_events where event_id = $1', [
+                deletion.id,
+              ]),
+            ).toHaveLength(1);
+          },
+          { timeout: 20_000, interval: 250 },
+        );
+      } finally {
+        gate.release();
+        await stack.system('drop trigger delay_audit_entry on audit_entries');
+        await stack.system('drop function delay_audit_entry()');
+      }
+
+      const revoked = (await entriesOf(atelierNord)).find(
+        (item) => item.action === 'invitation.revoked' && item.actor.id === ines.id,
+      );
+      expect(revoked).toMatchObject({
+        actor: { id: ines.id, name: null },
+        target: { type: 'invitation', id: invitationId, label: 'marc.roux@ateliernord.fr' },
+      });
+    });
+
+    it('reconciles the names that a deletion applied without the audit log left', async () => {
+      const paul = newId();
+      const other = newId();
+      await stack.system(`insert into directory_users (user_id, deleted) values ($1, true)`, [
+        paul,
+      ]);
+      const recent = new Date().toISOString();
+      const asActor = await seed(atelierSud, {
+        occurredAt: recent,
+        category: 'invitations',
+        action: 'invitation.revoked',
+        actorId: paul,
+        actorName: 'Paul Martin',
+      });
+      const asTarget = await seed(atelierSud, {
+        occurredAt: recent,
+        category: 'members',
+        action: 'member.removed',
+        actorId: camille.id,
+        actorName: 'Camille Martin',
+        targetType: 'member',
+        targetId: newId(),
+        targetLabel: 'Paul Martin',
+        targetUserId: paul,
+        details: { role: 'member' },
+      });
+      const asPreviousOwner = await seed(atelierSud, {
+        occurredAt: recent,
+        category: 'organization',
+        action: 'organization.ownership-transferred',
+        actorId: camille.id,
+        actorName: 'Camille Martin',
+        targetType: 'member',
+        targetId: newId(),
+        targetLabel: 'Camille Martin',
+        targetUserId: camille.id,
+        details: { previousOwnerUserId: paul, previousOwnerName: 'Paul Martin' },
+      });
+      const unrelated = await seed(atelierSud, {
+        occurredAt: recent,
+        category: 'members',
+        action: 'member.joined',
+        actorId: other,
+        actorName: 'Marc Roux',
+      });
+
+      const changed = await app.get(ForgetDeletedAccounts).execute(new AbortController().signal);
+
+      expect(changed).toBeGreaterThanOrEqual(3);
+      const rows = await stack.system<{
+        id: string;
+        actor_name: string | null;
+        target_label: string | null;
+        details: Record<string, unknown>;
+      }>(
+        `select id, actor_name, target_label, details from audit_entries
+         where id = any($1::uuid[]) order by id`,
+        [[asActor, asTarget, asPreviousOwner, unrelated]],
+      );
+      expect(Object.fromEntries(rows.map((row) => [row.id, row]))).toEqual({
+        [asActor]: { id: asActor, actor_name: null, target_label: null, details: {} },
+        [asTarget]: {
+          id: asTarget,
+          actor_name: 'Camille Martin',
+          target_label: null,
+          details: { role: 'member' },
+        },
+        [asPreviousOwner]: {
+          id: asPreviousOwner,
+          actor_name: 'Camille Martin',
+          target_label: 'Camille Martin',
+          details: { previousOwnerUserId: paul, previousOwnerName: null },
+        },
+        [unrelated]: { id: unrelated, actor_name: 'Marc Roux', target_label: null, details: {} },
+      });
+      expect(await app.get(ForgetDeletedAccounts).execute(new AbortController().signal)).toBe(0);
     });
   });
 });

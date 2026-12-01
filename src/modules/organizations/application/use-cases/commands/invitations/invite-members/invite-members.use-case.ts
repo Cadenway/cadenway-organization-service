@@ -30,6 +30,7 @@ import { senderNameOf } from '../../../../services/invitations/sender-name.servi
 import { requireActorMembership } from '../../../../services/members/actor-membership.service.js';
 import type { InviteMembersInput } from './invite-members.input.js';
 import type { InviteMembersOutput } from './invite-members.output.js';
+import { holdAuditNames } from '../../../../services/audit/audit-names.service.js';
 import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /**
@@ -675,6 +676,7 @@ export class InviteMembers {
     },
   ): Promise<InviteMembersOutput> {
     const { organization, addresses, now } = batch;
+    await holdAuditNames(store, input);
     const windowStart = invitationEmailWindowStart(now);
     const senderUsage = await store.invitationEmails.lockSenderUsage(
       input.actorUserId,

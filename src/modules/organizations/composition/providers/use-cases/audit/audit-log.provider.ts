@@ -3,6 +3,7 @@ import type { FactoryProvider } from '@nestjs/common';
 
 import type { Clock } from '../../../../application/ports/outbound/time/organizations/clock.port.js';
 import type { OrganizationsUnitOfWork } from '../../../../application/ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
+import { ForgetDeletedAccounts } from '../../../../application/use-cases/commands/audit/forget-deleted-accounts/forget-deleted-accounts.use-case.js';
 import { PurgeExpiredAuditEntries } from '../../../../application/use-cases/commands/audit/purge-expired-audit-entries/purge-expired-audit-entries.use-case.js';
 import { RecordBillingFact } from '../../../../application/use-cases/commands/audit/record-billing-fact/record-billing-fact.use-case.js';
 import { ExportAuditLog } from '../../../../application/use-cases/queries/audit/export-audit-log/export-audit-log.use-case.js';
@@ -43,10 +44,19 @@ export const purgeExpiredAuditEntriesProvider: FactoryProvider<PurgeExpiredAudit
     new PurgeExpiredAuditEntries(new DrizzleExpiredAuditEntries(system)),
 };
 
+/** Builds the forgetting of deleted accounts in the audit log on the system runner of the kit. */
+export const forgetDeletedAccountsProvider: FactoryProvider<ForgetDeletedAccounts> = {
+  provide: ForgetDeletedAccounts,
+  inject: [SystemTransactionRunner],
+  useFactory: (system: SystemTransactionRunner): ForgetDeletedAccounts =>
+    new ForgetDeletedAccounts(new DrizzleExpiredAuditEntries(system)),
+};
+
 /** The use cases of the audit log. */
 export const auditLogProviders: readonly FactoryProvider[] = [
   listAuditLogProvider,
   exportAuditLogProvider,
   recordBillingFactProvider,
   purgeExpiredAuditEntriesProvider,
+  forgetDeletedAccountsProvider,
 ];

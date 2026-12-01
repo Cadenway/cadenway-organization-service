@@ -11,6 +11,18 @@ import type { AuditEntryDraft } from '../../../../models/audit/audit-entry-draft
 export interface AuditRecorder {
   // #region Methods
   /**
+   * Holds, until the transaction ends, the directory entries of the accounts the entries of this
+   * transaction will name (its actor, the account of a member target), in share mode. A use case
+   * that locks memberships calls it first, before any other lock: the deletion of an account locks
+   * its directory entry, then its memberships, so taking the directory entries first keeps one lock
+   * order, and a deletion and an action that names the account always run one after the other.
+   *
+   * @param {readonly string[]} userIds - The accounts.
+   * @returns {Promise<void>} Resolves once held.
+   */
+  holdNames(userIds: readonly string[]): Promise<void>;
+
+  /**
    * Records one entry. A fact of another service whose `sourceEventId` is already recorded in the
    * organization is ignored, so a redelivery records nothing more.
    *

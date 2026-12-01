@@ -77,6 +77,8 @@ describe('ChangeMemberRole and RemoveMember', () => {
         details: { role: 'member', previousRole: 'admin' },
       },
     ]);
+    // The directory entries of the actor and of the member are held before any other lock.
+    expect(scenario.store.tables.heldNames).toEqual([[CAMILLE.id, INES.id]]);
   });
 
   it('records a removal with the role the member had, and nothing for a role kept', async () => {

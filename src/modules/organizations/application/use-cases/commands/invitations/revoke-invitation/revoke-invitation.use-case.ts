@@ -8,6 +8,7 @@ import type { Clock } from '../../../../ports/outbound/time/organizations/clock.
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import { requireActorMembership } from '../../../../services/members/actor-membership.service.js';
 import type { RevokeInvitationInput } from './revoke-invitation.input.js';
+import { holdAuditNames } from '../../../../services/audit/audit-names.service.js';
 import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /**
@@ -78,6 +79,7 @@ export class RevokeInvitation {
     try {
       await this.unitOfWork.runInRequestOrganization(
         async (store: OrganizationsStore): Promise<void> => {
+          await holdAuditNames(store, input);
           const actor: Member = await requireActorMembership(
             store,
             input.organizationId,

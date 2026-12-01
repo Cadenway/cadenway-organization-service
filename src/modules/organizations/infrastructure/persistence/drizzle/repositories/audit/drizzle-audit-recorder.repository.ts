@@ -1,5 +1,5 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 
 import type { AuditDetails } from '../../../../../application/models/audit/audit-details.model.js';
 import type { AuditEntryDraft } from '../../../../../application/models/audit/audit-entry-draft.model.js';
@@ -30,10 +30,13 @@ interface TargetColumns {
 
 /**
  * `AuditRecorder` on the transaction of a unit of work. The names come from the user directory
- * (no row-level security: an account belongs to no organization) and the organization label from
- * the organization, read in the same transaction, so they are the ones the action committed with.
- * A deleted account has no name left: its entries record `null`. The entry is written under the
- * row-level security of the transaction: a tenant transaction writes its own organization only.
+ * (no row-level security: an account belongs to no organization), each read under a share lock on
+ * the entry of its account, held until the commit: `RemoveDeletedUser` locks that entry for update
+ * before it forgets the account, so a deletion either commits first, and the entry records `null`
+ * (a deleted entry has no name, and `deleted` is checked as well), or waits for this transaction,
+ * and its forgetting sees the entry. The organization label comes from the organization. The entry
+ * is written under the row-level security of the transaction: a tenant transaction writes its own
+ * organization only.
  */
 export class DrizzleAuditRecorder implements AuditRecorder {
   // #region Constructor
@@ -42,6 +45,26 @@ export class DrizzleAuditRecorder implements AuditRecorder {
   // #endregion
 
   // #region Methods
+  /**
+   * Holds the directory entries of accounts in share mode until the commit, in account id order,
+   * in one statement; an unknown account holds nothing.
+   *
+   * @param {readonly string[]} userIds - The accounts.
+   * @returns {Promise<void>} Resolves once held.
+   */
+  public async holdNames(userIds: readonly string[]): Promise<void> {
+    const distinct: string[] = [...new Set(userIds.map((id: string) => id.toLowerCase()))];
+    if (distinct.length === 0) {
+      return;
+    }
+    await this.db
+      .select({ userId: directoryUsers.userId })
+      .from(directoryUsers)
+      .where(inArray(directoryUsers.userId, distinct))
+      .orderBy(directoryUsers.userId)
+      .for('share');
+  }
+
   /**
    * Records one entry; a fact already recorded under its `sourceEventId` in the organization is
    * ignored by the unique index (`on conflict do nothing`).
@@ -72,18 +95,21 @@ export class DrizzleAuditRecorder implements AuditRecorder {
   }
 
   /**
-   * The name of an account in the directory, `null` for an unknown or deleted one.
+   * The name of an account in the directory, `null` for an unknown or deleted one, read under a
+   * share lock on its entry that the transaction keeps until it ends.
    *
    * @param {string} userId - The account.
    * @returns {Promise<string | null>} Its name.
    */
   private async nameOf(userId: string): Promise<string | null> {
-    const rows: { readonly name: string | null }[] = await this.db
-      .select({ name: directoryUsers.name })
+    const rows: { readonly name: string | null; readonly deleted: boolean }[] = await this.db
+      .select({ name: directoryUsers.name, deleted: directoryUsers.deleted })
       .from(directoryUsers)
       .where(eq(directoryUsers.userId, userId))
-      .limit(1);
-    return rows[0]?.name ?? null;
+      .limit(1)
+      .for('share');
+    const entry: { readonly name: string | null; readonly deleted: boolean } | undefined = rows[0];
+    return entry === undefined || entry.deleted ? null : entry.name;
   }
 
   /**
@@ -110,17 +136,17 @@ export class DrizzleAuditRecorder implements AuditRecorder {
         };
       }
       case 'member': {
-        const rows: { readonly userId: string; readonly name: string | null }[] = await this.db
-          .select({ userId: members.userId, name: directoryUsers.name })
+        const rows: { readonly userId: string }[] = await this.db
+          .select({ userId: members.userId })
           .from(members)
-          .leftJoin(directoryUsers, eq(directoryUsers.userId, members.userId))
           .where(eq(members.id, target.id))
           .limit(1);
+        const userId: string | null = rows[0]?.userId ?? null;
         return {
           targetType: 'member',
           targetId: target.id,
-          targetLabel: rows[0]?.name ?? null,
-          targetUserId: rows[0]?.userId ?? null,
+          targetLabel: userId === null ? null : await this.nameOf(userId),
+          targetUserId: userId,
         };
       }
       case 'invitation':

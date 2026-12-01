@@ -11,7 +11,7 @@ import type { AuditEntryView } from '../../../../application/projections/audit/a
 export function toAuditEntryResponse(entry: AuditEntryView): AuditEntry {
   return {
     id: entry.id,
-    occurredAt: entry.occurredAt.toISOString(),
+    occurredAt: entry.occurredAt,
     category: entry.category,
     action: entry.action,
     actor: { ...entry.actor },

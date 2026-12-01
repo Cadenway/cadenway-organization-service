@@ -20,6 +20,7 @@ import type { MemberRow } from '../../mappers/members/member.mapper.js';
 import { toPage } from '../../mappers/pagination/page.mapper.js';
 import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
 import { members } from '../../schemas/members/member.schema.js';
+import { seatAdmissionLock } from '../../transactions/billing/seat-admission-lock.transaction.js';
 
 /**
  * Interface MemberListRow
@@ -340,9 +341,7 @@ export class DrizzleMemberRepository implements MemberRepository {
     if (requireOrganizationId() !== organizationId) {
       throw new Error('Seat admission organization does not match the current tenant.');
     }
-    await this.db.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended('organization-seat-admission:' || ${organizationId}::uuid::text, 0))`,
-    );
+    await this.db.execute(seatAdmissionLock(organizationId));
   }
 
   /**

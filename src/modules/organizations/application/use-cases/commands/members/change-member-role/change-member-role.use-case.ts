@@ -10,6 +10,7 @@ import { requireManagingMembership } from '../../../../services/members/actor-me
 import { requireAvailableSeat } from '../../../../services/members/seat-limit.service.js';
 import { assertVersionMatches } from '../../../../services/versions/version-check.service.js';
 import type { ChangeMemberRoleInput } from './change-member-role.input.js';
+import { holdAuditNames } from '../../../../services/audit/audit-names.service.js';
 import { userAction } from '../../../../services/audit/user-action.service.js';
 
 /**
@@ -72,6 +73,7 @@ export class ChangeMemberRole {
     try {
       return await this.unitOfWork.runInRequestOrganization(
         async (store: OrganizationsStore): Promise<MemberView> => {
+          await holdAuditNames(store, input);
           const { actor, member } = await requireManagingMembership(store, input);
           assertVersionMatches(input.expectedVersion, member.snapshot.version);
           const changed: Member = member.changeRole(input.role);
