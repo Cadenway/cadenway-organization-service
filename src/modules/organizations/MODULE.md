@@ -949,6 +949,7 @@ Ops protects the stream between the Organization exporter and the Task importer.
 | `user.deleted.v1`                       | `organization-service__remove-deleted-user`          | Memberships removed, forgotten  |
 | `subscription.changed.v1`               | `organization-service__record-subscription-change`   | Audit entry, when enabled       |
 | `quota.threshold-reached.v1`            | `organization-service__record-quota-threshold`       | Audit entry, when enabled       |
+| `quota.threshold-reached.v2`            | `organization-service__record-quota-threshold-v2`    | Monthly audit entry, if enabled |
 
 - Each handler starts from what `EVENTS` still holds (`deliverPolicy: 'all'`): a new deployment
   learns the accounts of the last seven days before it started, not only the next ones.
@@ -1120,6 +1121,21 @@ read, pull from and acknowledge on these two consumers, each by its exact name a
 
 Billing must keep publication of `evt.quota.threshold-reached.v1` to itself, as for
 `evt.subscription.changed.v1`.
+
+**Monthly allowances (`quota.threshold-reached.v2`).** `organization-service__record-quota-threshold-v2`
+on `EVENTS`, when `AUDIT_LOG_QUOTA_V2_ENABLED=true` (default `false`, independent of
+`AUDIT_LOG_BILLING_EVENTS_ENABLED`), records the crossings of `api-calls` and `automation-runs` as
+`quota.threshold-reached` with the metric as target and `details.periodStart`, the month measured
+(`@cadenway/contracts` 0.55.0), under the same validation, release cutoff, transaction and
+redelivery as the v1 consumers. Its `seats` and `storage` crossings are twins of v1 ones (same
+`version`), which the v1 consumer keeps recording: v2 acknowledges them without an entry, so a
+crossing is never recorded twice and turning either switch off loses nothing the other records. A
+metric this release does not know is acknowledged without an entry. The entry is keyed by
+`source_event_id` = the UUID v5 of the lower-cased event id in a namespace fixed by the handler.
+Moving seats and storage to v2 is a later change. Its grant (cadenway-ops, before enabling the
+switch) is the same four subjects for `organization-service__record-quota-threshold-v2` with the
+filter `evt.quota.threshold-reached.v2`, and Billing must keep publication of
+`evt.quota.threshold-reached.v2` to itself.
 
 ## Logo reservation expiry
 

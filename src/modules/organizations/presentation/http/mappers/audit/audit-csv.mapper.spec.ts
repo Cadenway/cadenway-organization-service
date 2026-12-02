@@ -178,6 +178,29 @@ describe('audit log CSV', () => {
     ]);
   });
 
+  it('labels the monthly allowance alerts, and shows an unknown later metric by its code', async () => {
+    const alert = (metric: string): AuditEntryView =>
+      entry({
+        category: 'billing',
+        action: 'quota.threshold-reached',
+        actor: { type: 'system', id: 'billing-service', name: null, deleted: false },
+        target: { type: 'quota', id: metric, label: null, deleted: false },
+        ipAddress: null,
+        details: { metric, thresholdPercent: 80, periodStart: '2026-12-01T00:00:00Z' },
+      });
+    const csv: string = await toAuditCsv([
+      alert('api-calls'),
+      alert('automation-runs'),
+      alert('webhook-deliveries'),
+    ]);
+
+    expect(rowsOf(csv).slice(1)).toEqual([
+      '"2026-11-07T18:03:00Z";"Cadenway";"a envoyé une alerte de quota";"Appels d’API (mois) à 80 %";"—"',
+      '"2026-11-07T18:03:00Z";"Cadenway";"a envoyé une alerte de quota";"Exécutions d’automatisations (mois) à 80 %";"—"',
+      '"2026-11-07T18:03:00Z";"Cadenway";"a envoyé une alerte de quota";"webhook-deliveries à 80 %";"—"',
+    ]);
+  });
+
   it('encodes a large export chunk by chunk as it is read, never as one string', async () => {
     const stream = toAuditCsvStream(Array.from({ length: 10_000 }, () => entry({})));
     let chunks = 0;

@@ -38,8 +38,13 @@ const PLANS: Readonly<Record<string, string>> = {
   enterprise: 'Entreprise',
 };
 
-/** The labels of the quota metrics (Quotas et usage of the mockup). */
-const METRICS: Readonly<Record<string, string>> = { seats: 'Sièges', storage: 'Stockage' };
+/** The labels of the quota metrics and monthly allowances (Quotas et usage of the mockup). */
+const METRICS: Readonly<Record<string, string>> = {
+  seats: 'Sièges',
+  storage: 'Stockage',
+  'api-calls': 'Appels d’API (mois)',
+  'automation-runs': 'Exécutions d’automatisations (mois)',
+};
 
 /** The labels of the members of the organization profile. */
 const FIELDS: Readonly<Record<string, string>> = {

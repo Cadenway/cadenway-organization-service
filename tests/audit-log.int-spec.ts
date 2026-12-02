@@ -3,7 +3,9 @@ import type { Server } from 'node:http';
 
 import {
   QUOTA_THRESHOLD_REACHED_V1,
+  QUOTA_THRESHOLD_REACHED_V2,
   quotaThresholdReachedV1Schema,
+  quotaThresholdReachedV2Schema,
   SUBSCRIPTION_CHANGED_V1,
   subscriptionChangedV1Schema,
 } from '@cadenway/contracts/events/billing-service';
@@ -230,6 +232,7 @@ describe('audit log', () => {
     await addOrganization(gratuit, 'Atelier Gratuit', 'atelier-gratuit');
     await addOrganization(indisponible, 'Atelier Hors Ligne', 'atelier-hors-ligne');
     vi.stubEnv('AUDIT_LOG_BILLING_EVENTS_ENABLED', 'true');
+    vi.stubEnv('AUDIT_LOG_QUOTA_V2_ENABLED', 'true');
     app = await stack.startApplication();
 
     const created = await request(app.getHttpServer())
@@ -1065,6 +1068,107 @@ describe('audit log', () => {
         details: { metric: 'storage', thresholdPercent: 80 },
       },
     ]);
+  });
+
+  it('records a monthly allowance crossing of quota.threshold-reached.v2 once, and leaves its seats twin to v1', async () => {
+    const mensuel: string = newId();
+    await addOrganization(mensuel, 'Atelier Mensuel', 'atelier-mensuel');
+    const start = (
+      await stack.system<{ started_at: Date }>('select started_at from audit_log_states')
+    )[0]?.started_at;
+    if (start === undefined) throw new Error('The audit log has no start.');
+    const seatsInstant = new Date(
+      Math.max(
+        Math.floor(Date.now() / 1000) * 1000 - 2_000,
+        Math.ceil(start.getTime() / 1000) * 1000 + 1_000,
+      ),
+    );
+    const seatsAt = seatsInstant.toISOString();
+    const apiCallsAt = new Date(seatsInstant.getTime() + 1_000).toISOString();
+    const billingActor = { type: 'system', id: 'billing-service' } as const;
+    // Billing publishes v1 and v2 of the same seats crossing, same version and instant.
+    const seatsV1 = quotaThresholdReachedV1Schema.parse({
+      id: newId(),
+      occurredAt: seatsAt,
+      organizationId: mensuel,
+      actor: billingActor,
+      version: 3,
+      metric: 'seats',
+      thresholdPercent: 80,
+      used: 8,
+      limit: 10,
+    });
+    const seatsV2 = quotaThresholdReachedV2Schema.parse({
+      ...seatsV1,
+      id: newId(),
+      periodStart: null,
+    });
+    const apiCalls = quotaThresholdReachedV2Schema.parse({
+      id: newId(),
+      occurredAt: apiCallsAt,
+      organizationId: mensuel,
+      actor: billingActor,
+      version: 1,
+      metric: 'api-calls',
+      thresholdPercent: 80,
+      used: 8_000,
+      limit: 10_000,
+      periodStart: '2026-12-01T00:00:00Z',
+    });
+    const unknown = quotaThresholdReachedV2Schema.parse({
+      ...apiCalls,
+      id: newId(),
+      metric: 'webhook-deliveries',
+    });
+    stack.publish(QUOTA_THRESHOLD_REACHED_V1, seatsV1);
+    stack.publish(QUOTA_THRESHOLD_REACHED_V2, seatsV2);
+    stack.publish(QUOTA_THRESHOLD_REACHED_V2, apiCalls);
+    // A redelivery under another message id, which the broker does not deduplicate.
+    stack.publish(QUOTA_THRESHOLD_REACHED_V2, apiCalls, newId());
+    stack.publish(QUOTA_THRESHOLD_REACHED_V2, unknown);
+
+    await drained('record-quota-threshold-v2', 4);
+    await drained('record-quota-threshold', 1);
+
+    const response = await list(camille, mensuel, { limit: 100 });
+    expect(response.status).toBe(200);
+    conforms(response);
+    expect((response.body as AuditEntryPage).items).toEqual([
+      {
+        id: expect.any(String) as unknown,
+        occurredAt: apiCallsAt.replace('.000Z', 'Z'),
+        category: 'billing',
+        action: 'quota.threshold-reached',
+        actor: { type: 'system', id: 'billing-service', name: null },
+        target: { type: 'quota', id: 'api-calls', label: null },
+        ipAddress: null,
+        details: { metric: 'api-calls', thresholdPercent: 80, periodStart: '2026-12-01T00:00:00Z' },
+      },
+      {
+        id: expect.any(String) as unknown,
+        occurredAt: seatsAt.replace('.000Z', 'Z'),
+        category: 'billing',
+        action: 'quota.threshold-reached',
+        actor: { type: 'system', id: 'billing-service', name: null },
+        target: { type: 'quota', id: 'seats', label: null },
+        ipAddress: null,
+        details: { metric: 'seats', thresholdPercent: 80 },
+      },
+    ]);
+    // The seats entry is keyed by its v1 event id, the monthly one by a UUID v5 of its v2 event id.
+    const keys = await stack.system<{ metric: string; key: string }>(
+      `select target_id as metric, source_event_id::text as key from audit_entries
+       where organization_id = $1 order by target_id`,
+      [mensuel],
+    );
+    expect(keys).toEqual([
+      {
+        metric: 'api-calls',
+        key: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab]/u) as unknown,
+      },
+      { metric: 'seats', key: seatsV1.id },
+    ]);
+    expect(keys[0]?.key).not.toBe(apiCalls.id);
   });
 
   it('forgets the name of a deleted account as actor, target and previous owner, keeping the ids', async () => {
