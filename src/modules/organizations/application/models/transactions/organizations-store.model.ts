@@ -11,6 +11,8 @@ import type { OwnershipTransferRepository } from '../../ports/outbound/persisten
 import type { RequestReplayRepository } from '../../ports/outbound/persistence/replays/request-replay-repository.port.js';
 import type { MemberRepository } from '../../ports/outbound/persistence/members/member-repository.port.js';
 import type { OrganizationRepository } from '../../ports/outbound/persistence/organizations/organization-repository.port.js';
+import type { DeletedOrganizationRepository } from '../../ports/outbound/persistence/organization-deletions/deleted-organization-repository.port.js';
+import type { OrganizationDeletionRepository } from '../../ports/outbound/persistence/organization-deletions/organization-deletion-repository.port.js';
 
 /**
  * Interface OrganizationsStore
@@ -94,6 +96,12 @@ export interface OrganizationsStore {
 
   /** The transfers of ownership. */
   readonly ownershipTransfers: OwnershipTransferRepository;
+
+  /** The scheduled deletions of the organizations. */
+  readonly organizationDeletions: OrganizationDeletionRepository;
+
+  /** The tombstones of the organizations deleted for good and their erasure work. */
+  readonly deletedOrganizations: DeletedOrganizationRepository;
 
   /** The replay records of the keyed writes of the invitation link and of the transfers. */
   readonly requestReplays: RequestReplayRepository;

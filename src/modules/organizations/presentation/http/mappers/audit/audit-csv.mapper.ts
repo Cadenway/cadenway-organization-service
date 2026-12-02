@@ -61,6 +61,7 @@ const REASONS: Readonly<Record<string, string>> = {
   replaced: 'Remplacé',
   declined: 'Refusé',
   'recipient-ineligible': 'Destinataire non éligible',
+  'organization-deletion-scheduled': 'Suppression de l’organisation programmée',
 };
 
 /**
@@ -125,6 +126,15 @@ function describe(entry: AuditEntryView): readonly [string, string] {
         `${personOf(typeof previous === 'string' ? previous : null, entry.previousOwnerDeleted)} → ${personOf(label, targetDeleted)}`,
       ];
     }
+    case 'organization.deletion-scheduled': {
+      const deleteAt: unknown = details.deleteAt;
+      return [
+        'a programmé la suppression de l’organisation',
+        typeof deleteAt === 'string' ? deleteAt : NONE,
+      ];
+    }
+    case 'organization.deletion-cancelled':
+      return ['a annulé la suppression de l’organisation', label ?? NONE];
     case 'member.joined':
       return ['a rejoint l’organisation', labelOf(ROLES, details.role)];
     case 'member.role-changed':

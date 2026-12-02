@@ -736,6 +736,7 @@ describe('organizations, members and invitations', () => {
         memberCount: 2,
         plan: 'free',
         joinedAt: expect.any(String) as string,
+        deletion: null,
       });
       const joined = await published(
         'member.joined.v1',
@@ -785,6 +786,7 @@ describe('organizations, members and invitations', () => {
           memberCount: 2,
           plan: 'free',
           joinedAt: expect.any(String) as string,
+          deletion: null,
         },
         {
           id: lumenId,
@@ -794,6 +796,7 @@ describe('organizations, members and invitations', () => {
           memberCount: 1,
           plan: 'free',
           joinedAt: expect.any(String) as string,
+          deletion: null,
         },
       ]);
       expect(

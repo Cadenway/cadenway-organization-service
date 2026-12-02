@@ -22,7 +22,7 @@ describe('audit retention', () => {
 
 describe('audit actions', () => {
   it('files every action of the contract under one of its categories', () => {
-    expect(AUDIT_ACTIONS).toHaveLength(16);
+    expect(AUDIT_ACTIONS).toHaveLength(18);
     for (const action of AUDIT_ACTIONS) {
       expect(AUDIT_CATEGORIES).toContain(categoryOf(action));
     }

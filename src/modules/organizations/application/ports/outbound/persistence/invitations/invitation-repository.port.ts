@@ -130,6 +130,19 @@ export interface InvitationRepository {
   countPending(organizationId: string): Promise<number>;
 
   /**
+   * Method lockPending
+   *
+   * @description
+   * Locks the pending invitations of an organization until the commit: the scheduling of its
+   * deletion serializes with their acceptances, which lock the invitation, then read the
+   * organization.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @returns {Promise<void>} Resolves once they are locked.
+   */
+  lockPending(organizationId: string): Promise<void>;
+
+  /**
    * Method listReceived
    *
    * @description

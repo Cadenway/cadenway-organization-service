@@ -12,6 +12,7 @@ import {
 } from 'drizzle-orm/pg-core';
 
 import type { DefaultLanguage } from '../../../../../domain/value-objects/organizations/default-language.value-object.js';
+import type { OrganizationLifecycle } from '../../../../../domain/value-objects/organizations/organization-lifecycle.value-object.js';
 import type { Plan } from '../../../../../domain/value-objects/organizations/plan.value-object.js';
 
 /**
@@ -31,7 +32,9 @@ const ORGANIZATION_ISOLATION: SQL = sql`id = nullif(current_setting('app.organiz
  * Table `organizations`: one row per organization, its profile ("Profil de l'organisation"), the
  * answers of the creation form and its owner. `slug` is unique across organizations (decision 10
  * of P2b): the unique index decides concurrent creations. `name_key` is the search key of the name
- * (`searchKeyOf`), the sort key of the picker. The enumerations are `text` with a `CHECK`
+ * (`searchKeyOf`), the sort key of the picker. `lifecycle`, `deletion_sequence` and `api_token_generation` follow its deletion
+ * (`organization_deletions`): the access cut reads `lifecycle`, the events carry the sequence and
+ * the membership proof the generation. The enumerations are `text` with a `CHECK`
  * (`cw-database-conventions`). Row-level security is enabled here and forced by the migration.
  */
 export const organizations = pgTable(
@@ -53,6 +56,9 @@ export const organizations = pgTable(
     logoId: uuid('logo_id'),
     logoGeneration: integer('logo_generation').notNull().default(0),
     version: integer('version').notNull().default(1),
+    lifecycle: text('lifecycle').$type<OrganizationLifecycle>().notNull().default('active'),
+    deletionSequence: integer('deletion_sequence').notNull().default(0),
+    apiTokenGeneration: integer('api_token_generation').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -86,6 +92,12 @@ export const organizations = pgTable(
     ),
     check('organizations_version_check', sql`${table.version} >= 1`),
     check('organizations_logo_generation_check', sql`${table.logoGeneration} >= 0`),
+    check(
+      'organizations_lifecycle_check',
+      sql`${table.lifecycle} in ('active', 'deletion-scheduled', 'deleted')`,
+    ),
+    check('organizations_deletion_sequence_check', sql`${table.deletionSequence} >= 0`),
+    check('organizations_api_token_generation_check', sql`${table.apiTokenGeneration} >= 0`),
     pgPolicy('organizations_organization_isolation', {
       as: 'permissive',
       for: 'all',

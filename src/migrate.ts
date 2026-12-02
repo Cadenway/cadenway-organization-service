@@ -16,6 +16,7 @@ import {
 } from './infrastructure/database/concurrent-index.js';
 import type { LockTimeoutRetry } from './infrastructure/database/concurrent-index.js';
 import { finishInvitationBatchReservationIndex } from './infrastructure/database/invitation-batch-reservation-index.js';
+import { finishInvitationOrganizationIndex } from './infrastructure/database/invitation-organization-index.js';
 import { finishMemberUserOrganizationIndex } from './infrastructure/database/member-user-organization-index.js';
 import { finishOutboxLeaseIndex } from './infrastructure/database/outbox-lease-index.js';
 
@@ -31,8 +32,9 @@ import { finishOutboxLeaseIndex } from './infrastructure/database/outbox-lease-i
 // Once the Drizzle transaction commits, the indexes a migration leaves to be built concurrently
 // are finished on the same session, outside any transaction: the outbox lease expiry index
 // (0010, with its two status checks validated), the reservation index of the invitation batch
-// replays (0013) and the account and organization index of the active members (0015), which then
-// drops the index it replaces. A lock wait of the migration transaction or of any of these three
+// replays (0013), the account and organization index of the active members (0015), which then
+// drops the index it replaces, and the organization index of the answered invitations (0021). A lock
+// wait of the migration transaction or of any of these four
 // finalizations that reaches the role's lock_timeout, or a deadlock that aborts one of them, is
 // retried with backoff, each retry logged; the migration transaction rolls back whole first. When one times out on every
 // attempt, the migrator logs why on the standard error and exits with LOCK_TIMEOUT_EXIT_CODE (75,
@@ -87,6 +89,7 @@ async function applyMigrations(): Promise<void> {
       await finishOutboxLeaseIndex(client, logRetry);
       await finishInvitationBatchReservationIndex(client, logRetry);
       await finishMemberUserOrganizationIndex(client, logRetry);
+      await finishInvitationOrganizationIndex(client, logRetry);
       console.log('Migrations applied.');
     } finally {
       client.release(true);

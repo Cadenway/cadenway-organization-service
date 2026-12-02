@@ -69,6 +69,7 @@ const platformTables = [
 const businessTables = [
   'audit_entries',
   'audit_log_states',
+  'deleted_organizations',
   'directory_users',
   'invitation_batch_replays',
   'invitation_emails',
@@ -76,6 +77,8 @@ const businessTables = [
   'invitation_sender_emails',
   'invitations',
   'members',
+  'organization_deletions',
+  'organization_erasures',
   'organization_logo_reservations',
   'organization_seat_entitlements',
   'organizations',
@@ -409,6 +412,7 @@ describe('organization-service wiring', () => {
     expect(tables.rows).toEqual([
       { relname: 'audit_entries', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'audit_log_states', relrowsecurity: false, relforcerowsecurity: false },
+      { relname: 'deleted_organizations', relrowsecurity: false, relforcerowsecurity: false },
       { relname: 'directory_users', relrowsecurity: false, relforcerowsecurity: false },
       { relname: 'event_versions', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'idempotency_keys', relrowsecurity: true, relforcerowsecurity: true },
@@ -418,6 +422,8 @@ describe('organization-service wiring', () => {
       { relname: 'invitation_sender_emails', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'invitations', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'members', relrowsecurity: true, relforcerowsecurity: true },
+      { relname: 'organization_deletions', relrowsecurity: true, relforcerowsecurity: true },
+      { relname: 'organization_erasures', relrowsecurity: false, relforcerowsecurity: false },
       {
         relname: 'organization_logo_reservations',
         relrowsecurity: true,
@@ -450,6 +456,10 @@ describe('organization-service wiring', () => {
       },
       { tablename: 'invitations', policyname: 'invitations_organization_isolation' },
       { tablename: 'members', policyname: 'members_organization_isolation' },
+      {
+        tablename: 'organization_deletions',
+        policyname: 'organization_deletions_organization_isolation',
+      },
       {
         tablename: 'organization_logo_reservations',
         policyname: 'organization_logo_reservations_organization_isolation',

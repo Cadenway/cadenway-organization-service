@@ -7,6 +7,7 @@ import type { OrganizationLogoUnitOfWork } from '../../../../../application/port
 import { OutboxOrganizationLogoEvents } from '../../../../messaging/outbox/logo/outbox-organization-logo-events.adapter.js';
 import { DrizzleAuditRecorder } from '../../repositories/audit/drizzle-audit-recorder.repository.js';
 import { DrizzleOrganizationLogoRepository } from '../../repositories/logo/drizzle-organization-logo.repository.js';
+import { shareOrganizationLifecycle } from '../organizations/organization-access.transaction.js';
 
 /** Binds the owner repository and outbox to the same tenant scope. */
 export class DrizzleOrganizationLogoUnitOfWork implements OrganizationLogoUnitOfWork {
@@ -26,6 +27,9 @@ export class DrizzleOrganizationLogoUnitOfWork implements OrganizationLogoUnitOf
   ): Promise<TResult> {
     const { result, appended } = await this.tenant.run(async (scope) => {
       if (scope.organizationId === null) throw new Error('An organization is required.');
+      // The lifecycle lock shared, before any row lock: a deletion transition waits for the write,
+      // and a write after it reads the organization gone (`lockMember`, `lockLogo`).
+      await shareOrganizationLifecycle(scope, scope.organizationId);
       const repository = new DrizzleOrganizationLogoRepository(scope.db, scope.organizationId);
       const audit = new DrizzleAuditRecorder(scope.db);
       let appended = false;

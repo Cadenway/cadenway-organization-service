@@ -2,6 +2,7 @@ import type { Member } from '../../../../../domain/aggregates/member/member.aggr
 import type { Organization } from '../../../../../domain/aggregates/organization/organization.aggregate.js';
 import { readSeatEntitlement } from '../../../../services/members/seat-limit.service.js';
 import { toOrganizationView } from '../../../../mappers/organizations/organization-view.mapper.js';
+import { toOrganizationRefusal } from '../../../../mappers/refusals/organization-refusal.mapper.js';
 import { OrganizationRefusal } from '../../../../models/refusals/organization-refusal.model.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
@@ -57,7 +58,24 @@ export class GetCurrentOrganization {
    * @returns {Promise<OrganizationView>} The organization.
    * @throws {OrganizationRefusal} `organization-not-found`.
    */
-  public execute(input: GetCurrentOrganizationInput): Promise<OrganizationView> {
+  public async execute(input: GetCurrentOrganizationInput): Promise<OrganizationView> {
+    try {
+      return await this.read(input);
+    } catch (error) {
+      throw toOrganizationRefusal(error);
+    }
+  }
+
+  /**
+   * Method read
+   *
+   * @description
+   * The read-only tenant transaction of the reading.
+   *
+   * @param {GetCurrentOrganizationInput} input - The actor and the organization.
+   * @returns {Promise<OrganizationView>} The organization.
+   */
+  private read(input: GetCurrentOrganizationInput): Promise<OrganizationView> {
     return this.unitOfWork.runInRequestOrganization(
       async (store: OrganizationsStore): Promise<OrganizationView> => {
         const actor: Member = await requireActorMembership(

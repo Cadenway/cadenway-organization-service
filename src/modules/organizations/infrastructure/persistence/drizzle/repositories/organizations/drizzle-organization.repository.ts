@@ -1,5 +1,5 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
 import type { Page } from '../../../../../application/models/pagination/page.model.js';
@@ -20,6 +20,7 @@ import { toPage } from '../../mappers/pagination/page.mapper.js';
 import { violatedUniqueConstraint } from '../../mappers/postgres/unique-violation.mapper.js';
 import { organizationSeatEntitlements } from '../../schemas/billing/organization-seat-entitlement.schema.js';
 import { members } from '../../schemas/members/member.schema.js';
+import { organizationDeletions } from '../../schemas/organization-deletions/organization-deletion.schema.js';
 import { organizations } from '../../schemas/organizations/organization.schema.js';
 
 /**
@@ -127,6 +128,12 @@ interface MyOrganizationRow {
    * @readonly
    */
   readonly memberCount: number;
+
+  /** The pending deletion, on the owner's row only. */
+  readonly deletionId: string | null;
+
+  /** When that deletion happens. */
+  readonly deleteAt: Date | null;
   // #endregion
 }
 
@@ -273,8 +280,8 @@ export class DrizzleOrganizationRepository implements OrganizationRepository {
    * Method update
    *
    * @description
-   * Writes the profile and the version of an organization locked by `findForUpdate`, from the
-   * previous version only.
+   * Writes the profile, the version and the deletion state of an organization locked by
+   * `findForUpdate` or `findForChange`, from the previous version only.
    *
    * @param {Organization} organization - The organization after the change.
    * @returns {Promise<void>} Resolves once written.
@@ -296,6 +303,9 @@ export class DrizzleOrganizationRepository implements OrganizationRepository {
           defaultLanguage: state.defaultLanguage,
           ownerUserId: state.ownerUserId,
           version: state.version,
+          lifecycle: state.lifecycle,
+          deletionSequence: state.deletionSequence,
+          apiTokenGeneration: state.apiTokenGeneration,
           updatedAt: sql`now()`,
         })
         .where(and(eq(organizations.id, state.id), eq(organizations.version, state.version - 1)))
@@ -336,6 +346,8 @@ export class DrizzleOrganizationRepository implements OrganizationRepository {
         role: members.role,
         joinedAt: members.joinedAt,
         memberCount: seats,
+        deletionId: organizationDeletions.id,
+        deleteAt: organizationDeletions.deleteAt,
       })
       .from(members)
       .innerJoin(organizations, eq(organizations.id, members.organizationId))
@@ -343,10 +355,24 @@ export class DrizzleOrganizationRepository implements OrganizationRepository {
         organizationSeatEntitlements,
         eq(organizationSeatEntitlements.organizationId, organizations.id),
       )
+      .leftJoin(
+        organizationDeletions,
+        and(
+          eq(organizationDeletions.organizationId, organizations.id),
+          eq(organizationDeletions.status, 'pending'),
+          eq(members.role, 'owner'),
+        ),
+      )
       .where(
         and(
           eq(members.userId, userId),
           isNull(members.removedAt),
+          // An organization whose deletion is scheduled leaves every list but its owner's, where
+          // it carries the deletion; one deleted for good leaves them all.
+          or(
+            eq(organizations.lifecycle, 'active'),
+            and(eq(organizations.lifecycle, 'deletion-scheduled'), eq(members.role, 'owner')),
+          ),
           after === null
             ? undefined
             : sql`(${organizations.nameKey}, ${organizations.id}) > (${after.key}, ${after.id}::uuid)`,
@@ -365,6 +391,10 @@ export class DrizzleOrganizationRepository implements OrganizationRepository {
         memberCount: row.memberCount,
         plan: row.plan,
         joinedAt: row.joinedAt,
+        deletion:
+          row.deletionId === null || row.deleteAt === null
+            ? null
+            : { id: row.deletionId, deleteAt: row.deleteAt },
       }),
       (row: MyOrganizationRow): PagePosition => ({ key: row.nameKey, id: row.id }),
     );

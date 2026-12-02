@@ -194,8 +194,9 @@ export class AcceptInvitationLink {
     if (current?.link.id !== located.id) {
       throw new OrganizationRefusal({ reason: 'invitation-link-not-found' });
     }
+    // Read after the slot is locked, which the scheduling of a deletion takes too.
     const organization: Organization | null = await store.organizations.find(organizationId);
-    if (organization === null) {
+    if (organization?.isActive() !== true) {
       throw new OrganizationRefusal({ reason: 'invitation-link-not-found' });
     }
     const role = current.link.snapshot.role;
@@ -244,6 +245,7 @@ export class AcceptInvitationLink {
       memberCount: await store.members.countSeats(organizationId),
       plan: (await readSeatEntitlement(store, organizationId)).plan,
       joinedAt: member.snapshot.joinedAt,
+      deletion: null,
     };
   }
   // #endregion

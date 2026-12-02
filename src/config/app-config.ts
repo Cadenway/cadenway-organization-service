@@ -71,6 +71,17 @@ const optionalCursorSecret = z.preprocess(
  * - `OWNERSHIP_TRANSFERS_ENABLED`: serves the transfer of ownership routes. Defaults to false: the
  *   contract enables them only once identity-service, task-service and realtime-gateway consume
  *   `organization.ownership-transferred.v1`; off, they answer `404` (`503` at the gateway).
+ * - `ORGANIZATION_DELETION_ENABLED`: serves the four deletion routes (the scheduling, the deletion
+ *   impact, the owner's pending deletions and their cancellation). Defaults to false: the contract
+ *   enables them only once every deployed service that keeps data of organizations consumes the
+ *   three deletion events and recovers missed deletions ("Rollout of the deletion"); off, they
+ *   answer `404` (`503` at the gateway). The access cut, the final deletion job and
+ *   `GET /internal/v1/deleted-organizations` do not depend on it. On, it requires
+ *   `SEARCH_PROJECTION_CURSOR_SECRET`, which signs the cursor of the deleted organizations.
+ * - `STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `DOCUMENT_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`,
+ *   `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` and
+ *   `INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`: issuer-specific fallbacks of the trusted
+ *   issuers, like the others, for the services that read the deleted organizations.
  *
  * `OTEL_EXPORTER_OTLP_ENDPOINT` is read by `telemetry.ts`, before the application exists.
  */
@@ -90,6 +101,7 @@ export type AppConfig = BaseConfig &
     readonly AUDIT_LOG_QUOTA_V2_ENABLED: boolean;
     readonly INVITATION_BATCH_BUDGET_ENFORCED: boolean;
     readonly OWNERSHIP_TRANSFERS_ENABLED: boolean;
+    readonly ORGANIZATION_DELETION_ENABLED: boolean;
   };
 
 /**
@@ -119,6 +131,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
     REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS: z.string().trim().optional(),
     BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: z.string().trim().optional(),
     NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: z.string().trim().optional(),
+    STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: z.string().trim().optional(),
+    DOCUMENT_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: z.string().trim().optional(),
+    AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: z.string().trim().optional(),
+    INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: z.string().trim().optional(),
     SEARCH_PROJECTION_CURSOR_SECRET: optionalCursorSecret,
     BILLING_AUTHORITY_CURSOR_SECRET: optionalCursorSecret,
     INVITATION_LINK_SECRET: optionalCursorSecret,
@@ -146,6 +162,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    ORGANIZATION_DELETION_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
   })
   .refine(
     (config) =>
@@ -168,6 +188,14 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
   )
   .refine(
     (config) =>
+      !config.ORGANIZATION_DELETION_ENABLED || config.SEARCH_PROJECTION_CURSOR_SECRET !== undefined,
+    {
+      path: ['SEARCH_PROJECTION_CURSOR_SECRET'],
+      error: 'Configure the cursor key of the deleted organizations before enabling the deletion.',
+    },
+  )
+  .refine(
+    (config) =>
       config.BILLING_SERVICE_URL === undefined ||
       config.ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK !== undefined,
     {
@@ -184,6 +212,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
         REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS: realtimeKeys,
         BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: billingKeys,
         NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: notificationKeys,
+        STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: storageKeys,
+        DOCUMENT_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: documentKeys,
+        AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: automationKeys,
+        INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: integrationKeys,
         SEARCH_PROJECTION_CURSOR_SECRET: searchCursorSecret,
         BILLING_AUTHORITY_CURSOR_SECRET: billingCursorSecret,
         INVITATION_LINK_SECRET: invitationLinkSecret,
@@ -203,6 +235,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
           'NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS',
           notificationKeys,
         ],
+        ['storage-service', 'STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS', storageKeys],
+        ['document-service', 'DOCUMENT_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS', documentKeys],
+        ['automation-service', 'AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS', automationKeys],
+        ['integration-service', 'INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS', integrationKeys],
       ] as const;
       for (const [issuer, variable, fragment] of fallbacks) {
         if (!fragment || fragment === 'null' || Object.hasOwn(trusted, issuer)) continue;

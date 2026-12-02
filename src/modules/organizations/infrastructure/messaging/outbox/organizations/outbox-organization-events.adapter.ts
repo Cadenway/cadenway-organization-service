@@ -11,6 +11,7 @@ import type { OrganizationEvents } from '../../../../application/ports/outbound/
 import type { Invitation } from '../../../../domain/aggregates/invitation/invitation.aggregate.js';
 import type { Member } from '../../../../domain/aggregates/member/member.aggregate.js';
 import type { Organization } from '../../../../domain/aggregates/organization/organization.aggregate.js';
+import type { OrganizationDeletion } from '../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
 import type { InvitationState } from '../../../../domain/value-objects/invitations/invitation-state.value-object.js';
 import type { MemberState } from '../../../../domain/value-objects/members/member-state.value-object.js';
 import type { Role } from '../../../../domain/value-objects/members/role.value-object.js';
@@ -22,7 +23,8 @@ import type { OrganizationState } from '../../../../domain/value-objects/organiz
  *
  * @description
  * The actor of the events this service emits on its own, without a person acting: the removals of
- * the memberships of a deleted account (`member.removed.v1` in `asyncapi/organization-service.yaml`).
+ * the memberships of a deleted account (`member.removed.v1` in `asyncapi/organization-service.yaml`)
+ * and the final deletion of an organization (`organization.deleted.v1`).
  *
  * @type {{ readonly type: 'system'; readonly id: string }}
  */
@@ -402,6 +404,96 @@ export class OutboxOrganizationEvents implements OrganizationEvents {
       language: mail.language,
     });
     this.onAppend();
+  }
+
+  /**
+   * Method organizationDeletionScheduled
+   *
+   * @description
+   * Appends `organization.deletion-scheduled.v1`; its actor is the owner.
+   *
+   * @param {Organization} organization - The organization after the scheduling.
+   * @param {OrganizationDeletion} deletion - The pending deletion.
+   * @param {string} actorUserId - The owner.
+   * @returns {Promise<void>} Resolves once appended.
+   */
+  public async organizationDeletionScheduled(
+    organization: Organization,
+    deletion: OrganizationDeletion,
+    actorUserId: string,
+  ): Promise<void> {
+    const state: OrganizationState = organization.snapshot;
+    await this.outbox.append(this.transaction, eventSchemas, 'organization.deletion-scheduled.v1', {
+      organizationId: state.id,
+      actor: { type: 'user', id: actorUserId },
+      version: state.version,
+      deletionId: deletion.id,
+      deletionSequence: state.deletionSequence,
+      deleteAt: deletion.snapshot.deleteAt.toISOString(),
+      organization: { name: state.name },
+    });
+    this.onAppend();
+  }
+
+  /**
+   * Method organizationDeletionCancelled
+   *
+   * @description
+   * Appends `organization.deletion-cancelled.v1`; its actor is the owner.
+   *
+   * @param {Organization} organization - The organization after the cancellation.
+   * @param {OrganizationDeletion} deletion - The cancelled deletion.
+   * @param {string} actorUserId - The owner.
+   * @returns {Promise<void>} Resolves once appended.
+   */
+  public async organizationDeletionCancelled(
+    organization: Organization,
+    deletion: OrganizationDeletion,
+    actorUserId: string,
+  ): Promise<void> {
+    const state: OrganizationState = organization.snapshot;
+    await this.outbox.append(this.transaction, eventSchemas, 'organization.deletion-cancelled.v1', {
+      organizationId: state.id,
+      actor: { type: 'user', id: actorUserId },
+      version: state.version,
+      deletionId: deletion.id,
+      deletionSequence: state.deletionSequence,
+    });
+    this.onAppend();
+  }
+
+  /**
+   * Method organizationDeleted
+   *
+   * @description
+   * Appends `organization.deleted.v1` with the system actor, in the system transaction of the
+   * final deletion, which the outbox accepts for an event of any organization.
+   *
+   * @param {Organization} organization - The organization after its final deletion.
+   * @param {OrganizationDeletion} deletion - The deletion carried out.
+   * @returns {Promise<Date>} The `occurredAt` the outbox assigned.
+   */
+  public async organizationDeleted(
+    organization: Organization,
+    deletion: OrganizationDeletion,
+  ): Promise<Date> {
+    const state: OrganizationState = organization.snapshot;
+    const appended = await this.outbox.append(
+      this.transaction,
+      eventSchemas,
+      'organization.deleted.v1',
+      {
+        organizationId: state.id,
+        actor: SYSTEM_ACTOR,
+        version: state.version,
+        deletionId: deletion.id,
+        deletionSequence: state.deletionSequence,
+        ownerUserId: state.ownerUserId,
+        organization: { name: state.name },
+      },
+    );
+    this.onAppend();
+    return new Date(appended.occurredAt);
   }
   // #endregion
 }

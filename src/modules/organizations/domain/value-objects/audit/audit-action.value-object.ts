@@ -12,6 +12,8 @@ export type AuditAction =
   | 'ownership-transfer.requested'
   | 'ownership-transfer.cancelled'
   | 'organization.ownership-transferred'
+  | 'organization.deletion-scheduled'
+  | 'organization.deletion-cancelled'
   | 'member.joined'
   | 'member.role-changed'
   | 'member.removed'
@@ -35,6 +37,8 @@ const CATEGORIES: Readonly<Record<AuditAction, AuditCategory>> = {
   'ownership-transfer.requested': 'organization',
   'ownership-transfer.cancelled': 'organization',
   'organization.ownership-transferred': 'organization',
+  'organization.deletion-scheduled': 'organization',
+  'organization.deletion-cancelled': 'organization',
   'member.joined': 'members',
   'member.role-changed': 'members',
   'member.removed': 'members',

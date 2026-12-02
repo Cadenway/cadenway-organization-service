@@ -45,7 +45,7 @@ export const requestReplays = pgTable(
     ),
     check(
       'request_replays_operation_check',
-      sql`${table.operation} in ('invitation-link.create', 'invitation-link.regenerate', 'ownership-transfer.request')`,
+      sql`${table.operation} in ('invitation-link.create', 'invitation-link.regenerate', 'ownership-transfer.request', 'organization-deletion.schedule')`,
     ),
     check('request_replays_key_digest_check', sql`${table.keyDigest} ~ '^[0-9a-f]{64}$'`),
     check('request_replays_request_digest_check', sql`${table.requestDigest} ~ '^[0-9a-f]{64}$'`),

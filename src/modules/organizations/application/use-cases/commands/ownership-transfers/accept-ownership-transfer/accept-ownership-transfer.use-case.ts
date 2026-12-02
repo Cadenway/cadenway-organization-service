@@ -128,6 +128,11 @@ export class AcceptOwnershipTransfer {
     const organization: Organization | null = await store.organizations.findForChange(
       seen.organizationId,
     );
+    // Judged under the lock every deletion transition takes first: an acceptance that waited for a
+    // scheduling sees the organization gone and changes no ownership of it.
+    if (organization !== null && !organization.isActive()) {
+      throw new OrganizationRefusal({ reason: 'ownership-transfer-not-found' });
+    }
     const transfer: OwnershipTransfer = await lockProposedTransfer(
       store,
       located,

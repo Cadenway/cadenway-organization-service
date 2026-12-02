@@ -52,6 +52,12 @@ export const invitations = pgTable(
     index('invitations_email_pending_index')
       .on(table.email, table.sentAt.desc(), table.id.desc())
       .where(sql`${table.status} = 'pending'`),
+    // The answered and revoked invitations of an organization, for the erasure of a deleted one
+    // (the pending ones have theirs above). `0021` declares it; `src/migrate.ts` builds it
+    // concurrently.
+    index('invitations_organization_answered_index')
+      .on(table.organizationId, table.id)
+      .where(sql`${table.status} <> 'pending'`),
     check('invitations_role_check', sql`${table.role} in ('admin', 'member', 'guest')`),
     check(
       'invitations_status_check',

@@ -1,6 +1,6 @@
 import { requireOrganizationId } from '@cadenway/nest-common';
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { and, asc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
 import type { MemberFilters } from '../../../../../application/models/members/member-filters.model.js';
@@ -20,6 +20,8 @@ import type { MemberRow } from '../../mappers/members/member.mapper.js';
 import { toPage } from '../../mappers/pagination/page.mapper.js';
 import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
 import { members } from '../../schemas/members/member.schema.js';
+import { organizations } from '../../schemas/organizations/organization.schema.js';
+import { notDeletedOrganization } from '../../mappers/organizations/organization-lifecycle.mapper.js';
 
 /**
  * Interface MemberListRow
@@ -248,7 +250,24 @@ export class DrizzleMemberRepository implements MemberRepository {
       .where(and(eq(members.userId, userId), isNull(members.removedAt)))
       .orderBy(asc(members.organizationId), asc(members.id))
       .for('update');
-    return rows.map(toMember);
+    const organizationIds: string[] = [...new Set(rows.map((row) => row.organizationId))];
+    if (organizationIds.length === 0) {
+      return [];
+    }
+    // Then their organizations, `FOR NO KEY UPDATE` like every deletion transition, the order of
+    // the role changes (the memberships, then the organization): a final deletion that commits
+    // first leaves its organization out (the lock re-reads the row), one that comes second waits
+    // for the removal, so no `member.removed.v1` follows `organization.deleted.v1`.
+    const kept: { id: string }[] = await this.db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(
+        and(inArray(organizations.id, organizationIds), ne(organizations.lifecycle, 'deleted')),
+      )
+      .orderBy(asc(organizations.id))
+      .for('no key update');
+    const served = new Set<string>(kept.map(({ id }) => id));
+    return rows.filter((row) => served.has(row.organizationId)).map(toMember);
   }
 
   /** Bounds the evidence sent to Identity to active owner rows for the account. */
@@ -256,7 +275,15 @@ export class DrizzleMemberRepository implements MemberRepository {
     const rows = await this.db
       .select({ organizationId: members.organizationId })
       .from(members)
-      .where(and(eq(members.userId, userId), eq(members.role, 'owner'), isNull(members.removedAt)))
+      .where(
+        and(
+          eq(members.userId, userId),
+          eq(members.role, 'owner'),
+          isNull(members.removedAt),
+          // A pending deletion still counts as an ownership until the final deletion.
+          notDeletedOrganization(members.organizationId),
+        ),
+      )
       .orderBy(asc(members.organizationId))
       .limit(limit);
     return rows.map(({ organizationId }) => organizationId);

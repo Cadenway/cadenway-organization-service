@@ -9,6 +9,9 @@ import { InvitationResendThrottledError } from '../../../domain/errors/invitatio
 import { InvitationRevokedError } from '../../../domain/errors/invitations/invitation-revoked.error.js';
 import { InvitationLinkDomainMismatchError } from '../../../domain/errors/invitation-links/invitation-link-domain-mismatch.error.js';
 import { InvitationLinkExpiredError } from '../../../domain/errors/invitation-links/invitation-link-expired.error.js';
+import { OrganizationDeletionConfirmationMismatchError } from '../../../domain/errors/organization-deletions/organization-deletion-confirmation-mismatch.error.js';
+import { OrganizationInactiveError } from '../../../domain/errors/organization-deletions/organization-inactive.error.js';
+import { OrganizationDeletionNotPendingError } from '../../../domain/errors/organization-deletions/organization-deletion-not-pending.error.js';
 import { OwnershipTransferNotPendingError } from '../../../domain/errors/ownership-transfers/ownership-transfer-not-pending.error.js';
 import { OwnershipTransferRecipientIneligibleError } from '../../../domain/errors/ownership-transfers/ownership-transfer-recipient-ineligible.error.js';
 import { MemberRemovedError } from '../../../domain/errors/members/member-removed.error.js';
@@ -103,6 +106,15 @@ function refusalOf(error: unknown): Refusal | null {
   }
   if (error instanceof OwnershipTransferRecipientIneligibleError) {
     return { reason: 'ownership-transfer-recipient-ineligible', role: error.role };
+  }
+  if (error instanceof OrganizationDeletionConfirmationMismatchError) {
+    return { reason: 'organization-deletion-confirmation-mismatch' };
+  }
+  if (error instanceof OrganizationInactiveError) {
+    return { reason: 'organization-not-found' };
+  }
+  if (error instanceof OrganizationDeletionNotPendingError) {
+    return { reason: 'organization-deletion-not-found' };
   }
   if (error instanceof InvitationLinkExpiredError) {
     return { reason: 'invitation-link-expired', expiresAt: error.expiresAt };

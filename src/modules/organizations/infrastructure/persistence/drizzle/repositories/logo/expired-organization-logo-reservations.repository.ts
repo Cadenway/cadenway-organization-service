@@ -2,6 +2,7 @@ import type { SystemTransactionRunner } from '@cadenway/nest-common/database';
 import { sql } from 'drizzle-orm';
 
 import type { AbandonOrganizationLogoUploadInput } from '../../../../../application/use-cases/commands/logo/abandon-organization-logo-upload/abandon-organization-logo-upload.input.js';
+import { notDeletedOrganization } from '../../mappers/organizations/organization-lifecycle.mapper.js';
 import { organizationLogoReservations } from '../../schemas/logo/organization-logo-reservation.schema.js';
 
 /** Reads a bounded set of due reservation identities before per-tenant cleanup transactions. */
@@ -25,7 +26,7 @@ export class ExpiredOrganizationLogoReservations {
           })
           .from(reservation)
           .where(
-            sql`${reservation.state} = 'pending' and ${reservation.expiresAt} <= statement_timestamp()`,
+            sql`${reservation.state} = 'pending' and ${reservation.expiresAt} <= statement_timestamp() and ${notDeletedOrganization(reservation.organizationId)}`,
           )
           .orderBy(reservation.expiresAt, reservation.organizationId, reservation.uploadId)
           .limit(100),

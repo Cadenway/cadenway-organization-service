@@ -3,6 +3,7 @@ import { and, asc, eq, gt, isNull } from 'drizzle-orm';
 
 import type { AccountMembershipsReader } from '../../../../../application/ports/outbound/persistence/members/account-memberships-reader.port.js';
 import { members } from '../../schemas/members/member.schema.js';
+import { activeOrganization } from '../../mappers/organizations/organization-lifecycle.mapper.js';
 
 /** Largest read: a page of 100 and its lookahead row. */
 const MAX_PAGE_WITH_LOOKAHEAD = 101;
@@ -39,6 +40,8 @@ export class DrizzleAccountMembershipsReader implements AccountMembershipsReader
             and(
               eq(members.userId, userId),
               isNull(members.removedAt),
+              // Nobody has access to an organization whose deletion is scheduled or done.
+              activeOrganization(members.organizationId),
               afterOrganizationId === null
                 ? undefined
                 : gt(members.organizationId, afterOrganizationId),

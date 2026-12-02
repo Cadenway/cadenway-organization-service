@@ -1,5 +1,6 @@
 import type { Invitation } from '../../../../../domain/aggregates/invitation/invitation.aggregate.js';
 import type { InvitationLink } from '../../../../../domain/aggregates/invitation-link/invitation-link.aggregate.js';
+import type { OrganizationDeletion } from '../../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
 import type { OwnershipTransfer } from '../../../../../domain/aggregates/ownership-transfer/ownership-transfer.aggregate.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
 import type { UnitOfWorkOptions } from '../../../../models/transactions/unit-of-work-options.model.js';
@@ -20,6 +21,9 @@ export interface OrganizationsUnitOfWork {
    *
    * @description
    * Runs `work` in the tenant transaction of the organization of the verified request context.
+   * Unless `options.reachInactive`, an organization whose deletion is scheduled or done is refused
+   * with `OrganizationInactiveError` before the work, which the use cases answer
+   * `organization-not-found`: the access cut of the deletion.
    *
    * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
    * @param {UnitOfWorkOptions} options - How the transaction is opened.
@@ -84,6 +88,25 @@ export interface OrganizationsUnitOfWork {
    */
   runInOrganizationOfTransfer<TResult>(
     transfer: OwnershipTransfer,
+    actorUserId: string,
+    work: (store: OrganizationsStore) => Promise<TResult>,
+  ): Promise<TResult>;
+
+  /**
+   * Method runInOrganizationOfDeletion
+   *
+   * @description
+   * Runs `work` in the tenant transaction of the organization of a located deletion, for its owner
+   * cancelling it from outside the organization. It takes the located deletion, never an id of the
+   * request; the work locks and checks it again.
+   *
+   * @param {OrganizationDeletion} deletion - The located deletion.
+   * @param {string} actorUserId - The verified actor of the request.
+   * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
+   * @returns {Promise<TResult>} What the work resolved with, once committed.
+   */
+  runInOrganizationOfDeletion<TResult>(
+    deletion: OrganizationDeletion,
     actorUserId: string,
     work: (store: OrganizationsStore) => Promise<TResult>,
   ): Promise<TResult>;

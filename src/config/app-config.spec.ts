@@ -38,6 +38,7 @@ describe('appConfigSchema', () => {
       AUDIT_LOG_QUOTA_V2_ENABLED: false,
       INVITATION_BATCH_BUDGET_ENFORCED: false,
       OWNERSHIP_TRANSFERS_ENABLED: false,
+      ORGANIZATION_DELETION_ENABLED: false,
       INTERNAL_TOKEN_AUDIENCE: 'organization-service',
       INTERNAL_TOKEN_TRUSTED_ISSUERS: {
         'api-gateway': [
@@ -105,6 +106,20 @@ describe('appConfigSchema', () => {
     expect(() =>
       loadConfig(appConfigSchema, { ...complete, INVITATION_BATCH_BUDGET_ENFORCED: 'yes' }),
     ).toThrow();
+  });
+
+  it('enables the deletion only with the key of the cursor of the deleted organizations', () => {
+    expect(loadConfig(appConfigSchema, complete).ORGANIZATION_DELETION_ENABLED).toBe(false);
+    expect(() =>
+      loadConfig(appConfigSchema, { ...complete, ORGANIZATION_DELETION_ENABLED: 'true' }),
+    ).toThrow(/SEARCH_PROJECTION_CURSOR_SECRET/u);
+    expect(
+      loadConfig(appConfigSchema, {
+        ...complete,
+        ORGANIZATION_DELETION_ENABLED: 'true',
+        SEARCH_PROJECTION_CURSOR_SECRET: Buffer.alloc(32, 3).toString('base64url'),
+      }).ORGANIZATION_DELETION_ENABLED,
+    ).toBe(true);
   });
 
   it('enables the Billing consumer independently of seat quota enforcement', () => {

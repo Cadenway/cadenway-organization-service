@@ -11,5 +11,8 @@ export interface GetSearchMembershipOutput {
 
   /** Version of the membership aggregate. */
   readonly version: number;
+
+  /** Generation of the personal API tokens of the organization, one more at each cancelled deletion. */
+  readonly apiTokenGeneration: number;
   // #endregion
 }

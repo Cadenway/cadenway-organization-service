@@ -51,6 +51,11 @@ import {
   InvitationLinkInspectionController,
 } from './presentation/http/controllers/invitation-links/invitation-link-joins.controller.js';
 import { InvitationLinkController } from './presentation/http/controllers/invitation-links/invitation-link.controller.js';
+import { deleteDueOrganizationsHandlerProvider } from './composition/providers/adapters/organization-deletions/delete-due-organizations-handler.provider.js';
+import { organizationDeletionProviders } from './composition/providers/use-cases/organization-deletions/organization-deletion.provider.js';
+import { DeletedOrganizationsController } from './presentation/http/controllers/organization-deletions/deleted-organizations.controller.js';
+import { OrganizationDeletionController } from './presentation/http/controllers/organization-deletions/organization-deletion.controller.js';
+import { OwnedOrganizationDeletionsController } from './presentation/http/controllers/organization-deletions/owned-organization-deletions.controller.js';
 import { ownershipTransferProviders } from './composition/providers/use-cases/ownership-transfers/ownership-transfer.provider.js';
 import { OwnershipTransferController } from './presentation/http/controllers/ownership-transfers/ownership-transfer.controller.js';
 import { ReceivedOwnershipTransfersController } from './presentation/http/controllers/ownership-transfers/received-ownership-transfers.controller.js';
@@ -105,12 +110,17 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
     InvitationLinkAcceptanceController,
     OwnershipTransferController,
     ReceivedOwnershipTransfersController,
+    OrganizationDeletionController,
+    OwnedOrganizationDeletionsController,
+    DeletedOrganizationsController,
   ],
   providers: [
     unitOfWorkProvider,
     clockProvider,
     ...invitationLinkProviders,
     ...ownershipTransferProviders,
+    ...organizationDeletionProviders,
+    deleteDueOrganizationsHandlerProvider,
     ...organizationLogoProviders,
     ...billingAuthorityProviders,
     applySeatEntitlementProvider,

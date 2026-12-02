@@ -26,7 +26,10 @@ P2c-2:
   and the join with it;
 - the transfer of ownership (B12b): at most one pending per organization, valid 7 days, from the
   owner to an admin or a member, accepted, declined, cancelled or replaced; its acceptance is the
-  only change that gives or takes the role `owner`.
+  only change that gives or takes the role `owner`;
+- the deletion of an organization (B12): scheduled by the owner 30 days ahead, cutting every
+  access at once, cancellable by the owner until `deleteAt`, then carried out by a job that writes
+  the tombstone, appends `organization.deleted.v1` and erases the rows of the organization.
 
 One module, five areas: the creation writes an organization, its owner and its invitations in one
 transaction, an acceptance writes an invitation and a membership, and the member list sorts and
@@ -34,7 +37,7 @@ searches by the names of the directory in one query, and every audited action re
 its own transaction; separate modules could not join their tables nor share those transactions. It does not own the current organization of a session, the personal API tokens or the
 copy of the memberships that introspection reads (identity-service), the scopes and the rate
 limit (api-gateway), nor the invitation email (notification-service, from `invitation.issued.v1`).
-Verified domains, auto-join and deletion are later phases.
+Verified domains and auto-join are later phases.
 
 ## Public entry points
 
@@ -63,6 +66,9 @@ providers of the module; no other module imports it.
 | `invitation_links`               | `organization_id`, the slot; unique `link_id`, unique `token_digest`             | `organization_id`, policy forced                       |
 | `request_replays`                | (`organization_id`, `actor_user_id`, `operation`, `key_digest`)                  | `organization_id`, policy forced                       |
 | `ownership_transfers`            | `id` (UUID v7); one `pending` per `organization_id`                              | `organization_id`, policy forced                       |
+| `organization_deletions`         | `id` (UUID v7); one `pending` per `organization_id`                              | `organization_id`, policy forced                       |
+| `deleted_organizations`          | `organization_id`, the tombstone, never removed                                  | None: the organization is gone, no policy              |
+| `organization_erasures`          | `organization_id`, the durable erasure work of a deleted organization            | None: the organization is gone, no policy              |
 
 Created by `migrations/0001_organizations_members_invitations.sql` and
 `migrations/0002_invitation_emails.sql`, with the `FORCE ROW LEVEL SECURITY` statements added by
@@ -328,6 +334,27 @@ check is added `NOT VALID`: every existing row satisfies the former, narrower on
 while the table is locked; new rows are checked. The previous release writes no limit below 5, and
 a rollback keeps the wider check, which it never violates.
 
+`migrations/0021_organization_deletion.sql` adds the deletion of an organization. It sets
+`lock_timeout` to 5 s and locks `organizations`, `audit_entries` and `request_replays` first, in that
+order (the retry of `src/migrate.ts` as for 0020), then adds to `organizations` `lifecycle`
+(`active`, `deletion-scheduled`, `deleted`, default `active`), `deletion_sequence` and
+`api_token_generation` (default `0`), constant defaults that rewrite nothing; widens the action
+check of `audit_entries` (`organization.deletion-scheduled`, `organization.deletion-cancelled`) and
+the operation check of `request_replays` (`organization-deletion.schedule`); every new or widened
+check is `NOT VALID`, since every existing row satisfies it. It creates `organization_deletions`
+(`FORCE ROW LEVEL SECURITY` added by hand): one row per scheduled deletion with its owner,
+`scheduled_at`, `delete_at`, `status` (`pending`, `cancelled`, `completed`) and `ended_at`, a partial
+unique index of one `pending` per organization, the due index `(delete_at, id)` and the owner index
+`(owner_user_id, delete_at, id)`, both on `pending`; `deleted_organizations`, the tombstones,
+indexed by `(deleted_at, organization_id)`; and `organization_erasures`, the erasure work with its
+lease. The new tables are empty, so their indexes are built in the migration transaction.
+`invitations_organization_answered_index` (`organization_id`, `id`) where `status <> 'pending'`,
+which scopes the erasure of the answered and revoked invitations to their organization, is declared
+there and built concurrently by `finishInvitationOrganizationIndex` in `src/migrate.ts` once the
+transaction commits, without blocking the writes of `invitations`; the release before ignores it.
+Additive: the previous release never reads the new columns or tables, and inserts organizations
+with the defaults; a rollback keeps them (see Deletion of an organization).
+
 ## API
 
 From `openapi/internal/organization-service.yaml` of the installed `@cadenway/contracts`; issuer
@@ -398,46 +425,51 @@ the legacy baseline, Billing's version zero, until Billing commits the current F
 the next version. Existing members keep their access if the organization is over the reduced
 limit; admission refuses new seats until the count falls under it.
 
-| Route                                                                                | Organization | Success                     | Refusals                                                                                                                                                                                                                                                                                          |
-| ------------------------------------------------------------------------------------ | ------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /internal/v1/organizations`                                                    | None         | 201, `Location`, `ETag`     | 400, 404 `user.not-synchronized`, 409 `organization.slug-taken`, 422 `organization.slug-invalid` or `organization.slug-reserved`                                                                                                                                                                  |
-| `GET /internal/v1/organizations`                                                     | None         | 200                         | 400                                                                                                                                                                                                                                                                                               |
-| `GET /internal/v1/organization`                                                      | Required     | 200, `ETag`                 | 404 `organization.not-found`                                                                                                                                                                                                                                                                      |
-| `PATCH /internal/v1/organization`                                                    | Required     | 200, `ETag`                 | 400, 403 `organization.role-forbidden`, 404, 409 `organization.slug-taken`, 412 `request.version-mismatch`, 422 `organization.slug-reserved`                                                                                                                                                      |
-| `POST /internal/v1/organization/logo/uploads`                                        | Required     | 201, `Location`             | 400, 403, 404, 409 key reuse, 422 unsupported declaration or size                                                                                                                                                                                                                                 |
-| `GET /internal/v1/organization/logo/uploads/{uploadId}`                              | Required     | 200                         | 400, 403, 404, 409 expired or superseded                                                                                                                                                                                                                                                          |
-| `PUT /internal/v1/organization/logo`                                                 | Required     | 204, `ETag`                 | 400, 403, 404, 409 expired or superseded, 412 `request.version-mismatch`                                                                                                                                                                                                                          |
-| `DELETE /internal/v1/organization/logo`                                              | Required     | 204, `ETag`                 | 400, 403, 404, 412 `request.version-mismatch`                                                                                                                                                                                                                                                     |
-| `GET /internal/v1/members`                                                           | Required     | 200                         | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                                                                                                                                                              |
-| `QUERY /internal/v1/members`                                                         | Required     | 200                         | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                                                                                                                                                              |
-| `POST /internal/v1/member-names/lookup`                                              | Required     | 200                         | 400, 404 `organization.not-found`                                                                                                                                                                                                                                                                 |
-| `GET /internal/v1/members/{memberId}`                                                | Required     | 200, `ETag`                 | 400, 403, 404 `member.not-found`                                                                                                                                                                                                                                                                  |
-| `PATCH /internal/v1/members/{memberId}`                                              | Required     | 200, `ETag`                 | 400, 403, 404, 412 `request.version-mismatch`, 422 `member.owner-protected`                                                                                                                                                                                                                       |
-| `DELETE /internal/v1/members/{memberId}`                                             | Required     | 204                         | 400, 403, 404, 422 `member.owner-protected`                                                                                                                                                                                                                                                       |
-| `POST /internal/v1/invitations`                                                      | Required     | 200                         | 400, 403, 404 `organization.not-found`, 409 `idempotency.request-in-progress`, 422 `idempotency.key-reused`, 429 `invitation.daily-limit-reached`                                                                                                                                                 |
-| `POST /internal/v1/invitation-batches`                                               | Required     | 200                         | As above; 400 also without `Idempotency-Key`, which it requires; both, with a key, 429 `invitation.keyed-batch-limit-reached`                                                                                                                                                                     |
-| `GET /internal/v1/invitations`                                                       | Required     | 200                         | 400, 403, 404                                                                                                                                                                                                                                                                                     |
-| `GET /internal/v1/invitations/{invitationId}`                                        | Required     | 200, `no-store`, no tag     | 400, 403, 404 `invitation.not-found` or `organization.not-found`                                                                                                                                                                                                                                  |
-| `DELETE /internal/v1/invitations/{invitationId}`                                     | Required     | 204                         | 400, 403, 404 `invitation.not-found`, 409 `invitation.answered`                                                                                                                                                                                                                                   |
-| `POST /internal/v1/invitations/{invitationId}/resend`                                | Required     | 200, `ETag`                 | 400, 403, 404, 409 `invitation.revoked`, `invitation.answered`, 429 `invitation.resend-throttled`, `invitation.daily-limit-reached`                                                                                                                                                               |
-| `GET /internal/v1/users/{userId}/invitations`                                        | None         | 200                         | 400, 404 `user.not-found`                                                                                                                                                                                                                                                                         |
-| `GET /internal/v1/users/{userId}/memberships` (Realtime)                             | None         | 200, `no-store`             | 400, 403 `auth.actor-not-allowed`, `auth.organization-not-allowed`, 503 `organization.unavailable`                                                                                                                                                                                                |
-| `POST /internal/v1/users/{userId}/invitations/{id}/accept`                           | None         | 200                         | 400, 403 `invitation.email-mismatch`, 404 `invitation.not-found`, `user.not-found`, 409 `invitation.revoked`, `invitation.answered`, `invitation.expired`                                                                                                                                         |
-| `POST /internal/v1/users/{userId}/invitations/{id}/refuse`                           | None         | 204                         | As the acceptance                                                                                                                                                                                                                                                                                 |
-| `GET /internal/v1/audit-log`                                                         | Required     | 200, `no-store`             | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                                                                                                                                                              |
-| `GET /internal/v1/audit-log/export`                                                  | Required     | 200 `text/csv`, `no-store`  | 400, 403, 404, 422 `audit-log.export-row-limit-reached`                                                                                                                                                                                                                                           |
-| `GET /internal/v1/organization/invitation-link`                                      | Required     | 200, `no-store`             | 400, 403 `organization.role-forbidden`, 404 `invitation-link.not-found` (a non-member included)                                                                                                                                                                                                   |
-| `POST /internal/v1/organization/invitation-link`                                     | Required     | 201, `Location`, `no-store` | 400 (`Idempotency-Key` required), 403, 404, 409 `invitation-link.replay-superseded` or `idempotency.request-in-progress`, 422 `idempotency.key-reused`, 429 `rate-limit.exceeded` (undeclared)                                                                                                    |
-| `DELETE /internal/v1/organization/invitation-link`                                   | Required     | 204                         | 400, 403, 404 `organization.not-found`                                                                                                                                                                                                                                                            |
-| `POST /internal/v1/organization/invitation-link/regenerate`                          | Required     | 200, `no-store`             | As the creation, but 404 `invitation-link.not-found` (no link, or a non-member)                                                                                                                                                                                                                   |
-| `POST /internal/v1/invitation-links/inspection`                                      | None         | 200, `no-store`             | 400, 404 `invitation-link.not-found`, 409 `invitation-link.expired`; actor `anonymous` or `user`                                                                                                                                                                                                  |
-| `POST /internal/v1/users/{userId}/invitation-links/acceptance`                       | None         | 200                         | 400, 403 `invitation-link.email-domain-mismatch`, 404 `invitation-link.not-found`, `user.not-synchronized`, `user.not-found`, 409 `invitation-link.expired`, `organization.seat-quota-exceeded`, 503 `upstream.unavailable`                                                                       |
-| `GET /internal/v1/organization/ownership-transfer` (switch)                          | Required     | 200, `no-store`             | 400, 403 `organization.role-forbidden`, 404 `ownership-transfer.not-found` or `organization.not-found`                                                                                                                                                                                            |
-| `POST /internal/v1/organization/ownership-transfer` (switch)                         | Required     | 201, `Location`, `no-store` | 400 (`Idempotency-Key` required), 403, 404 `member.not-found`, 409 `ownership-transfer.replay-superseded` or `idempotency.request-in-progress`, 412 `request.version-mismatch`, 422 `ownership-transfer.recipient-ineligible` or `idempotency.key-reused`, 429 `rate-limit.exceeded` (undeclared) |
-| `DELETE /internal/v1/organization/ownership-transfer` (switch)                       | Required     | 204                         | 400, 403, 404 `organization.not-found`                                                                                                                                                                                                                                                            |
-| `GET /internal/v1/users/{userId}/ownership-transfers` (switch)                       | None         | 200, `no-store`             | 400, 404 `user.not-found`                                                                                                                                                                                                                                                                         |
-| `POST /internal/v1/users/{userId}/ownership-transfers/{transferId}/accept` (switch)  | None         | 200, `no-store`             | 400, 404 `ownership-transfer.not-found` or `user.not-found`, 409 `ownership-transfer.not-pending`                                                                                                                                                                                                 |
-| `POST /internal/v1/users/{userId}/ownership-transfers/{transferId}/decline` (switch) | None         | 204                         | As the acceptance                                                                                                                                                                                                                                                                                 |
+| Route                                                                                                 | Organization | Success                     | Refusals                                                                                                                                                                                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------- | ------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /internal/v1/organizations`                                                                     | None         | 201, `Location`, `ETag`     | 400, 404 `user.not-synchronized`, 409 `organization.slug-taken`, 422 `organization.slug-invalid` or `organization.slug-reserved`                                                                                                                                                                  |
+| `GET /internal/v1/organizations`                                                                      | None         | 200                         | 400                                                                                                                                                                                                                                                                                               |
+| `GET /internal/v1/organization`                                                                       | Required     | 200, `ETag`                 | 404 `organization.not-found`                                                                                                                                                                                                                                                                      |
+| `PATCH /internal/v1/organization`                                                                     | Required     | 200, `ETag`                 | 400, 403 `organization.role-forbidden`, 404, 409 `organization.slug-taken`, 412 `request.version-mismatch`, 422 `organization.slug-reserved`                                                                                                                                                      |
+| `POST /internal/v1/organization/logo/uploads`                                                         | Required     | 201, `Location`             | 400, 403, 404, 409 key reuse, 422 unsupported declaration or size                                                                                                                                                                                                                                 |
+| `GET /internal/v1/organization/logo/uploads/{uploadId}`                                               | Required     | 200                         | 400, 403, 404, 409 expired or superseded                                                                                                                                                                                                                                                          |
+| `PUT /internal/v1/organization/logo`                                                                  | Required     | 204, `ETag`                 | 400, 403, 404, 409 expired or superseded, 412 `request.version-mismatch`                                                                                                                                                                                                                          |
+| `DELETE /internal/v1/organization/logo`                                                               | Required     | 204, `ETag`                 | 400, 403, 404, 412 `request.version-mismatch`                                                                                                                                                                                                                                                     |
+| `GET /internal/v1/members`                                                                            | Required     | 200                         | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                                                                                                                                                              |
+| `QUERY /internal/v1/members`                                                                          | Required     | 200                         | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                                                                                                                                                              |
+| `POST /internal/v1/member-names/lookup`                                                               | Required     | 200                         | 400, 404 `organization.not-found`                                                                                                                                                                                                                                                                 |
+| `GET /internal/v1/members/{memberId}`                                                                 | Required     | 200, `ETag`                 | 400, 403, 404 `member.not-found`                                                                                                                                                                                                                                                                  |
+| `PATCH /internal/v1/members/{memberId}`                                                               | Required     | 200, `ETag`                 | 400, 403, 404, 412 `request.version-mismatch`, 422 `member.owner-protected`                                                                                                                                                                                                                       |
+| `DELETE /internal/v1/members/{memberId}`                                                              | Required     | 204                         | 400, 403, 404, 422 `member.owner-protected`                                                                                                                                                                                                                                                       |
+| `POST /internal/v1/invitations`                                                                       | Required     | 200                         | 400, 403, 404 `organization.not-found`, 409 `idempotency.request-in-progress`, 422 `idempotency.key-reused`, 429 `invitation.daily-limit-reached`                                                                                                                                                 |
+| `POST /internal/v1/invitation-batches`                                                                | Required     | 200                         | As above; 400 also without `Idempotency-Key`, which it requires; both, with a key, 429 `invitation.keyed-batch-limit-reached`                                                                                                                                                                     |
+| `GET /internal/v1/invitations`                                                                        | Required     | 200                         | 400, 403, 404                                                                                                                                                                                                                                                                                     |
+| `GET /internal/v1/invitations/{invitationId}`                                                         | Required     | 200, `no-store`, no tag     | 400, 403, 404 `invitation.not-found` or `organization.not-found`                                                                                                                                                                                                                                  |
+| `DELETE /internal/v1/invitations/{invitationId}`                                                      | Required     | 204                         | 400, 403, 404 `invitation.not-found`, 409 `invitation.answered`                                                                                                                                                                                                                                   |
+| `POST /internal/v1/invitations/{invitationId}/resend`                                                 | Required     | 200, `ETag`                 | 400, 403, 404, 409 `invitation.revoked`, `invitation.answered`, 429 `invitation.resend-throttled`, `invitation.daily-limit-reached`                                                                                                                                                               |
+| `GET /internal/v1/users/{userId}/invitations`                                                         | None         | 200                         | 400, 404 `user.not-found`                                                                                                                                                                                                                                                                         |
+| `GET /internal/v1/users/{userId}/memberships` (Realtime)                                              | None         | 200, `no-store`             | 400, 403 `auth.actor-not-allowed`, `auth.organization-not-allowed`, 503 `organization.unavailable`                                                                                                                                                                                                |
+| `POST /internal/v1/users/{userId}/invitations/{id}/accept`                                            | None         | 200                         | 400, 403 `invitation.email-mismatch`, 404 `invitation.not-found`, `user.not-found`, 409 `invitation.revoked`, `invitation.answered`, `invitation.expired`                                                                                                                                         |
+| `POST /internal/v1/users/{userId}/invitations/{id}/refuse`                                            | None         | 204                         | As the acceptance                                                                                                                                                                                                                                                                                 |
+| `GET /internal/v1/audit-log`                                                                          | Required     | 200, `no-store`             | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                                                                                                                                                              |
+| `GET /internal/v1/audit-log/export`                                                                   | Required     | 200 `text/csv`, `no-store`  | 400, 403, 404, 422 `audit-log.export-row-limit-reached`                                                                                                                                                                                                                                           |
+| `GET /internal/v1/organization/invitation-link`                                                       | Required     | 200, `no-store`             | 400, 403 `organization.role-forbidden`, 404 `invitation-link.not-found` (a non-member included)                                                                                                                                                                                                   |
+| `POST /internal/v1/organization/invitation-link`                                                      | Required     | 201, `Location`, `no-store` | 400 (`Idempotency-Key` required), 403, 404, 409 `invitation-link.replay-superseded` or `idempotency.request-in-progress`, 422 `idempotency.key-reused`, 429 `rate-limit.exceeded` (undeclared)                                                                                                    |
+| `DELETE /internal/v1/organization/invitation-link`                                                    | Required     | 204                         | 400, 403, 404 `organization.not-found`                                                                                                                                                                                                                                                            |
+| `POST /internal/v1/organization/invitation-link/regenerate`                                           | Required     | 200, `no-store`             | As the creation, but 404 `invitation-link.not-found` (no link, or a non-member)                                                                                                                                                                                                                   |
+| `POST /internal/v1/invitation-links/inspection`                                                       | None         | 200, `no-store`             | 400, 404 `invitation-link.not-found`, 409 `invitation-link.expired`; actor `anonymous` or `user`                                                                                                                                                                                                  |
+| `POST /internal/v1/users/{userId}/invitation-links/acceptance`                                        | None         | 200                         | 400, 403 `invitation-link.email-domain-mismatch`, 404 `invitation-link.not-found`, `user.not-synchronized`, `user.not-found`, 409 `invitation-link.expired`, `organization.seat-quota-exceeded`, 503 `upstream.unavailable`                                                                       |
+| `GET /internal/v1/organization/ownership-transfer` (switch)                                           | Required     | 200, `no-store`             | 400, 403 `organization.role-forbidden`, 404 `ownership-transfer.not-found` or `organization.not-found`                                                                                                                                                                                            |
+| `POST /internal/v1/organization/ownership-transfer` (switch)                                          | Required     | 201, `Location`, `no-store` | 400 (`Idempotency-Key` required), 403, 404 `member.not-found`, 409 `ownership-transfer.replay-superseded` or `idempotency.request-in-progress`, 412 `request.version-mismatch`, 422 `ownership-transfer.recipient-ineligible` or `idempotency.key-reused`, 429 `rate-limit.exceeded` (undeclared) |
+| `DELETE /internal/v1/organization/ownership-transfer` (switch)                                        | Required     | 204                         | 400, 403, 404 `organization.not-found`                                                                                                                                                                                                                                                            |
+| `GET /internal/v1/users/{userId}/ownership-transfers` (switch)                                        | None         | 200, `no-store`             | 400, 404 `user.not-found`                                                                                                                                                                                                                                                                         |
+| `POST /internal/v1/users/{userId}/ownership-transfers/{transferId}/accept` (switch)                   | None         | 200, `no-store`             | 400, 404 `ownership-transfer.not-found` or `user.not-found`, 409 `ownership-transfer.not-pending`                                                                                                                                                                                                 |
+| `POST /internal/v1/users/{userId}/ownership-transfers/{transferId}/decline` (switch)                  | None         | 204                         | As the acceptance                                                                                                                                                                                                                                                                                 |
+| `GET /internal/v1/organization/deletion-impact` (deletion switch)                                     | Required     | 200, `no-store`             | 400, 403 `organization.role-forbidden`, 404 `organization.not-found`                                                                                                                                                                                                                              |
+| `POST /internal/v1/organization/deletion` (deletion switch)                                           | Required     | 202, `no-store`             | 400 (`Idempotency-Key` required), 403, 404, 409 `organization.deletion-scheduled`, `organization.deletion-replay-superseded` or `idempotency.request-in-progress`, 412 `request.version-mismatch`, 422 `organization.deletion-confirmation-mismatch` or `idempotency.key-reused`                  |
+| `GET /internal/v1/users/{userId}/organization-deletions` (deletion switch)                            | None         | 200, `no-store`             | 400, 404 `user.not-found`                                                                                                                                                                                                                                                                         |
+| `POST /internal/v1/users/{userId}/organization-deletions/{deletionId}/cancellation` (deletion switch) | None         | 204                         | 400, 404 `organization-deletion.not-found` or `user.not-found`                                                                                                                                                                                                                                    |
+| `GET /internal/v1/deleted-organizations` (erasing services)                                           | None         | 200, `no-store`             | 400 `request.invalid` (cursor), 403 `auth.actor-not-allowed`, `auth.organization-not-allowed`, 503 `organization.unavailable`                                                                                                                                                                     |
 
 `Member` carries `twoStepVerificationEnabled`, from the user directory, only when the actor is the
 owner or an admin: in the list, the reading of a member and the answer of a change of role (which
@@ -718,6 +750,141 @@ and keeps `ownership_transfers`, which it never reads; a pending transfer whose 
 changed meanwhile can no longer be accepted once this release runs again (see Membership versions),
 and the others stay acceptable until they expire.
 
+### Deletion of an organization
+
+The deletion (`@cadenway/contracts` 0.56.0, "Deletion of an organization" of
+`openapi/internal/organization-service.yaml` and `openapi/public/organizations.yaml`, events of
+`asyncapi/organization-service.yaml`). Its four routes (the impact, the scheduling, the owner's list
+and the cancellation) are served only while `ORGANIZATION_DELETION_ENABLED` is `true` (default
+`false`, in `.env.example` and `deploy/compose.yaml`): off, `OrganizationDeletionsServedGuard`
+answers the `404 http.not-found` of an unserved route before the validation, which the gateway
+answers `503 upstream.unavailable`. **Turn it on only once every deployed service that keeps data of
+organizations or acts on them consumes `organization.deletion-scheduled.v1`,
+`organization.deletion-cancelled.v1` and `organization.deleted.v1` and recovers missed deletions
+through `GET /internal/v1/deleted-organizations`** ("Rollout of the deletion": identity-service,
+billing-service, notification-service, task-service, automation-service, integration-service,
+storage-service, document-service, search-service and realtime-gateway); nothing here can check it.
+The access cut, the final deletion job and the export of the tombstones run whatever the switch,
+and find nothing while it was never on.
+
+- **State.** `organizations.lifecycle` is `active`, `deletion-scheduled` from the commit of a
+  scheduling until its cancellation or final deletion, then `deleted` until the erasure removes the
+  row. `deletion_sequence` moves by one at every transition (scheduling, cancellation, final
+  deletion) and is the `deletionSequence` of its event; the version moves by one too.
+  `api_token_generation` moves by one at each cancellation and is the `apiTokenGeneration` of the
+  membership proof. `organization_deletions` keeps each deletion with its id (the `deletionId`), its
+  owner and `delete_at`, 30 days after the scheduling.
+- **Scheduling** (`ScheduleOrganizationDeletion`), in the order of the contract and of the locks:
+  the lifecycle lock (exclusive), the directory entries of the actor and of the recipient of a pending transfer (share), the
+  actor's membership (share, so a request of transfer, which locks it for update, comes before or
+  after), the owner only (`403`, `404 organization.not-found` for a non-member), the
+  `Idempotency-Key` (`request_replays`, operation `organization-deletion.schedule`, the canonical
+  request being the trimmed confirmation; its scoped key tried once), the organization
+  (`FOR NO KEY UPDATE`, which serializes two schedulings) and its pending deletion (`FOR UPDATE`);
+  under them another confirmation `422 idempotency.key-reused`, a record whose deletion is still the
+  pending one replays its `202` body, any other `409 organization.deletion-replay-superseded` with
+  `details.deletionId`; then `If-Match` (`412`), the confirmation
+  (`422 organization.deletion-confirmation-mismatch`) and no pending deletion
+  (`409 organization.deletion-scheduled` with `details.deleteAt`). It locks the pending transfer, the
+  invitation link slot and the pending invitations, then, in one tenant transaction: the
+  organization `deletion-scheduled`, the deletion, the pending transfer cancelled
+  (`reason: organization-deletion-scheduled`, its event and audit entry; one already expired stored
+  as expired), the link disabled, the audit entry `organization.deletion-scheduled`
+  (`details.deleteAt`), `organization.deletion-scheduled.v1` (with `organization.name`) and the
+  replay record. Its tenant transaction reaches an organization whose deletion is scheduled, for the
+  replays and the `409`; a deleted one answers `404`.
+- **Access cut.** From that commit, nobody's request reaches the organization, whoever the actor.
+  The **lifecycle lock** of each organization, a transaction advisory lock
+  (`hashtextextended('organization-lifecycle:' || id, 0)`), carries it: every write of a request
+  holds it shared for its whole transaction, every deletion transition (scheduling, cancellation,
+  final deletion) holds it exclusive, both as their first lock, before any row lock, so it closes
+  no cycle with the row locks of the module. A transition waits for the writes in flight; a write
+  that starts after it waits for its commit. `runInRequestOrganization` then reads the lifecycle
+  and refuses one that is not `active` (`OrganizationInactiveError`, `404 organization.not-found`):
+  every gateway route, the quota recipient routes and the active seat count. A write therefore
+  either commits before the scheduling (a link it created is then disabled by the scheduling, a
+  transfer it requested cancelled) or answers `404`: no change of a member, a role, an invitation,
+  the link or a transfer commits after the access cut. A read-only transaction reads the lifecycle
+  without the lock. The acceptances from outside the organization (an invitation, the link, a
+  transfer and its refusal) hold the lock shared too and answer their own not-found code for an
+  inactive organization (`invitation.not-found`, `invitation-link.not-found`,
+  `ownership-transfer.not-found`); a transfer of a scheduled organization changes no ownership. The
+  logo writes and the expiry of logo uploads hold it shared. The final deletion, which claims the
+  organization row first, only tries the lock and leaves a busy organization to the next tick. The
+  membership proof (`GET /internal/v1/search-membership`), the member names and the automation
+  recipient check filter on the lifecycle in their own snapshot. The handlers of the Billing
+  events reach a scheduled organization and acknowledge and drop an event of one deleted for good,
+  its row `deleted` or gone with its tombstone kept. The removal of a deleted account locks the
+  memberships, then their organizations `FOR NO KEY UPDATE`, and leaves out a deleted one, so it
+  serializes with the final deletion. The organization leaves the received invitations, the
+  memberships of an account for Realtime and the lists of its members, except its owner's entry,
+  which carries `deletion`. The exports for rebuilds (`search-organizations`,
+  `billing-organizations`, `billing-memberships`) keep a scheduled organization and leave out only
+  a deleted one. A pending deletion still counts as an ownership for the account deletion
+  reservation (`409 account.organization-owner`); a deleted organization no longer does, and the
+  removal of a deleted account skips its memberships, so no `member.removed.v1` follows
+  `organization.deleted.v1`. The final deletion drops the logo upload reservations of the
+  organization, and the expiry skips a deleted one, so no `organization.logo-upload-abandoned.v1`
+  follows either.
+- **Impact** (`GetOrganizationDeletionImpact`): the owner only, the members that take a seat and
+  the guests in one `REPEATABLE READ READ ONLY` tenant snapshot.
+- **Owner's list** (`ListOwnedOrganizationDeletions`): a read-only system transaction filtered on
+  the actor, by `organization_deletions_owner_pending_index`, `deleteAt` after now, with the kit's
+  cursor bound to the list (`owned-organization-deletions`).
+- **Cancellation** (`CancelOrganizationDeletion`): the account of the path, then the deletion
+  located by id in a read-only system transaction, which must belong to the actor
+  (`404 organization-deletion.not-found`). In the tenant transaction of its organization
+  (`runInOrganizationOfDeletion`): the lifecycle lock (exclusive), the actor's directory entry, the organization
+  (`FOR NO KEY UPDATE`), then the deletion (`FOR UPDATE`), still pending and before `deleteAt` at
+  the instant read then; the deletion `cancelled`, the organization `active` with its version,
+  `deletion_sequence` and `api_token_generation` one more each, the audit entry
+  `organization.deletion-cancelled` and `organization.deletion-cancelled.v1`. The invitation link
+  stays disabled, the cancelled transfer stays cancelled.
+- **Final deletion** (`CompleteDueOrganizationDeletions`, job `organization.delete-due-organizations`
+  every minute): one system transaction per due deletion claims it by locking its organization
+  `FOR NO KEY UPDATE SKIP LOCKED` (a cancellation that holds it is skipped and wins if it commits
+  first), tries the lifecycle lock without waiting (writes in flight leave the organization to the
+  next tick), locks the deletion and checks it is still pending and
+  due, then: the deletion `completed`, the organization `deleted` with its last version and
+  sequence, `organization.deleted.v1` (system actor, owner and name), the tombstone dated by the
+  `occurredAt` of the event and the erasure work. A crash before the commit leaves the deletion due
+  for the next tick.
+- **Erasure** (`EraseDeletedOrganizations`, the same job after the final deletions): takes the lease
+  (3 minutes) of the oldest unfinished erasure, then deletes the rows of the organization in system
+  transactions of at most 1,000 deletes, table after table in the order of their foreign keys (audit
+  entries, replay records, transfers, invitation emails, invitations, invitation batches, the link
+  slot, logo reservations, the seat projection, memberships, deletions, the kit's idempotency keys and
+  event versions), then the organization row, which frees its address, and marks the work done. A run
+  stops after 60 seconds; another resumes once the lease lapses. It emits nothing. The tombstone and
+  the outbox rows stay. Every batch reads by an index whose first column is `organization_id`, the invitations in two
+  passes (pending, then answered or revoked); only the few `event_versions` rows of the kit are
+  read without one.
+- **Tombstones** (`ListDeletedOrganizations`): `GET /internal/v1/deleted-organizations` for the
+  `system` actor of each erasing issuer, without organization, role or scopes, in the order of
+  deletion; its cursor is signed with `SEARCH_PROJECTION_CURSOR_SECRET` under its own scope (without
+  the key, `503 organization.unavailable`). Served whatever the switch.
+
+Rollback below this release: **never while any deletion is pending or any erasure is unfinished.**
+The previous release ignores `lifecycle`: it would serve a scheduled organization again without the
+access cut, and a deleted one whose rows are not erased yet, and it runs neither the final deletion
+nor the erasure. Turn `ORGANIZATION_DELETION_ENABLED` off first, wait until every pending deletion is
+cancelled or carried out and every erasure is done, then check, as `organization_migrator` with
+`set_config('app.system_access', 'on', true)` in the transaction, that this returns `0` and `0`:
+
+```sql
+select
+  (select count(*) from organization_deletions where status = 'pending') as pending_deletions,
+  (select count(*) from organization_erasures where completed_at is null) as unfinished_erasures;
+```
+
+With the switch off no deletion can be scheduled meanwhile. A pending deletion that must not wait
+for its `deleteAt` blocks the rollback: roll forward instead. Its replicas do not run the job; the
+persisted schedule may stay without a worker until this release runs again.
+
+The scheduling keeps no hourly allowance of fresh keyed writes, unlike the invitation link and the
+transfers: the contract declares no `429` for it, and a second scheduling of a pending organization
+answers `409` before any replay record is written, so the records stay bounded by the cancellations.
+
 ### Audit log
 
 `GET /internal/v1/audit-log` (`listAuditLogInternal`, `@cadenway/contracts` 0.51.0) answers a page
@@ -913,6 +1080,9 @@ and the version of the aggregate after it; none is restricted.
 | `organization.ownership-transfer-requested.v1` | The owner asks for a transfer (switch on)                                                                    | The owner                                            | Transfer's, 1     |
 | `organization.ownership-transfer-cancelled.v1` | A pending transfer ends otherwise than accepted (`reason`)                                                   | Owner, proposed owner, owner or admin, or the system | Transfer's, 2     |
 | `organization.ownership-transferred.v1`        | A transfer is accepted: both role changes, each with its `membershipVersion`                                 | The new owner                                        | Organization's    |
+| `organization.deletion-scheduled.v1`           | The owner schedules the deletion (`deletionSequence`, `deleteAt`, `organization.name`)                       | The owner                                            | Organization's    |
+| `organization.deletion-cancelled.v1`           | The owner cancels a pending deletion (`deletionSequence`)                                                    | The owner                                            | Organization's    |
+| `organization.deleted.v1`                      | The final deletion at `deleteAt`, the last event of the organization (`ownerUserId`, `organization.name`)    | System                                               | Organization's    |
 
 Revoking and refusing emit nothing; a patch or a role change that moves nothing emits nothing. An
 expired transfer emits nothing. The acceptance of a transfer emits no `member.role-changed.v1`,
@@ -1503,6 +1673,13 @@ with the kit's transaction runners:
   exceptions of decision 9); `RemoveDeletedUser` cancels in its system transaction, filtered on
   each removed membership.
 
+- Deletion of an organization: see Deletion of an organization (API); its transitions take the
+  lifecycle lock exclusive first (the writes of requests and the acceptances hold it shared, first),
+  then the organization (`FOR NO KEY UPDATE`) before the deletion, the scheduling then the pending transfer,
+  the invitation link slot and the pending invitations; the final deletion, the erasure, the owner's
+  list, the location of a deletion and the tombstones are system transactions filtered on the
+  claimed organization, the deletion or the account (bounded exceptions of decision 9).
+
 Any failure rolls back the business rows, the audit entries and the outbox rows together
 (`tests/organizations.int-spec.ts` proves it on the creation).
 
@@ -1900,3 +2077,25 @@ Any failure rolls back the business rows, the audit entries and the outbox rows 
   the versions (an event published before the service started included), redeliveries and
   re-emissions without effect, that nothing but the flag is stored, and that the owner and the
   admins see it while a member does not and a guest reads no member.
+
+- The deletion of an organization (`@cadenway/contracts` 0.56.0):
+  - its state is denormalized on `organizations.lifecycle`, next to the version and the sequences
+    each transition moves in the same row, so the access cut is one primary-key read and every list
+    filters on a column of a row it already joins; `organization_deletions` keeps each deletion, the
+    row a cancellation and the final deletion lock, always after the organization;
+  - the access cut sits in `runInRequestOrganization`, the first statement of the tenant
+    transaction of every request route, rather than in each use case, so a new route cannot miss
+    it; the scheduling and the Billing event handlers opt out (`reachInactive`), the other tenant
+    readers (proof, member names, automation recipients, logo, quota recipients) filter on the
+    lifecycle in their own snapshot;
+  - the final deletion and the erasure run in system transactions (the event of a deleted
+    organization is appended there, as the removals of a deleted account), the tombstone dated by
+    the `occurredAt` the outbox assigned, so the export and the event agree; the erasure is a
+    separate, leased work row so a crash after the commit loses nothing and no event follows;
+  - the cursor of the tombstones reuses `SEARCH_PROJECTION_CURSOR_SECRET`, bound to its own scope,
+    rather than a new secret every environment would need before the consumers can wire their
+    recovery;
+  - `tests/organization-deletion.int-spec.ts` proves the checks and replays of the scheduling, the
+    ended transfer and link, the access cut (routes, proof, lists, an invitation refused then
+    accepted after the cancellation), the account fence, the cancellation and the token generation,
+    the final deletion with its event, tombstone and export, and an erasure resumed after its lease.

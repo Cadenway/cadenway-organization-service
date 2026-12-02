@@ -15,6 +15,12 @@ import type { ReplayRecord } from '../models/replays/replay-record.model.js';
 import type { ReplayScope } from '../models/replays/replay-scope.model.js';
 import { Member } from '../../domain/aggregates/member/member.aggregate.js';
 import { Organization } from '../../domain/aggregates/organization/organization.aggregate.js';
+import { OrganizationDeletion } from '../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
+import type { OrganizationDeletionDraft } from '../../domain/value-objects/organization-deletions/organization-deletion-draft.value-object.js';
+import type { OrganizationDeletionState } from '../../domain/value-objects/organization-deletions/organization-deletion-state.value-object.js';
+import type { DeletedOrganizationPage } from '../models/organization-deletions/deleted-organization-page.model.js';
+import type { DeletedOrganizationView } from '../projections/organization-deletions/deleted-organization-view.projection.js';
+import type { OwnedOrganizationDeletionView } from '../projections/organization-deletions/owned-organization-deletion-view.projection.js';
 import { SlugTakenError } from '../../domain/errors/organizations/slug-taken.error.js';
 import { takesSeat } from '../../domain/policies/members/seat.policy.js';
 import type { SeatEntitlement } from '../../domain/value-objects/billing/seat-entitlement.value-object.js';
@@ -207,6 +213,12 @@ interface Tables {
       readonly expiresAt: Date;
     }
   >;
+
+  /** The scheduled deletions by id. */
+  deletions: Map<string, OrganizationDeletionState>;
+
+  /** The tombstones by organization. */
+  tombstones: Map<string, DeletedOrganizationView>;
   // #endregion
 }
 
@@ -256,6 +268,8 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
     links: new Map(),
     transfers: new Map(),
     requestReplays: new Map(),
+    deletions: new Map(),
+    tombstones: new Map(),
   };
 
   /** What the fake database answers for the keyed writes of the last hour. */
@@ -351,6 +365,15 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
   }
 
   /** Runs the work on a copy of the data, committed when it resolves. */
+  public runInOrganizationOfDeletion<TResult>(
+    _deletion: OrganizationDeletion,
+    _actorUserId: string,
+    work: (store: OrganizationsStore) => Promise<TResult>,
+  ): Promise<TResult> {
+    return this.run(work);
+  }
+
+  /** Runs the work on a copy of the data, committed when it resolves. */
   public runAcrossOrganizations<TResult>(
     work: (store: OrganizationsStore) => Promise<TResult>,
   ): Promise<TResult> {
@@ -425,6 +448,8 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
       links: new Map(this.tables.links),
       transfers: new Map(this.tables.transfers),
       requestReplays: new Map(this.tables.requestReplays),
+      deletions: new Map(this.tables.deletions),
+      tombstones: new Map(this.tables.tombstones),
     };
     this.onCheckout?.();
     const result: TResult = await work(this.storeOf(tables));
@@ -526,6 +551,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
                           LEGACY_FREE_SEAT_ENTITLEMENT
                         ).plan,
                         joinedAt: member.joinedAt,
+                        deletion: null,
                       },
                       position: { key: searchKeyOf(organization.name), id: organization.id },
                     },
@@ -643,6 +669,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
         },
       },
       invitations: {
+        lockPending: (): Promise<void> => Promise.resolve(),
         insertPending: (draft: InvitationDraft): Promise<Invitation | null> => {
           const exists: boolean = [...tables.invitations.values()].some(
             (other) =>
@@ -1023,6 +1050,52 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
         },
       },
       events: {
+        organizationDeletionScheduled: (
+          organization: Organization,
+          deletion: OrganizationDeletion,
+          actorUserId: string,
+        ): Promise<void> => {
+          tables.events.push({
+            name: 'organization.deletion-scheduled.v1',
+            payload: {
+              organizationId: organization.id,
+              actorUserId,
+              deletionId: deletion.id,
+              deletionSequence: organization.snapshot.deletionSequence,
+            },
+          });
+          return Promise.resolve();
+        },
+        organizationDeletionCancelled: (
+          organization: Organization,
+          deletion: OrganizationDeletion,
+          actorUserId: string,
+        ): Promise<void> => {
+          tables.events.push({
+            name: 'organization.deletion-cancelled.v1',
+            payload: {
+              organizationId: organization.id,
+              actorUserId,
+              deletionId: deletion.id,
+              deletionSequence: organization.snapshot.deletionSequence,
+            },
+          });
+          return Promise.resolve();
+        },
+        organizationDeleted: (
+          organization: Organization,
+          deletion: OrganizationDeletion,
+        ): Promise<Date> => {
+          tables.events.push({
+            name: 'organization.deleted.v1',
+            payload: {
+              organizationId: organization.id,
+              deletionId: deletion.id,
+              deletionSequence: organization.snapshot.deletionSequence,
+            },
+          });
+          return Promise.resolve(this.databaseNow());
+        },
         organizationCreated: (organization: Organization): Promise<void> => {
           tables.events.push({
             name: 'organization.created.v1',
@@ -1256,6 +1329,94 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
             });
           return Promise.resolve(pageOf(items, after, limit));
         },
+      },
+      organizationDeletions: {
+        lockTransitions: (): Promise<void> => Promise.resolve(),
+        tryLockTransitions: (): Promise<boolean> => Promise.resolve(true),
+        insert: (draft: OrganizationDeletionDraft): Promise<OrganizationDeletion> => {
+          const state: OrganizationDeletionState = { ...draft, id: this.nextId() };
+          tables.deletions.set(state.id, state);
+          return Promise.resolve(OrganizationDeletion.restore(state));
+        },
+        findPending: (organizationId: string): Promise<OrganizationDeletion | null> => {
+          const state = [...tables.deletions.values()].find(
+            (deletion) =>
+              deletion.organizationId === organizationId && deletion.status === 'pending',
+          );
+          return Promise.resolve(state === undefined ? null : OrganizationDeletion.restore(state));
+        },
+        findForUpdate: (
+          organizationId: string,
+          deletionId: string,
+        ): Promise<OrganizationDeletion | null> => {
+          const state = tables.deletions.get(deletionId);
+          return Promise.resolve(
+            state?.organizationId === organizationId ? OrganizationDeletion.restore(state) : null,
+          );
+        },
+        locate: (deletionId: string): Promise<OrganizationDeletion | null> => {
+          const state = tables.deletions.get(deletionId);
+          return Promise.resolve(state === undefined ? null : OrganizationDeletion.restore(state));
+        },
+        update: (deletion: OrganizationDeletion): Promise<void> => {
+          tables.deletions.set(deletion.id, deletion.snapshot);
+          return Promise.resolve();
+        },
+        listOwned: (
+          ownerUserId: string,
+          now: Date,
+          after: PagePosition | null,
+          limit: number,
+        ): Promise<Page<OwnedOrganizationDeletionView>> => {
+          const items = [...tables.deletions.values()]
+            .filter(
+              (deletion) =>
+                deletion.ownerUserId === ownerUserId &&
+                deletion.status === 'pending' &&
+                deletion.deleteAt.getTime() > now.getTime(),
+            )
+            .flatMap((deletion) => {
+              const organization = tables.organizations.get(deletion.organizationId);
+              return organization === undefined
+                ? []
+                : [
+                    {
+                      item: {
+                        id: deletion.id,
+                        organizationId: organization.id,
+                        name: organization.name,
+                        slug: organization.slug,
+                        deleteAt: deletion.deleteAt,
+                      },
+                      position: { key: deletion.deleteAt.toISOString(), id: deletion.id },
+                    },
+                  ];
+            })
+            .sort((left, right) => left.position.key.localeCompare(right.position.key));
+          return Promise.resolve(pageOf(items, after, limit));
+        },
+        claimDue: (now: Date): Promise<OrganizationDeletion | null> => {
+          const state = [...tables.deletions.values()]
+            .filter(
+              (deletion) =>
+                deletion.status === 'pending' && deletion.deleteAt.getTime() <= now.getTime(),
+            )
+            .sort((left, right) => left.deleteAt.getTime() - right.deleteAt.getTime())[0];
+          return Promise.resolve(state === undefined ? null : OrganizationDeletion.restore(state));
+        },
+      },
+      deletedOrganizations: {
+        record: (tombstone: DeletedOrganizationView): Promise<void> => {
+          tables.tombstones.set(tombstone.organizationId, tombstone);
+          return Promise.resolve();
+        },
+        wasDeleted: (organizationId: string): Promise<boolean> =>
+          Promise.resolve(tables.tombstones.has(organizationId)),
+        list: (): Promise<DeletedOrganizationPage> =>
+          Promise.resolve({ items: [...tables.tombstones.values()], next: null }),
+        claimErasure: (): Promise<string | null> => Promise.resolve(null),
+        eraseBatch: (): Promise<number> => Promise.resolve(0),
+        completeErasure: (): Promise<void> => Promise.resolve(),
       },
       requestReplays: {
         lockKey: (): Promise<boolean> => Promise.resolve(true),
