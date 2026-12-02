@@ -796,6 +796,7 @@ describe('organization-service wiring', () => {
     for (const [handler, subject] of [
       ['record-subscription-change', 'evt.quota.threshold-reached.v1'],
       ['record-quota-threshold', 'evt.subscription.changed.v1'],
+      ['record-quota-threshold-v2', 'evt.quota.threshold-reached.v1'],
     ] as const) {
       expect(
         brokerAccepts({}, 'consumer', 'info', 'EVENTS', `organization-service__${handler}`),

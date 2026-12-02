@@ -15,7 +15,7 @@ import { ForgetDeletedAccountsHandler } from '../../../../presentation/jobs/hand
 import { PurgeExpiredAuditEntriesHandler } from '../../../../presentation/jobs/handlers/audit/purge-expired-audit-entries.handler.js';
 import { BillingAuditFactsHandler } from '../../../../presentation/messaging/handlers/billing/billing-audit-facts.handler.js';
 
-/** Wires the audit consumers of the Billing facts with their rollout switch. */
+/** Wires the audit consumers of the Billing facts with their rollout switches. */
 export const billingAuditFactsHandlerProvider: FactoryProvider<BillingAuditFactsHandler> = {
   provide: BillingAuditFactsHandler,
   inject: [EventConsumers, RecordBillingFact, CONFIG],
@@ -28,6 +28,7 @@ export const billingAuditFactsHandlerProvider: FactoryProvider<BillingAuditFacts
       consumers,
       recordBillingFact,
       config.AUDIT_LOG_BILLING_EVENTS_ENABLED,
+      config.AUDIT_LOG_QUOTA_V2_ENABLED,
     ),
 };
 

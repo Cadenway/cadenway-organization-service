@@ -35,6 +35,7 @@ describe('appConfigSchema', () => {
       ORGANIZATION_SEAT_QUOTA_ENABLED: false,
       ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: false,
       AUDIT_LOG_BILLING_EVENTS_ENABLED: false,
+      AUDIT_LOG_QUOTA_V2_ENABLED: false,
       INVITATION_BATCH_BUDGET_ENFORCED: false,
       OWNERSHIP_TRANSFERS_ENABLED: false,
       INTERNAL_TOKEN_AUDIENCE: 'organization-service',
@@ -125,6 +126,18 @@ describe('appConfigSchema', () => {
       AUDIT_LOG_BILLING_EVENTS_ENABLED: true,
       ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: false,
     });
+  });
+
+  it('enables the audit consumer of quota.threshold-reached.v2 independently of the v1 consumers', () => {
+    expect(
+      loadConfig(appConfigSchema, { ...complete, AUDIT_LOG_QUOTA_V2_ENABLED: 'true' }),
+    ).toMatchObject({
+      AUDIT_LOG_QUOTA_V2_ENABLED: true,
+      AUDIT_LOG_BILLING_EVENTS_ENABLED: false,
+    });
+    expect(() =>
+      loadConfig(appConfigSchema, { ...complete, AUDIT_LOG_QUOTA_V2_ENABLED: 'yes' }),
+    ).toThrow();
   });
 
   it.each([

@@ -24,6 +24,9 @@ export interface AuditDetails {
   /** The threshold a quota crossed, in percent. */
   readonly thresholdPercent?: number;
 
+  /** The first instant of the UTC calendar month a monthly allowance measured (ISO 8601). */
+  readonly periodStart?: string;
+
   /** How many days an invitation link works. */
   readonly validityDays?: number;
 
