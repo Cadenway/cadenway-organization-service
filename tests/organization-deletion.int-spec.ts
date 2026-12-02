@@ -494,8 +494,22 @@ describe('organization deletion', () => {
     const scheduled = await schedule(camille, 'Atelier Nord', 'final-key');
     expect(scheduled.status).toBe(202);
     const finalId = (scheduled.body as { id: string }).id;
+    // A logo upload left pending and expired: its expiry must emit nothing after the deletion.
+    await stack.system(
+      `insert into organization_logo_reservations
+        (organization_id, upload_id, uploader_user_id, generation, content_type, size_bytes, state,
+         expires_at)
+       values ($1, uuidv7(), $2, 0, 'image/png', 100, 'pending', now() - interval '1 second')`,
+      [atelierNord, camille.id],
+    );
     await makeDue(finalId);
     await app.get(CompleteDueOrganizationDeletions).execute(signal);
+    expect(
+      await stack.system(
+        'select 1 from organization_logo_reservations where organization_id = $1',
+        [atelierNord],
+      ),
+    ).toHaveLength(0);
 
     await lastEventMatches('organization.deleted.v1', {
       organizationId: atelierNord,
@@ -645,18 +659,45 @@ describe('organization deletion', () => {
     ).toHaveLength(0);
   });
 
-  it('refuses a transfer acceptance and a link rotation that waited for the scheduling', async () => {
-    const lumen: string = newId();
+  /** Inserts an organization owned by Hugo Dubois with Nadia Garnier as an admin. */
+  async function hugoOrganization(name: string, slug: string): Promise<string> {
+    const organizationId: string = newId();
     await stack.system(
       `insert into organizations
         (id, name, name_key, slug, default_language, team_size, primary_use, owner_user_id)
-       values ($1, 'Coopérative Lumen', 'cooperative lumen', 'lumen', 'fr', '1-5', 'other', $2)`,
-      [lumen, hugo.id],
+       values ($1, $2, lower($2), $3, 'fr', '1-5', 'other', $4)`,
+      [organizationId, name, slug, hugo.id],
     );
-    // Nadia's membership first: the acceptance locks both in id order, so it waits on hers without
-    // holding Hugo's, which the scheduling shares.
-    await addMember(lumen, nadia, 'admin');
-    await addMember(lumen, hugo, 'owner');
+    await addMember(organizationId, hugo, 'owner');
+    await addMember(organizationId, nadia, 'admin');
+    return organizationId;
+  }
+
+  /** Waits until at least `count` lock requests of the database are waiting. */
+  async function waitingLocks(count: number): Promise<void> {
+    await vi.waitFor(
+      async () => {
+        const waiting = await stack.system<{ count: string }>(
+          'select count(*) as count from pg_locks where not granted',
+        );
+        expect(Number(waiting[0]?.count)).toBeGreaterThanOrEqual(count);
+      },
+      { timeout: 10_000, interval: 50 },
+    );
+  }
+
+  /** `POST /internal/v1/organization/invitation-link` by Nadia, not awaited. */
+  async function nadiaLink(organizationId: string, key: string): Promise<Response> {
+    return request(app.getHttpServer())
+      .post('/internal/v1/organization/invitation-link')
+      .set('Authorization', await stack.bearer(nadia.id, organizationId))
+      .set('Idempotency-Key', key)
+      .send({ validityDays: 7 })
+      .then((response: Response) => response);
+  }
+
+  it('makes the member writes that start during a scheduling wait for it, then refuses them', async () => {
+    const lumen: string = await hugoOrganization('Coopérative Lumen', 'lumen');
     const transfers = await stack.system<{ id: string }>(
       `insert into ownership_transfers
         (organization_id, from_member_id, from_user_id, from_member_version, to_member_id,
@@ -671,43 +712,37 @@ describe('organization deletion', () => {
         nadia.id,
       ],
     );
-    // Nadia's membership held by another transaction: the acceptance (which locks it for update) and
-    // the creation of the link by Nadia (which shares it) both pass the access cut, then wait.
+    const transferId: string = transfers[0]?.id ?? '';
+    // Another transition holds the lifecycle lock of Lumen: the scheduling queues first, then the
+    // acceptance of the transfer, the creation of the link and the removal of Nadia queue behind it.
     const holder = await stack.migrator.connect();
     try {
       await holder.query('begin');
-      await holder.query(`select set_config('app.system_access', 'on', true)`);
-      await holder.query('select id from members where id = $1 for update', [
-        memberIds.get(`${lumen}:${nadia.id}`),
-      ]);
+      await holder.query(
+        `select pg_advisory_xact_lock(hashtextextended('organization-lifecycle:' || $1, 0))`,
+        [lumen],
+      );
+      const scheduling = schedule(hugo, 'Coopérative Lumen', 'lumen-key', undefined, lumen);
+      await waitingLocks(1);
       const acceptance = request(app.getHttpServer())
-        .post(`/internal/v1/users/${nadia.id}/ownership-transfers/${transfers[0]?.id ?? ''}/accept`)
+        .post(`/internal/v1/users/${nadia.id}/ownership-transfers/${transferId}/accept`)
         .set('Authorization', await stack.bearer(nadia.id, null))
         .send({})
         .then((response: Response) => response);
-      const rotation = request(app.getHttpServer())
-        .post('/internal/v1/organization/invitation-link')
-        .set('Authorization', await stack.bearer(nadia.id, lumen))
-        .set('Idempotency-Key', 'lumen-link')
-        .send({ validityDays: 7 })
+      const rotation = nadiaLink(lumen, 'lumen-link');
+      const removal = request(app.getHttpServer())
+        .delete(`/internal/v1/members/${memberIds.get(`${lumen}:${nadia.id}`) ?? ''}`)
+        .set('Authorization', await stack.bearer(hugo.id, lumen))
         .then((response: Response) => response);
-      await vi.waitFor(
-        async () => {
-          const waiting = await stack.system<{ count: string }>(
-            'select count(*) as count from pg_locks where not granted',
-          );
-          expect(Number(waiting[0]?.count)).toBeGreaterThanOrEqual(2);
-        },
-        { timeout: 10_000, interval: 50 },
-      );
-      const scheduled = await schedule(hugo, 'Coopérative Lumen', 'lumen-key', undefined, lumen);
-      expect(scheduled.status).toBe(202);
+      await waitingLocks(4);
       await holder.query('commit');
+      expect((await scheduling).status).toBe(202);
       expect((await acceptance).body).toMatchObject({
         status: 404,
         code: 'ownership-transfer.not-found',
       });
       expect((await rotation).body).toMatchObject({ status: 404, code: 'organization.not-found' });
+      expect((await removal).body).toMatchObject({ status: 404, code: 'organization.not-found' });
     } finally {
       holder.release();
     }
@@ -716,6 +751,11 @@ describe('organization deletion', () => {
       [lumen],
     );
     expect(organization[0]).toEqual({ owner_user_id: hugo.id, lifecycle: 'deletion-scheduled' });
+    const nadiaMembership = await stack.system<{ removed: boolean }>(
+      'select removed_at is not null as removed from members where id = $1',
+      [memberIds.get(`${lumen}:${nadia.id}`)],
+    );
+    expect(nadiaMembership[0]?.removed).toBe(false);
     const link = await stack.system<{ link_id: string | null }>(
       'select link_id from invitation_links where organization_id = $1',
       [lumen],
@@ -723,9 +763,36 @@ describe('organization deletion', () => {
     expect(link.map(({ link_id }) => link_id)).toEqual([null]);
     const transfer = await stack.system<{ status: string; reason: string }>(
       'select status, reason from ownership_transfers where id = $1',
-      [transfers[0]?.id],
+      [transferId],
     );
     expect(transfer[0]).toEqual({ status: 'cancelled', reason: 'organization-deletion-scheduled' });
+  });
+
+  it('makes the scheduling wait for a link write in flight, then disables its link', async () => {
+    const nova: string = await hugoOrganization('Studio Nova', 'studio-nova');
+    // Nadia's membership held: her creation of the link holds the lifecycle lock shared, then waits.
+    const holder = await stack.migrator.connect();
+    try {
+      await holder.query('begin');
+      await holder.query(`select set_config('app.system_access', 'on', true)`);
+      await holder.query('select id from members where id = $1 for update', [
+        memberIds.get(`${nova}:${nadia.id}`),
+      ]);
+      const rotation = nadiaLink(nova, 'nova-link');
+      await waitingLocks(1);
+      const scheduling = schedule(hugo, 'Studio Nova', 'nova-key', undefined, nova);
+      await waitingLocks(2);
+      await holder.query('commit');
+      expect((await rotation).status).toBe(201);
+      expect((await scheduling).status).toBe(202);
+    } finally {
+      holder.release();
+    }
+    const link = await stack.system<{ link_id: string | null }>(
+      'select link_id from invitation_links where organization_id = $1',
+      [nova],
+    );
+    expect(link.map(({ link_id }) => link_id)).toEqual([null]);
   });
 
   it('answers only the error codes the contract declares', () => {

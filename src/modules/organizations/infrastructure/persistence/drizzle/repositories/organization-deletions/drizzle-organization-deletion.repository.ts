@@ -8,6 +8,7 @@ import type { OwnedOrganizationDeletionView } from '../../../../../application/p
 import { OrganizationDeletion } from '../../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
 import type { OrganizationDeletionDraft } from '../../../../../domain/value-objects/organization-deletions/organization-deletion-draft.value-object.js';
 import type { OrganizationDeletionState } from '../../../../../domain/value-objects/organization-deletions/organization-deletion-state.value-object.js';
+import { lifecycleLockKey } from '../../mappers/organizations/organization-lifecycle.mapper.js';
 import { toPage } from '../../mappers/pagination/page.mapper.js';
 import { organizationDeletions } from '../../schemas/organization-deletions/organization-deletion.schema.js';
 import { organizations } from '../../schemas/organizations/organization.schema.js';
@@ -68,6 +69,35 @@ export class DrizzleOrganizationDeletionRepository implements OrganizationDeleti
   // #endregion
 
   // #region Methods
+  /**
+   * Method lockTransitions
+   *
+   * @description
+   * Takes the transaction advisory lock of the lifecycle exclusive (`lifecycleLockKey`).
+   *
+   * @param {string} organizationId - The organization.
+   * @returns {Promise<void>} Resolves once the lock is held.
+   */
+  public async lockTransitions(organizationId: string): Promise<void> {
+    await this.db.execute(sql`select pg_advisory_xact_lock(${lifecycleLockKey(organizationId)})`);
+  }
+
+  /**
+   * Method tryLockTransitions
+   *
+   * @description
+   * Tries the exclusive lifecycle lock once (`pg_try_advisory_xact_lock`).
+   *
+   * @param {string} organizationId - The organization.
+   * @returns {Promise<boolean>} Whether the lock is held.
+   */
+  public async tryLockTransitions(organizationId: string): Promise<boolean> {
+    const result = await this.db.execute<{ locked: boolean }>(
+      sql`select pg_try_advisory_xact_lock(${lifecycleLockKey(organizationId)}) as locked`,
+    );
+    return result.rows[0]?.locked === true;
+  }
+
   /**
    * Method insert
    *

@@ -1,5 +1,5 @@
 {
-  "id": "2b1fe1a1-d1dc-482d-86b1-bc30c0553f62",
+  "id": "5391db88-9934-42e9-adb7-07da6cfc8a24",
   "prevId": "c9769080-c609-4e9c-a9cd-695563f44cd8",
   "version": "7",
   "dialect": "postgresql",
@@ -1276,6 +1276,28 @@
           ],
           "isUnique": false,
           "where": "\"invitations\".\"status\" = 'pending'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "invitations_organization_answered_index": {
+          "name": "invitations_organization_answered_index",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"invitations\".\"status\" <> 'pending'",
           "concurrently": false,
           "method": "btree",
           "with": {}

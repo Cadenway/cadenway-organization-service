@@ -76,7 +76,8 @@ const optionalCursorSecret = z.preprocess(
  *   enables them only once every deployed service that keeps data of organizations consumes the
  *   three deletion events and recovers missed deletions ("Rollout of the deletion"); off, they
  *   answer `404` (`503` at the gateway). The access cut, the final deletion job and
- *   `GET /internal/v1/deleted-organizations` do not depend on it.
+ *   `GET /internal/v1/deleted-organizations` do not depend on it. On, it requires
+ *   `SEARCH_PROJECTION_CURSOR_SECRET`, which signs the cursor of the deleted organizations.
  * - `STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `DOCUMENT_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`,
  *   `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` and
  *   `INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`: issuer-specific fallbacks of the trusted
@@ -183,6 +184,14 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
     {
       path: ['ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK'],
       error: 'Configure the Identity or the Billing URL the Organization signing key is for.',
+    },
+  )
+  .refine(
+    (config) =>
+      !config.ORGANIZATION_DELETION_ENABLED || config.SEARCH_PROJECTION_CURSOR_SECRET !== undefined,
+    {
+      path: ['SEARCH_PROJECTION_CURSOR_SECRET'],
+      error: 'Configure the cursor key of the deleted organizations before enabling the deletion.',
     },
   )
   .refine(

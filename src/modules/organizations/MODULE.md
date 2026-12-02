@@ -348,6 +348,10 @@ unique index of one `pending` per organization, the due index `(delete_at, id)` 
 `(owner_user_id, delete_at, id)`, both on `pending`; `deleted_organizations`, the tombstones,
 indexed by `(deleted_at, organization_id)`; and `organization_erasures`, the erasure work with its
 lease. The new tables are empty, so their indexes are built in the migration transaction.
+`invitations_organization_answered_index` (`organization_id`, `id`) where `status <> 'pending'`,
+which scopes the erasure of the answered and revoked invitations to their organization, is declared
+there and built concurrently by `finishInvitationOrganizationIndex` in `src/migrate.ts` once the
+transaction commits, without blocking the writes of `invitations`; the release before ignores it.
 Additive: the previous release never reads the new columns or tables, and inserts organizations
 with the defaults; a rollback keeps them (see Deletion of an organization).
 
@@ -771,7 +775,7 @@ and find nothing while it was never on.
   membership proof. `organization_deletions` keeps each deletion with its id (the `deletionId`), its
   owner and `delete_at`, 30 days after the scheduling.
 - **Scheduling** (`ScheduleOrganizationDeletion`), in the order of the contract and of the locks:
-  the directory entries of the actor and of the recipient of a pending transfer (share), the
+  the lifecycle lock (exclusive), the directory entries of the actor and of the recipient of a pending transfer (share), the
   actor's membership (share, so a request of transfer, which locks it for update, comes before or
   after), the owner only (`403`, `404 organization.not-found` for a non-member), the
   `Idempotency-Key` (`request_replays`, operation `organization-deletion.schedule`, the canonical
@@ -789,31 +793,39 @@ and find nothing while it was never on.
   (`details.deleteAt`), `organization.deletion-scheduled.v1` (with `organization.name`) and the
   replay record. Its tenant transaction reaches an organization whose deletion is scheduled, for the
   replays and the `409`; a deleted one answers `404`.
-- **Access cut.** From that commit, `runInRequestOrganization` reads the lifecycle of the
-  organization of the token as the first statement of its tenant transaction and refuses one that
-  is not `active` (`OrganizationInactiveError`, `404 organization.not-found`), whoever the actor:
-  every gateway route, the quota recipient routes and the active seat count. The membership proof
-  (`GET /internal/v1/search-membership`), the member names, the automation recipient check and the
-  logo writes filter on the lifecycle in their own snapshot. The handlers of the Billing events
-  reach a scheduled organization and drop a fact of a deleted one. The acceptance of an invitation
-  reads the organization after locking the invitation, the acceptance of the link after locking its
-  slot, both locked by the scheduling, and answer their not-found code. A rotation of the link reads
-  the organization again under the slot: one that waited for a scheduling answers
-  `404 organization.not-found`, one that committed first has its link disabled by the scheduling.
-  The acceptance of a transfer reads the organization under its `FOR NO KEY UPDATE` lock, the first
-  lock of every transition, and its refusal under the transfer lock: a transfer of a scheduled
-  organization answers `404 ownership-transfer.not-found` and changes no ownership. The billing
-  handlers acknowledge and drop an event of an organization deleted for good, its row `deleted` or
-  gone with its tombstone kept. The removal of a deleted account locks the memberships, then their
-  organizations `FOR NO KEY UPDATE`, and leaves out a deleted one, so it serializes with the final
-  deletion. The organization leaves the received invitations, the
+- **Access cut.** From that commit, nobody's request reaches the organization, whoever the actor.
+  The **lifecycle lock** of each organization, a transaction advisory lock
+  (`hashtextextended('organization-lifecycle:' || id, 0)`), carries it: every write of a request
+  holds it shared for its whole transaction, every deletion transition (scheduling, cancellation,
+  final deletion) holds it exclusive, both as their first lock, before any row lock, so it closes
+  no cycle with the row locks of the module. A transition waits for the writes in flight; a write
+  that starts after it waits for its commit. `runInRequestOrganization` then reads the lifecycle
+  and refuses one that is not `active` (`OrganizationInactiveError`, `404 organization.not-found`):
+  every gateway route, the quota recipient routes and the active seat count. A write therefore
+  either commits before the scheduling (a link it created is then disabled by the scheduling, a
+  transfer it requested cancelled) or answers `404`: no change of a member, a role, an invitation,
+  the link or a transfer commits after the access cut. A read-only transaction reads the lifecycle
+  without the lock. The acceptances from outside the organization (an invitation, the link, a
+  transfer and its refusal) hold the lock shared too and answer their own not-found code for an
+  inactive organization (`invitation.not-found`, `invitation-link.not-found`,
+  `ownership-transfer.not-found`); a transfer of a scheduled organization changes no ownership. The
+  logo writes and the expiry of logo uploads hold it shared. The final deletion, which claims the
+  organization row first, only tries the lock and leaves a busy organization to the next tick. The
+  membership proof (`GET /internal/v1/search-membership`), the member names and the automation
+  recipient check filter on the lifecycle in their own snapshot. The handlers of the Billing
+  events reach a scheduled organization and acknowledge and drop an event of one deleted for good,
+  its row `deleted` or gone with its tombstone kept. The removal of a deleted account locks the
+  memberships, then their organizations `FOR NO KEY UPDATE`, and leaves out a deleted one, so it
+  serializes with the final deletion. The organization leaves the received invitations, the
   memberships of an account for Realtime and the lists of its members, except its owner's entry,
   which carries `deletion`. The exports for rebuilds (`search-organizations`,
   `billing-organizations`, `billing-memberships`) keep a scheduled organization and leave out only
   a deleted one. A pending deletion still counts as an ownership for the account deletion
   reservation (`409 account.organization-owner`); a deleted organization no longer does, and the
   removal of a deleted account skips its memberships, so no `member.removed.v1` follows
-  `organization.deleted.v1`.
+  `organization.deleted.v1`. The final deletion drops the logo upload reservations of the
+  organization, and the expiry skips a deleted one, so no `organization.logo-upload-abandoned.v1`
+  follows either.
 - **Impact** (`GetOrganizationDeletionImpact`): the owner only, the members that take a seat and
   the guests in one `REPEATABLE READ READ ONLY` tenant snapshot.
 - **Owner's list** (`ListOwnedOrganizationDeletions`): a read-only system transaction filtered on
@@ -822,7 +834,7 @@ and find nothing while it was never on.
 - **Cancellation** (`CancelOrganizationDeletion`): the account of the path, then the deletion
   located by id in a read-only system transaction, which must belong to the actor
   (`404 organization-deletion.not-found`). In the tenant transaction of its organization
-  (`runInOrganizationOfDeletion`): the actor's directory entry, the organization
+  (`runInOrganizationOfDeletion`): the lifecycle lock (exclusive), the actor's directory entry, the organization
   (`FOR NO KEY UPDATE`), then the deletion (`FOR UPDATE`), still pending and before `deleteAt` at
   the instant read then; the deletion `cancelled`, the organization `active` with its version,
   `deletion_sequence` and `api_token_generation` one more each, the audit entry
@@ -830,8 +842,9 @@ and find nothing while it was never on.
   stays disabled, the cancelled transfer stays cancelled.
 - **Final deletion** (`CompleteDueOrganizationDeletions`, job `organization.delete-due-organizations`
   every minute): one system transaction per due deletion claims it by locking its organization
-  `FOR NO KEY UPDATE SKIP LOCKED` (the first lock of every transition, so a cancellation that holds
-  it is skipped and wins if it commits first), locks the deletion and checks it is still pending and
+  `FOR NO KEY UPDATE SKIP LOCKED` (a cancellation that holds it is skipped and wins if it commits
+  first), tries the lifecycle lock without waiting (writes in flight leave the organization to the
+  next tick), locks the deletion and checks it is still pending and
   due, then: the deletion `completed`, the organization `deleted` with its last version and
   sequence, `organization.deleted.v1` (system actor, owner and name), the tombstone dated by the
   `occurredAt` of the event and the erasure work. A crash before the commit leaves the deletion due
@@ -843,8 +856,9 @@ and find nothing while it was never on.
   slot, logo reservations, the seat projection, memberships, deletions, the kit's idempotency keys and
   event versions), then the organization row, which frees its address, and marks the work done. A run
   stops after 60 seconds; another resumes once the lease lapses. It emits nothing. The tombstone and
-  the outbox rows stay. A deleted organization's invitations other than pending have no index on
-  `organization_id`: their batches scan the table, once per deleted organization.
+  the outbox rows stay. Every batch reads by an index whose first column is `organization_id`, the invitations in two
+  passes (pending, then answered or revoked); only the few `event_versions` rows of the kit are
+  read without one.
 - **Tombstones** (`ListDeletedOrganizations`): `GET /internal/v1/deleted-organizations` for the
   `system` actor of each erasing issuer, without organization, role or scopes, in the order of
   deletion; its cursor is signed with `SEARCH_PROJECTION_CURSOR_SECRET` under its own scope (without
@@ -1659,8 +1673,9 @@ with the kit's transaction runners:
   exceptions of decision 9); `RemoveDeletedUser` cancels in its system transaction, filtered on
   each removed membership.
 
-- Deletion of an organization: see Deletion of an organization (API); its transitions lock the
-  organization (`FOR NO KEY UPDATE`) before the deletion, the scheduling then the pending transfer,
+- Deletion of an organization: see Deletion of an organization (API); its transitions take the
+  lifecycle lock exclusive first (the writes of requests and the acceptances hold it shared, first),
+  then the organization (`FOR NO KEY UPDATE`) before the deletion, the scheduling then the pending transfer,
   the invitation link slot and the pending invitations; the final deletion, the erasure, the owner's
   list, the location of a deletion and the tombstones are system transactions filtered on the
   claimed organization, the deletion or the account (bounded exceptions of decision 9).

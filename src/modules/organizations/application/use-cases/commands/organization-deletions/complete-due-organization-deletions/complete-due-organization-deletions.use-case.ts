@@ -16,14 +16,23 @@ import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transac
 const COMPLETION_BUDGET_MS: number = 60_000;
 
 /**
+ * Type Outcome
+ *
+ * @description
+ * What one transaction of the final deletion did.
+ */
+type Outcome = 'completed' | 'skipped' | 'busy' | 'none';
+
+/**
  * Class CompleteDueOrganizationDeletions
  *
  * @description
  * Carries out the deletions whose `deleteAt` has passed (`openapi/internal/organization-service.yaml`,
  * "Final deletion"), one system transaction each (a bounded exception of decision 9, filtered on
  * the claimed organization): it claims the earliest due deletion by locking its organization
- * (`FOR NO KEY UPDATE SKIP LOCKED`), locks the deletion and checks it is still pending and due (a
- * cancellation that committed first wins), then ends it, moves the organization to `deleted` with
+ * (`FOR NO KEY UPDATE SKIP LOCKED`), tries the lifecycle lock of the organization without waiting
+ * (a write in flight leaves it to the next tick), locks the deletion and checks it is still pending
+ * and due (a cancellation that committed first wins), then ends it, moves the organization to `deleted` with
  * its last version and `deletionSequence`, appends `organization.deleted.v1` with the system actor
  * and writes the tombstone, dated by the event, with the durable erasure work. A crash before the
  * commit leaves the deletion pending for the next run; after it, nothing is lost: the tombstone,
@@ -62,12 +71,10 @@ export class CompleteDueOrganizationDeletions {
     let completed: number = 0;
     while (performance.now() < deadline) {
       signal.throwIfAborted();
-      const outcome: 'completed' | 'skipped' | 'none' =
-        await this.unitOfWork.runAcrossOrganizations(
-          (store: OrganizationsStore): Promise<'completed' | 'skipped' | 'none'> =>
-            this.completeNext(store),
-        );
-      if (outcome === 'none') {
+      const outcome: Outcome = await this.unitOfWork.runAcrossOrganizations(
+        (store: OrganizationsStore): Promise<Outcome> => this.completeNext(store),
+      );
+      if (outcome === 'none' || outcome === 'busy') {
         break;
       }
       if (outcome === 'completed') {
@@ -84,10 +91,10 @@ export class CompleteDueOrganizationDeletions {
    * The work of one system transaction: the final deletion of the earliest due deletion.
    *
    * @param {OrganizationsStore} store - The store of the transaction.
-   * @returns {Promise<'completed' | 'skipped' | 'none'>} `none` when nothing is due, `skipped`
-   * when the claimed deletion ended meanwhile.
+   * @returns {Promise<Outcome>} `none` when nothing is due, `skipped` when the claimed deletion
+   * ended meanwhile, `busy` when writes of the organization hold its lifecycle lock.
    */
-  private async completeNext(store: OrganizationsStore): Promise<'completed' | 'skipped' | 'none'> {
+  private async completeNext(store: OrganizationsStore): Promise<Outcome> {
     const claimed: OrganizationDeletion | null = await store.organizationDeletions.claimDue(
       this.clock.now(),
     );
@@ -95,6 +102,11 @@ export class CompleteDueOrganizationDeletions {
       return 'none';
     }
     const organizationId: string = claimed.snapshot.organizationId;
+    // Without waiting: the row of the organization is held already, so a write holding the
+    // lifecycle lock shared may wait on it; the next tick takes the deletion again.
+    if (!(await store.organizationDeletions.tryLockTransitions(organizationId))) {
+      return 'busy';
+    }
     const organization: Organization | null =
       await store.organizations.findForChange(organizationId);
     const deletion: OrganizationDeletion | null = await store.organizationDeletions.findForUpdate(

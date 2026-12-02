@@ -18,6 +18,22 @@ export function activeOrganization(organizationId: AnyColumn): SQL {
 }
 
 /**
+ * Function lifecycleLockKey
+ *
+ * @description
+ * The key of the transaction advisory lock of the lifecycle of an organization: every write of a
+ * request on the organization holds it shared for its whole transaction, every deletion transition
+ * (scheduling, cancellation, final deletion) holds it exclusive. A transition waits for the writes
+ * in flight and the writes that come after it wait for it, then read the lifecycle it committed.
+ *
+ * @param {string} organizationId - The organization.
+ * @returns {SQL} The 64-bit key.
+ */
+export function lifecycleLockKey(organizationId: string): SQL {
+  return sql`hashtextextended(${`organization-lifecycle:${organizationId.toLowerCase()}`}, 0)`;
+}
+
+/**
  * Function notDeletedOrganization
  *
  * @description

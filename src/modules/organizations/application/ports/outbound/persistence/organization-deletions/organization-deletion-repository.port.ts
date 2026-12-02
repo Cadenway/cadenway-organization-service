@@ -15,6 +15,31 @@ import type { OwnedOrganizationDeletionView } from '../../../../projections/orga
 export interface OrganizationDeletionRepository {
   // #region Methods
   /**
+   * Method lockTransitions
+   *
+   * @description
+   * Takes the lifecycle lock of an organization exclusive until the commit, the first lock of the
+   * scheduling and of the cancellation: it waits for the writes in flight, which hold it shared,
+   * and the writes that start after it wait for the commit, then read the new lifecycle.
+   *
+   * @param {string} organizationId - The organization.
+   * @returns {Promise<void>} Resolves once the lock is held.
+   */
+  lockTransitions(organizationId: string): Promise<void>;
+
+  /**
+   * Method tryLockTransitions
+   *
+   * @description
+   * Tries the exclusive lifecycle lock once, without waiting, for the final deletion, which holds
+   * the row of the organization already.
+   *
+   * @param {string} organizationId - The organization.
+   * @returns {Promise<boolean>} Whether the lock is held.
+   */
+  tryLockTransitions(organizationId: string): Promise<boolean>;
+
+  /**
    * Method insert
    *
    * @description

@@ -22,7 +22,8 @@ import type { CancelOrganizationDeletionInput } from './cancel-organization-dele
  * version, its `deletionSequence` and its `apiTokenGeneration` one more each, the audit entry
  * `organization.deletion-cancelled` is recorded and `organization.deletion-cancelled.v1` appended.
  *
- * Locks: the actor's directory entry (share), the organization (`FOR NO KEY UPDATE`), then the
+ * Locks: the lifecycle lock of the organization (exclusive, as every deletion transition), the
+ * actor's directory entry (share), the organization (`FOR NO KEY UPDATE`), then the
  * deletion (`FOR UPDATE`), the order of the scheduling and of the final deletion, so a cancellation
  * and the claim of the final deletion serialize: whichever commits first wins. The time is read
  * once both are held.
@@ -96,6 +97,7 @@ export class CancelOrganizationDeletion {
     input: CancelOrganizationDeletionInput,
   ): Promise<void> {
     const organizationId: string = located.snapshot.organizationId;
+    await store.organizationDeletions.lockTransitions(organizationId);
     await store.audit.holdNames([input.actorUserId.toLowerCase()]);
     const organization: Organization | null =
       await store.organizations.findForChange(organizationId);

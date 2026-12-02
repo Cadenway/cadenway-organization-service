@@ -53,6 +53,9 @@ CREATE INDEX "organization_deletions_due_index" ON "organization_deletions" USIN
 CREATE INDEX "organization_deletions_owner_pending_index" ON "organization_deletions" USING btree ("owner_user_id","delete_at","id") WHERE "organization_deletions"."status" = 'pending';--> statement-breakpoint
 CREATE INDEX "organization_deletions_organization_index" ON "organization_deletions" USING btree ("organization_id");--> statement-breakpoint
 CREATE INDEX "organization_erasures_pending_index" ON "organization_erasures" USING btree ("recorded_at","organization_id") WHERE "organization_erasures"."completed_at" is null;--> statement-breakpoint
+-- invitations_organization_answered_index (organization_id, id) where status <> 'pending' is built
+-- concurrently, without blocking the writes of invitations, by finishInvitationOrganizationIndex in
+-- src/migrate.ts, once this transaction commits.
 ALTER TABLE "audit_entries" ADD CONSTRAINT "audit_entries_action_check" CHECK ("audit_entries"."action" in ('organization.created', 'organization.updated', 'organization.logo-changed', 'ownership-transfer.requested', 'ownership-transfer.cancelled', 'organization.ownership-transferred', 'organization.deletion-scheduled', 'organization.deletion-cancelled', 'member.joined', 'member.role-changed', 'member.removed', 'invitation.issued', 'invitation.revoked', 'invitation-link.created', 'invitation-link.regenerated', 'invitation-link.disabled', 'subscription.changed', 'quota.threshold-reached')) NOT VALID;--> statement-breakpoint
 ALTER TABLE "organizations" ADD CONSTRAINT "organizations_lifecycle_check" CHECK ("organizations"."lifecycle" in ('active', 'deletion-scheduled', 'deleted')) NOT VALID;--> statement-breakpoint
 ALTER TABLE "organizations" ADD CONSTRAINT "organizations_deletion_sequence_check" CHECK ("organizations"."deletion_sequence" >= 0) NOT VALID;--> statement-breakpoint

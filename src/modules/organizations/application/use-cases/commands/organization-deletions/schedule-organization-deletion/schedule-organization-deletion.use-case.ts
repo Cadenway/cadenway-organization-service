@@ -40,7 +40,9 @@ import type { ScheduleOrganizationDeletionInput } from './schedule-organization-
  * record. From its commit the access cut refuses the organization. The transaction reaches an
  * organization whose deletion is already scheduled, for the replays and the `409`.
  *
- * Locks, in the global order of the module (as a request of transfer): the directory entries of
+ * Locks: first the lifecycle lock of the organization, exclusive, which waits for the writes in
+ * flight (they hold it shared) and makes the later ones wait for the commit; then, in the global
+ * order of the module (as a request of transfer): the directory entries of
  * the accounts it names (share), the owner's membership (share, so a request of transfer, which
  * locks it for update, runs before or after), the scoped key once the owner is checked (tried
  * once), the organization (`FOR NO KEY UPDATE`, which serializes two schedulings), the pending
@@ -112,6 +114,7 @@ export class ScheduleOrganizationDeletion {
     input: ScheduleOrganizationDeletionInput,
   ): Promise<OrganizationDeletionScheduledView> {
     const organizationId: string = input.organizationId;
+    await store.organizationDeletions.lockTransitions(organizationId);
     const key: string | null =
       typeof input.idempotencyKey === 'string' ? input.idempotencyKey : null;
     const seen: OwnershipTransfer | null = await store.ownershipTransfers.findPending(

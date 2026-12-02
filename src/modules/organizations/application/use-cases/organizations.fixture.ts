@@ -1331,6 +1331,8 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
         },
       },
       organizationDeletions: {
+        lockTransitions: (): Promise<void> => Promise.resolve(),
+        tryLockTransitions: (): Promise<boolean> => Promise.resolve(true),
         insert: (draft: OrganizationDeletionDraft): Promise<OrganizationDeletion> => {
           const state: OrganizationDeletionState = { ...draft, id: this.nextId() };
           tables.deletions.set(state.id, state);

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { and, eq, gt, isNull, lte, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, lte, ne, sql } from 'drizzle-orm';
 
 import { OrganizationLogo } from '../../../../../domain/aggregates/logo/organization-logo.aggregate.js';
 import { OrganizationLogoReservation } from '../../../../../domain/aggregates/logo/organization-logo-reservation.aggregate.js';
@@ -76,7 +76,9 @@ export class DrizzleOrganizationLogoRepository {
         profileVersion: organizations.version,
       })
       .from(organizations)
-      .where(eq(organizations.id, this.organizationId))
+      // An organization deleted for good has no logo to change: the expiry of its reservations
+      // finds nothing, so no event of it follows `organization.deleted.v1`.
+      .where(and(eq(organizations.id, this.organizationId), ne(organizations.lifecycle, 'deleted')))
       .limit(1)
       .for('update');
     const row = rows[0];

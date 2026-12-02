@@ -29,7 +29,22 @@ import { DrizzleOrganizationRepository } from '../../repositories/organizations/
 import { DrizzleDeletedOrganizationRepository } from '../../repositories/organization-deletions/drizzle-deleted-organization.repository.js';
 import { DrizzleOrganizationDeletionRepository } from '../../repositories/organization-deletions/drizzle-organization-deletion.repository.js';
 import type { OrganizationDeletion } from '../../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
-import { refuseInactiveOrganization } from './organization-access.transaction.js';
+import {
+  refuseInactiveOrganization,
+  shareOrganizationLifecycle,
+} from './organization-access.transaction.js';
+
+/**
+ * Type LifecycleAccess
+ *
+ * @description
+ * What a tenant transaction does with the lifecycle of its organization before the work: `read`
+ * refuses an inactive one without a lock (a read-only request), `write` takes the lifecycle lock
+ * shared, then refuses an inactive one (a write of a request), `share` takes the lock without a
+ * refusal (an acceptance from outside the organization, which answers its own code), `any` does
+ * nothing (a deletion transition, which takes the lock exclusive itself, and the event handlers).
+ */
+type LifecycleAccess = 'read' | 'write' | 'share' | 'any';
 import {
   connectionLossOf,
   isLeaseRefusal,
@@ -213,7 +228,8 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    *
    * @description
    * Runs `work` in the tenant transaction of the organization of the request, after the access
-   * cut of the deletion unless `options.reachInactive`.
+   * cut of the deletion unless `options.reachInactive`: a write first holds the lifecycle lock
+   * shared, a read-only transaction reads the lifecycle without it.
    *
    * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
    * @param {UnitOfWorkOptions} options - How the transaction is opened.
@@ -225,7 +241,9 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
     options: UnitOfWorkOptions = {},
   ): Promise<TResult> {
     const { reachInactive, ...opening } = options;
-    return this.runWith(this.tenant, work, opening, reachInactive === true ? 'any' : 'active');
+    const access: LifecycleAccess =
+      reachInactive === true ? 'any' : opening.readOnly === true ? 'read' : 'write';
+    return this.runWith(this.tenant, work, opening, access);
   }
 
   /**
@@ -245,7 +263,12 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
     actorUserId: string,
     work: (store: OrganizationsStore) => Promise<TResult>,
   ): Promise<TResult> {
-    return this.runInStoredOrganization(invitation.snapshot.organizationId, actorUserId, work);
+    return this.runInStoredOrganization(
+      invitation.snapshot.organizationId,
+      actorUserId,
+      work,
+      'share',
+    );
   }
 
   /**
@@ -265,7 +288,7 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
     actorUserId: string,
     work: (store: OrganizationsStore) => Promise<TResult>,
   ): Promise<TResult> {
-    return this.runInStoredOrganization(link.snapshot.organizationId, actorUserId, work);
+    return this.runInStoredOrganization(link.snapshot.organizationId, actorUserId, work, 'share');
   }
 
   /**
@@ -285,7 +308,12 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
     actorUserId: string,
     work: (store: OrganizationsStore) => Promise<TResult>,
   ): Promise<TResult> {
-    return this.runInStoredOrganization(transfer.snapshot.organizationId, actorUserId, work);
+    return this.runInStoredOrganization(
+      transfer.snapshot.organizationId,
+      actorUserId,
+      work,
+      'share',
+    );
   }
 
   /**
@@ -305,7 +333,7 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
     actorUserId: string,
     work: (store: OrganizationsStore) => Promise<TResult>,
   ): Promise<TResult> {
-    return this.runInStoredOrganization(deletion.snapshot.organizationId, actorUserId, work);
+    return this.runInStoredOrganization(deletion.snapshot.organizationId, actorUserId, work, 'any');
   }
 
   /**
@@ -318,12 +346,15 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    * @param {string} organizationId - The organization of the stored row.
    * @param {string} actorUserId - The verified actor of the request.
    * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
+   * @param {LifecycleAccess} access - `share` for an acceptance, `any` for a cancellation of the
+   * deletion, which takes the lifecycle lock exclusive itself.
    * @returns {Promise<TResult>} What the work resolved with, once committed.
    */
   private runInStoredOrganization<TResult>(
     organizationId: string,
     actorUserId: string,
     work: (store: OrganizationsStore) => Promise<TResult>,
+    access: LifecycleAccess,
   ): Promise<TResult> {
     return runWithOrganizationContext(
       {
@@ -332,7 +363,7 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
         role: null,
         scopes: [],
       },
-      (): Promise<TResult> => this.runWith(this.tenant, work, {}),
+      (): Promise<TResult> => this.runWith(this.tenant, work, {}, access),
     );
   }
 
@@ -367,15 +398,15 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    * @param {TransactionRunner} runner - The runner.
    * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
    * @param {UnitOfWorkOptions} options - How the transaction is opened.
-   * @param {'active' | 'any'} access - `active` refuses, as the first statement of a tenant
-   * transaction, an organization whose deletion is scheduled or done; `any` lets the work decide.
+   * @param {LifecycleAccess} access - What a tenant transaction does with the lifecycle of its
+   * organization before the work (`LifecycleAccess`); ignored by a system transaction.
    * @returns {Promise<TResult>} What the work resolved with, once committed.
    */
   private async runWith<TResult>(
     runner: TransactionRunner,
     work: (store: OrganizationsStore) => Promise<TResult>,
     options: UnitOfWorkOptions,
-    access: 'active' | 'any' = 'any',
+    access: LifecycleAccess = 'any',
   ): Promise<TResult> {
     const appends: { count: number } = { count: 0 };
     // The error the work of an attempt threw, before any commit was asked for: only that very error
@@ -397,8 +428,12 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
       result = await runner.run(async (transaction: TransactionScope): Promise<TResult> => {
         attempt.resolved = false;
         try {
-          if (access === 'active' && transaction.kind === 'tenant') {
-            await refuseInactiveOrganization(transaction);
+          if (transaction.kind === 'tenant' && transaction.organizationId !== null) {
+            if (access === 'read' || access === 'write') {
+              await refuseInactiveOrganization(transaction, access === 'write');
+            } else if (access === 'share') {
+              await shareOrganizationLifecycle(transaction, transaction.organizationId);
+            }
           }
           const done: TResult = await work({
             organizations: new DrizzleOrganizationRepository(transaction.db),

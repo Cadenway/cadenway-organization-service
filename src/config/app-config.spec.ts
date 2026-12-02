@@ -108,6 +108,20 @@ describe('appConfigSchema', () => {
     ).toThrow();
   });
 
+  it('enables the deletion only with the key of the cursor of the deleted organizations', () => {
+    expect(loadConfig(appConfigSchema, complete).ORGANIZATION_DELETION_ENABLED).toBe(false);
+    expect(() =>
+      loadConfig(appConfigSchema, { ...complete, ORGANIZATION_DELETION_ENABLED: 'true' }),
+    ).toThrow(/SEARCH_PROJECTION_CURSOR_SECRET/u);
+    expect(
+      loadConfig(appConfigSchema, {
+        ...complete,
+        ORGANIZATION_DELETION_ENABLED: 'true',
+        SEARCH_PROJECTION_CURSOR_SECRET: Buffer.alloc(32, 3).toString('base64url'),
+      }).ORGANIZATION_DELETION_ENABLED,
+    ).toBe(true);
+  });
+
   it('enables the Billing consumer independently of seat quota enforcement', () => {
     expect(
       loadConfig(appConfigSchema, {
