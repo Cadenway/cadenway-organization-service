@@ -434,6 +434,63 @@ describe('last activity of the members', () => {
       expect(changed.headers.etag).toBe(etag);
     });
 
+    it('never answer 304 over a newer window, while If-Match still compares the membership version', async () => {
+      const path = `/internal/v1/members/${memberIds.get(hugo.id) ?? ''}`;
+      const before = await call('get', path, camille, atelierNordId);
+      expect(before.status).toBe(200);
+      expect(before.headers['cache-control']).toBe('private, no-store');
+      const etag = String(before.headers.etag);
+      const version: number = (before.body as Member).version;
+      expect(etag).toBe(`"${String(version)}"`);
+
+      const delivered: number = deliveries();
+      stack.publish('user.activity-recorded.v1', recorded(hugo, '25', 217));
+      await drained(delivered + 1);
+
+      // The ETag is the concurrency token of the membership: the window leaves it as it was, and a
+      // conditional read with it answers the whole current member, never a 304.
+      const after = await request(app.getHttpServer())
+        .get(path)
+        .set('Authorization', await stack.bearer(camille.id, atelierNordId))
+        .set('If-None-Match', etag);
+      expect(after.status).toBe(200);
+      expect(after.headers['cache-control']).toBe('private, no-store');
+      expect(after.headers.etag).toBe(etag);
+      expect(after.body).toMatchObject({ lastActiveAt: '2026-11-24T08:25:00.000Z', version });
+
+      // A write made from that ETag still applies: If-Match compares the membership version only.
+      const stale = await request(app.getHttpServer())
+        .patch(path)
+        .set('Authorization', await stack.bearer(camille.id, atelierNordId))
+        .set('If-Match', `"${String(version + 1)}"`)
+        .send({ role: 'admin' });
+      expect(stale.status).toBe(412);
+      expect(stale.body).toMatchObject({
+        code: 'request.version-mismatch',
+        details: { version },
+      });
+      const changed = await request(app.getHttpServer())
+        .patch(path)
+        .set('Authorization', await stack.bearer(camille.id, atelierNordId))
+        .set('If-Match', etag)
+        .send({ role: 'admin' });
+      expect(changed.status).toBe(200);
+      expect(changed.headers['cache-control']).toBe('private, no-store');
+      expect(changed.headers.etag).toBe(`"${String(version + 1)}"`);
+      expect(changed.body).toMatchObject({
+        role: 'admin',
+        lastActiveAt: '2026-11-24T08:25:00.000Z',
+      });
+
+      // Back to member, from the version the change answered, for the next tests.
+      const restored = await request(app.getHttpServer())
+        .patch(path)
+        .set('Authorization', await stack.bearer(camille.id, atelierNordId))
+        .set('If-Match', String(changed.headers.etag))
+        .send({ role: 'member' });
+      expect(restored.status).toBe(200);
+    });
+
     it('leave it out for a member, and a guest reads no member at all', async () => {
       const listed = await listAs(hugo);
       expect(listed.status).toBe(200);
@@ -455,6 +512,32 @@ describe('last activity of the members', () => {
       const guestList = await listAs(nadia);
       expect(guestList.status).toBe(403);
       expect(JSON.stringify(guestList.body)).not.toContain('lastActiveAt');
+    });
+  });
+
+  describe('the migrator', () => {
+    it('clears at every start the activity a previous release left on a removed membership', async () => {
+      // A release before this one removes a membership without clearing its activity: write it as
+      // such a release would leave it.
+      await stack.system(
+        `update members set last_active_at = '2026-11-24T08:50:00Z', activity_version = 3
+          where id = $1 and removed_at is not null`,
+        [memberIds.get(lea.id) ?? ''],
+      );
+      expect(await activityOf(lea)).toMatchObject({ activity_version: 3 });
+      const hugoBefore: ActivityRow | undefined = await activityOf(hugo);
+
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        vi.resetModules();
+        await import('../src/migrate.js');
+      } finally {
+        log.mockRestore();
+      }
+
+      expect(await activityOf(lea)).toMatchObject({ last_active_at: null, activity_version: null });
+      // An active membership keeps its window, and its version and updated_at stay as they were.
+      expect(await activityOf(hugo)).toEqual(hugoBefore);
     });
   });
 });

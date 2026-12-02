@@ -361,7 +361,8 @@ with the defaults; a rollback keeps them (see Deletion of an organization).
 `members` first (the retry of `src/migrate.ts`, exit `75` after the fifth attempt), and adds the
 check `NOT VALID`, since every existing row has both `null`. No index: the consumer updates by
 primary key, and the member reads already select the row. Additive: the previous release never
-reads the columns, and a rollback keeps them (see Last activity of the members).
+reads the columns, and a rollback keeps them; the migrator clears the activity a previous release
+left on removed memberships on every run (see Last activity of the members, Rollback floor).
 
 ## API
 
@@ -487,7 +488,8 @@ only they make). For any other actor the field is absent from the answer, never 
 `lastActiveAt` (`@cadenway/contracts` 0.58.0) follows the same rule: the start of the last
 five-minute window of activity of the membership, or `null` while none is recorded, for the owner
 and the admins only, absent for anyone else (see Last activity of the members). The list stays
-sorted by name.
+sorted by name. The member routes answer `Cache-Control: private, no-store` and never `304`; the
+`ETag` stays the version of the membership (see Last activity of the members, Caching).
 
 The member-name lookup accepts one to 5,000 account IDs for the gateway's authorized CSV export.
 Every current member, including a guest, may call it. It returns only account IDs and full names
@@ -1295,11 +1297,28 @@ then this release runs (migration `0023` first), the switch off; then the switch
 handler without its grant fails to start, hence the switch. Mixed versions break nothing: an older
 gateway never marks a request, so identity-service records nothing; an older identity-service
 ignores the marker and emits nothing; while the switch is off, or before this release, the events
-stay in `EVENTS` (seven days) for the durable to start from, and the list answers `null`. **Rollback**:
-the previous release ignores both columns; a membership it removes keeps its last window, never
-answered since the membership is no longer listed, and cleared by nothing. Rolling back needs no
-step: the older release neither subscribes the consumer nor reads the columns, the durable keeps its
-position on the broker, and this release resumes from it.
+stay in `EVENTS` (seven days) for the durable to start from, and the list answers `null`.
+
+**Rollback floor.** Once `ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED` is on, this release is the
+rollback floor of the service: a previous release removes memberships without clearing their
+activity, so a removed membership would keep a window it no longer owns (never answered, since a
+removed membership is not listed, but kept against the minimisation rule). If a rollback happens
+anyway, nothing else breaks: the older release neither subscribes the consumer nor reads the
+columns, and the durable keeps its position on the broker for this release to resume from. When
+this release runs again, its migrator repairs the rows: on every run, after the migrations and
+under their advisory lock, `clearRemovedMemberActivity` (`src/infrastructure/database/`) clears
+`last_active_at` and `activity_version` of every removed membership that still holds them, in
+system transactions of at most 500 rows with keyset paging on the primary key, each committed on
+its own. It is idempotent, and a run that finds nothing scans `members` once and writes nothing.
+
+**Caching.** The `ETag` of a member is the version of the membership, the concurrency token
+`If-Match` compares on a change of role, and a window does not move it
+(`openapi/public/members.yaml`, "Status messages": not a validator of the representation). So the
+member routes (`/internal/v1/members` and `/internal/v1/members/{memberId}`, every method) answer
+`Cache-Control: private, no-store`, and their reads drop `If-None-Match` and `If-Modified-Since`
+before the handler (`installOrganizationAuthorityCachePolicy`): a conditional read always answers
+the whole current member, never a `304` over a newer `lastActiveAt`. The gateway does the same on
+its public member reads (its `MODULE.md`, members module).
 
 ### Billing seat entitlement
 
