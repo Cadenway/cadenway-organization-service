@@ -58,6 +58,21 @@ export function seesTwoStepVerification(role: Role): boolean {
 }
 
 /**
+ * Function seesMemberActivity
+ *
+ * @description
+ * Whether a role sees the last activity of the members, the column "Activité" of the member list:
+ * the owner and the admins only, as the two-step column (`openapi/public/members.yaml`, "Last
+ * activity"). Decided from the role of the actor in this module's members, never from the token.
+ *
+ * @param {Role} role - Role of the actor in the organization.
+ * @returns {boolean} `true` for the owner and the admins.
+ */
+export function seesMemberActivity(role: Role): boolean {
+  return MANAGING_ROLES.includes(role);
+}
+
+/**
  * Function assertReadsMembers
  *
  * @description

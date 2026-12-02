@@ -55,6 +55,7 @@ import type { InvitationMail } from '../models/invitations/invitation-mail.model
 import type { LeaseDeadline } from '../models/invitations/lease-deadline.model.js';
 import type { ActorInvitationRead } from '../models/invitations/actor-invitation-read.model.js';
 import type { StoredInvitationBatch } from '../models/invitations/stored-invitation-batch.model.js';
+import type { MemberActivity } from '../models/members/member-activity.model.js';
 import type { MemberFilters } from '../models/members/member-filters.model.js';
 import type { Page } from '../models/pagination/page.model.js';
 import type { PagePosition } from '../models/pagination/page-position.model.js';
@@ -168,6 +169,9 @@ interface Tables {
   /** Memberships by id. */
   members: Map<string, MemberState>;
 
+  /** The last activity of the memberships by id: the window and the version of the record. */
+  activities: Map<string, { readonly lastActiveAt: Date; readonly version: number }>;
+
   /** Committed seat projections by organization. */
   seatEntitlements: Map<string, SeatEntitlement>;
 
@@ -259,6 +263,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
   public tables: Tables = {
     organizations: new Map(),
     members: new Map(),
+    activities: new Map(),
     seatEntitlements: new Map(),
     invitations: new Map(),
     directory: new Map(),
@@ -439,6 +444,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
     const tables: Tables = {
       organizations: new Map(this.tables.organizations),
       members: new Map(this.tables.members),
+      activities: new Map(this.tables.activities),
       seatEntitlements: new Map(this.tables.seatEntitlements),
       invitations: new Map(this.tables.invitations),
       directory: new Map(this.tables.directory),
@@ -482,6 +488,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
       version: member.version,
       twoStepVerificationEnabled:
         tables.directory.get(member.userId)?.twoStepVerificationEnabled ?? false,
+      lastActiveAt: tables.activities.get(member.id)?.lastActiveAt ?? null,
     });
     const seats = (organizationId: string): number =>
       activeMembers(organizationId).filter((member: MemberState) => takesSeat(member.role)).length;
@@ -608,7 +615,35 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           ),
         update: (member: Member): Promise<void> => {
           tables.members.set(member.id, member.snapshot);
+          if (member.snapshot.removedAt !== null) {
+            tables.activities.delete(member.id);
+          }
           return Promise.resolve();
+        },
+        recordActivity: (organizationId: string, activity: MemberActivity): Promise<boolean> => {
+          const member: MemberState | undefined = tables.members.get(activity.memberId);
+          if (
+            member?.organizationId !== organizationId ||
+            member.userId !== activity.userId ||
+            member.removedAt !== null
+          ) {
+            return Promise.resolve(false);
+          }
+          const current = tables.activities.get(member.id);
+          if (
+            current !== undefined &&
+            current.version >= activity.version &&
+            current.lastActiveAt.getTime() >= activity.lastActiveAt.getTime()
+          ) {
+            return Promise.resolve(false);
+          }
+          tables.activities.set(member.id, {
+            lastActiveAt: new Date(
+              Math.max(current?.lastActiveAt.getTime() ?? 0, activity.lastActiveAt.getTime()),
+            ),
+            version: Math.max(current?.version ?? 0, activity.version),
+          });
+          return Promise.resolve(true);
         },
         hasActiveMemberWithEmail: (organizationId: string, email: EmailAddress): Promise<boolean> =>
           Promise.resolve(

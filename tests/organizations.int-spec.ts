@@ -826,6 +826,7 @@ describe('organizations, members and invitations', () => {
         joinedAt: expect.any(String) as string,
         version: 2,
         twoStepVerificationEnabled: false,
+        lastActiveAt: null,
       });
       const event = await published(
         'member.role-changed.v1',
@@ -1279,6 +1280,7 @@ describe('organizations, members and invitations', () => {
         joinedAt: expect.any(String) as string,
         version: 1,
         twoStepVerificationEnabled: false,
+        lastActiveAt: null,
       });
       expect(page.total).toBe(5);
       expect(page.counts).toEqual({ owner: 1, admin: 1, member: 2, guest: 1 });

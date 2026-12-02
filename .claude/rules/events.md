@@ -20,7 +20,7 @@ paths:
 - Events emitted by this service: `organization.created.v1`, `organization.updated.v1`,
   `member.joined.v1`, `member.role-changed.v1`, `member.removed.v1`, `invitation.issued.v1`, `organization.ownership-transfer-requested.v1`, `organization.ownership-transfer-cancelled.v1`, `organization.ownership-transferred.v1`, `organization.deletion-scheduled.v1`, `organization.deletion-cancelled.v1`, `organization.deleted.v1`.
 - Events consumed by this service: `user.signed-up.v1`, `user.email-verified.v1`,
-  `user.profile-updated.v1`, `user.email-changed.v1`, `user.two-step-verification-changed.v1`,
+  `user.profile-updated.v1`, `user.email-changed.v1`, `user.two-step-verification-changed.v1`, `user.activity-recorded.v1` when enabled,
   `user.deleted.v1`, `subscription.changed.v1` when the Billing projection is enabled, and
   `subscription.changed.v1`, `quota.threshold-reached.v1` and `quota.threshold-reached.v2` for the
   audit log when its Billing consumers are enabled.

@@ -20,6 +20,7 @@ import { finishInvitationBatchReservationIndex } from './infrastructure/database
 import { finishInvitationOrganizationIndex } from './infrastructure/database/invitation-organization-index.js';
 import { finishMemberUserOrganizationIndex } from './infrastructure/database/member-user-organization-index.js';
 import { finishOutboxLeaseIndex } from './infrastructure/database/outbox-lease-index.js';
+import { clearRemovedMemberActivity } from './infrastructure/database/removed-member-activity.js';
 import { finishTombstoneDeletionSequences } from './infrastructure/database/tombstone-deletion-sequences.js';
 
 // Entry point of the one-off migration container (`node dist/migrate.js`), which the GitOps agent of
@@ -33,6 +34,8 @@ import { finishTombstoneDeletionSequences } from './infrastructure/database/tomb
 //
 // Once the Drizzle transaction commits, the tombstone sequence backfill runs in bounded system
 // transactions under the migration advisory lock. Committed batches survive a failed run.
+// Then, on every run, the last activity of removed memberships is cleared the same way (0023): a
+// release before it removes memberships without clearing it, so a re-upgrade repairs those rows.
 // The indexes a migration leaves to be built concurrently
 // are finished on the same session, outside any transaction: the outbox lease expiry index
 // (0010, with its two status checks validated), the reservation index of the invitation batch
@@ -91,6 +94,13 @@ async function applyMigrations(): Promise<void> {
         logRetry,
       );
       await finishTombstoneDeletionSequences(new SystemTransactionRunner(pool), logRetry);
+      const cleared: number = await clearRemovedMemberActivity(
+        new SystemTransactionRunner(pool),
+        logRetry,
+      );
+      if (cleared > 0) {
+        console.log(`Cleared the last activity of ${String(cleared)} removed memberships.`);
+      }
       await finishOutboxLeaseIndex(client, logRetry);
       await finishInvitationBatchReservationIndex(client, logRetry);
       await finishMemberUserOrganizationIndex(client, logRetry);

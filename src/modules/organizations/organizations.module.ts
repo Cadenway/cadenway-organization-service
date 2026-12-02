@@ -6,6 +6,8 @@ import {
   purgeExpiredAuditEntriesHandlerProvider,
 } from './composition/providers/adapters/audit/audit-log-handlers.provider.js';
 import { subscriptionChangedHandlerProvider } from './composition/providers/adapters/billing/subscription-changed-handler.provider.js';
+import { clearRemovedMemberActivityHandlerProvider } from './composition/providers/adapters/members/clear-removed-member-activity-handler.provider.js';
+import { userActivityRecordedHandlerProvider } from './composition/providers/adapters/members/user-activity-recorded-handler.provider.js';
 import { purgeInvitationBatchReplaysHandlerProvider } from './composition/providers/adapters/invitations/purge-invitation-batch-replays-handler.provider.js';
 import { expireOrganizationLogoUploadsHandlerProvider } from './composition/providers/adapters/logo/expire-organization-logo-uploads-handler.provider.js';
 import { clockProvider } from './composition/providers/adapters/organizations/clock.provider.js';
@@ -35,6 +37,7 @@ import { listAccountMembershipsProvider } from './composition/providers/use-case
 import { listMembersProvider } from './composition/providers/use-cases/members/list-members.provider.js';
 import { lookupMemberNamesProvider } from './composition/providers/use-cases/members/lookup-member-names.provider.js';
 import { removeDeletedUserProvider } from './composition/providers/use-cases/members/remove-deleted-user.provider.js';
+import { recordMemberActivityProvider } from './composition/providers/use-cases/members/record-member-activity.provider.js';
 import { removeMemberProvider } from './composition/providers/use-cases/members/remove-member.provider.js';
 import { reserveAccountDeletionProvider } from './composition/providers/use-cases/members/reserve-account-deletion.provider.js';
 import { createOrganizationProvider } from './composition/providers/use-cases/organizations/create-organization.provider.js';
@@ -159,6 +162,9 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
     removeDeletedUserProvider,
     reserveAccountDeletionProvider,
     subscriptionChangedHandlerProvider,
+    recordMemberActivityProvider,
+    userActivityRecordedHandlerProvider,
+    clearRemovedMemberActivityHandlerProvider,
     ...auditLogProviders,
     billingAuditFactsHandlerProvider,
     purgeExpiredAuditEntriesHandlerProvider,

@@ -25,6 +25,11 @@ import { organizations } from '../organizations/organization.schema.js';
  * lets the memberships of an account be read from the index alone. `0015` declares it in place of
  * `members_user_active_index` (`user_id`); `src/migrate.ts` builds it concurrently, then drops the
  * older one concurrently. Row-level security on `organization_id`, forced by the migration.
+ *
+ * `last_active_at` and `activity_version` (`0023`) hold the last activity of an active membership
+ * from `user.activity-recorded.v1`: the start of its latest five-minute window and the version of
+ * the activity record of identity-service, both `null` until a first window and again once the
+ * membership is removed. Neither is part of the membership's `version` nor of `updated_at`.
  */
 export const members = pgTable(
   'members',
@@ -43,6 +48,8 @@ export const members = pgTable(
     version: integer('version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    lastActiveAt: timestamp('last_active_at', { withTimezone: true }),
+    activityVersion: integer('activity_version'),
   },
   (table) => [
     uniqueIndex('members_organization_user_active_unique')
@@ -57,6 +64,10 @@ export const members = pgTable(
     index('members_organization_membership_index').on(table.organizationId, table.id),
     check('members_role_check', sql`${table.role} in ('owner', 'admin', 'member', 'guest')`),
     check('members_version_check', sql`${table.version} >= 1`),
+    check(
+      'members_activity_check',
+      sql`(${table.lastActiveAt} is null and ${table.activityVersion} is null) or (${table.lastActiveAt} is not null and ${table.activityVersion} >= 1)`,
+    ),
     organizationPolicy('members_organization_isolation'),
   ],
 );
