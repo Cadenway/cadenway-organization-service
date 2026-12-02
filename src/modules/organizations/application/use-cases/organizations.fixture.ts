@@ -1,3 +1,6 @@
+import type { OrganizationDeletionStateModel } from '../models/organization-deletions/organization-deletion-state.model.js';
+import type { OrganizationDeletionStatesModel } from '../models/organization-deletions/organization-deletion-states.model.js';
+
 import { DirectoryUser } from '../../domain/aggregates/directory-user/directory-user.aggregate.js';
 import { Invitation } from '../../domain/aggregates/invitation/invitation.aggregate.js';
 import { InvitationLink } from '../../domain/aggregates/invitation-link/invitation-link.aggregate.js';
@@ -20,6 +23,7 @@ import type { OrganizationDeletionDraft } from '../../domain/value-objects/organ
 import type { OrganizationDeletionState } from '../../domain/value-objects/organization-deletions/organization-deletion-state.value-object.js';
 import type { DeletedOrganizationPage } from '../models/organization-deletions/deleted-organization-page.model.js';
 import type { DeletedOrganizationView } from '../projections/organization-deletions/deleted-organization-view.projection.js';
+import type { PendingOrganizationDeletionView } from '../projections/organization-deletions/pending-organization-deletion-view.projection.js';
 import type { OwnedOrganizationDeletionView } from '../projections/organization-deletions/owned-organization-deletion-view.projection.js';
 import { SlugTakenError } from '../../domain/errors/organizations/slug-taken.error.js';
 import { takesSeat } from '../../domain/policies/members/seat.policy.js';
@@ -1394,6 +1398,82 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
             })
             .sort((left, right) => left.position.key.localeCompare(right.position.key));
           return Promise.resolve(pageOf(items, after, limit));
+        },
+        listPending: (
+          after: string | null,
+          limit: number,
+        ): Promise<Page<PendingOrganizationDeletionView>> => {
+          const items = [...tables.deletions.values()]
+            .filter(
+              (deletion) =>
+                deletion.status === 'pending' &&
+                (after === null || deletion.organizationId > after),
+            )
+            .flatMap((deletion) => {
+              const organization = tables.organizations.get(deletion.organizationId);
+              return organization === undefined
+                ? []
+                : [
+                    {
+                      item: {
+                        organizationId: deletion.organizationId,
+                        deletionSequence: organization.deletionSequence,
+                        deletionId: deletion.id,
+                        deleteAt: deletion.deleteAt,
+                      },
+                      position: { key: '', id: deletion.organizationId },
+                    },
+                  ];
+            })
+            .sort((left, right) => left.position.id.localeCompare(right.position.id));
+          return Promise.resolve(pageOf(items, null, limit));
+        },
+        lookupStates: (ids: readonly string[]): Promise<OrganizationDeletionStatesModel> => {
+          const items: OrganizationDeletionStateModel[] = [];
+          const unknown: string[] = [];
+          for (const id of ids) {
+            const organization = tables.organizations.get(id);
+            if (organization !== undefined && organization.lifecycle !== 'deleted') {
+              const pending = [...tables.deletions.values()].find(
+                (deletion) => deletion.organizationId === id && deletion.status === 'pending',
+              );
+              if (organization.lifecycle === 'active' && pending === undefined) {
+                items.push({
+                  organizationId: id,
+                  status: 'active',
+                  deletionSequence: organization.deletionSequence,
+                  pendingDeletion: null,
+                });
+              } else if (
+                organization.lifecycle === 'deletion-scheduled' &&
+                pending !== undefined &&
+                organization.deletionSequence >= 1
+              ) {
+                items.push({
+                  organizationId: id,
+                  status: 'pending-deletion',
+                  deletionSequence: organization.deletionSequence,
+                  pendingDeletion: {
+                    deletionId: pending.id,
+                    deleteAt: pending.deleteAt,
+                  },
+                });
+              } else {
+                throw new Error('The organization deletion state is inconsistent.');
+              }
+            } else {
+              const tombstone = tables.tombstones.get(id);
+              if (tombstone === undefined) unknown.push(id);
+              else
+                items.push({
+                  organizationId: id,
+                  status: 'deleted',
+                  deletionSequence: tombstone.deletionSequence,
+                  pendingDeletion: null,
+                });
+            }
+          }
+          return Promise.resolve({ items, unknown });
         },
         claimDue: (now: Date): Promise<OrganizationDeletion | null> => {
           const state = [...tables.deletions.values()]

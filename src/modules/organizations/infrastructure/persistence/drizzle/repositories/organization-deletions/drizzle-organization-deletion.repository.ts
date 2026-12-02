@@ -1,9 +1,12 @@
+import type { OrganizationDeletionStateModel } from '../../../../../application/models/organization-deletions/organization-deletion-state.model.js';
+import type { OrganizationDeletionStatesModel } from '../../../../../application/models/organization-deletions/organization-deletion-states.model.js';
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, lte, ne, sql } from 'drizzle-orm';
 
 import type { Page } from '../../../../../application/models/pagination/page.model.js';
 import type { PagePosition } from '../../../../../application/models/pagination/page-position.model.js';
 import type { OrganizationDeletionRepository } from '../../../../../application/ports/outbound/persistence/organization-deletions/organization-deletion-repository.port.js';
+import type { PendingOrganizationDeletionView } from '../../../../../application/projections/organization-deletions/pending-organization-deletion-view.projection.js';
 import type { OwnedOrganizationDeletionView } from '../../../../../application/projections/organization-deletions/owned-organization-deletion-view.projection.js';
 import { OrganizationDeletion } from '../../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
 import type { OrganizationDeletionDraft } from '../../../../../domain/value-objects/organization-deletions/organization-deletion-draft.value-object.js';
@@ -11,6 +14,7 @@ import type { OrganizationDeletionState } from '../../../../../domain/value-obje
 import { lifecycleLockKey } from '../../mappers/organizations/organization-lifecycle.mapper.js';
 import { toPage } from '../../mappers/pagination/page.mapper.js';
 import { organizationDeletions } from '../../schemas/organization-deletions/organization-deletion.schema.js';
+import { deletedOrganizations } from '../../schemas/organization-deletions/deleted-organization.schema.js';
 import { organizations } from '../../schemas/organizations/organization.schema.js';
 
 /**
@@ -271,6 +275,119 @@ export class DrizzleOrganizationDeletionRepository implements OrganizationDeleti
         id: row.id,
       }),
     );
+  }
+
+  /**
+   * Reads pending deletions and their current sequences in one statement, including overdue ones.
+   *
+   * @param {string | null} after - The previous organization id.
+   * @param {number} limit - Maximum number of items.
+   * @returns {Promise<Page<PendingOrganizationDeletionView>>} The page.
+   */
+  public async listPending(
+    after: string | null,
+    limit: number,
+  ): Promise<Page<PendingOrganizationDeletionView>> {
+    const rows: PendingOrganizationDeletionView[] = await this.db
+      .select({
+        organizationId: organizationDeletions.organizationId,
+        deletionSequence: organizations.deletionSequence,
+        deletionId: organizationDeletions.id,
+        deleteAt: organizationDeletions.deleteAt,
+      })
+      .from(organizationDeletions)
+      .innerJoin(organizations, eq(organizations.id, organizationDeletions.organizationId))
+      .where(
+        and(
+          eq(organizationDeletions.status, 'pending'),
+          after === null ? undefined : gt(organizationDeletions.organizationId, after),
+        ),
+      )
+      .orderBy(asc(organizationDeletions.organizationId))
+      .limit(limit + 1);
+    return toPage(
+      rows,
+      limit,
+      (row) => row,
+      (row) => ({ key: '', id: row.organizationId }),
+    );
+  }
+
+  /**
+   * Reads live rows and pending deletions, then tombstones for the remaining ids. The caller must
+   * use a repeatable-read system transaction so both statements see the same snapshot.
+   *
+   * @param {readonly string[]} organizationIds - Normalized, distinct organization ids.
+   * @returns {Promise<OrganizationDeletionStatesModel>} The known states and unknown ids.
+   */
+  public async lookupStates(
+    organizationIds: readonly string[],
+  ): Promise<OrganizationDeletionStatesModel> {
+    if (organizationIds.length === 0) return { items: [], unknown: [] };
+    const live = await this.db
+      .select({
+        organizationId: organizations.id,
+        lifecycle: organizations.lifecycle,
+        deletionSequence: organizations.deletionSequence,
+        deletionId: organizationDeletions.id,
+        deleteAt: organizationDeletions.deleteAt,
+      })
+      .from(organizations)
+      .leftJoin(
+        organizationDeletions,
+        and(
+          eq(organizationDeletions.organizationId, organizations.id),
+          eq(organizationDeletions.status, 'pending'),
+        ),
+      )
+      .where(
+        and(
+          inArray(organizations.id, [...organizationIds]),
+          ne(organizations.lifecycle, 'deleted'),
+        ),
+      );
+    const items: OrganizationDeletionStateModel[] = live.map(
+      (row): OrganizationDeletionStateModel => {
+        if (row.lifecycle === 'active' && row.deletionId === null && row.deleteAt === null) {
+          return {
+            organizationId: row.organizationId,
+            status: 'active',
+            deletionSequence: row.deletionSequence,
+            pendingDeletion: null,
+          };
+        }
+        if (
+          row.lifecycle === 'deletion-scheduled' &&
+          row.deletionId !== null &&
+          row.deleteAt !== null &&
+          row.deletionSequence >= 1
+        ) {
+          return {
+            organizationId: row.organizationId,
+            status: 'pending-deletion',
+            deletionSequence: row.deletionSequence,
+            pendingDeletion: { deletionId: row.deletionId, deleteAt: row.deleteAt },
+          };
+        }
+        throw new Error('The organization deletion state is inconsistent.');
+      },
+    );
+    const found: Set<string> = new Set<string>(live.map((row): string => row.organizationId));
+    const missing: string[] = organizationIds.filter((id): boolean => !found.has(id));
+    if (missing.length > 0) {
+      const tombstones = await this.db
+        .select({
+          organizationId: deletedOrganizations.organizationId,
+          deletionSequence: deletedOrganizations.deletionSequence,
+        })
+        .from(deletedOrganizations)
+        .where(inArray(deletedOrganizations.organizationId, missing));
+      for (const tombstone of tombstones) {
+        found.add(tombstone.organizationId);
+        items.push({ ...tombstone, status: 'deleted', pendingDeletion: null });
+      }
+    }
+    return { items, unknown: organizationIds.filter((id): boolean => !found.has(id)) };
   }
 
   /**

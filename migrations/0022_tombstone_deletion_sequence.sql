@@ -1,0 +1,1 @@
+ALTER TABLE "deleted_organizations" ADD COLUMN "deletion_sequence" integer;

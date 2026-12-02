@@ -1,7 +1,10 @@
+import type { OrganizationDeletionStatesModel } from '../../../../models/organization-deletions/organization-deletion-states.model.js';
+
 import type { OrganizationDeletion } from '../../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
 import type { OrganizationDeletionDraft } from '../../../../../domain/value-objects/organization-deletions/organization-deletion-draft.value-object.js';
 import type { Page } from '../../../../models/pagination/page.model.js';
 import type { PagePosition } from '../../../../models/pagination/page-position.model.js';
+import type { PendingOrganizationDeletionView } from '../../../../projections/organization-deletions/pending-organization-deletion-view.projection.js';
 import type { OwnedOrganizationDeletionView } from '../../../../projections/organization-deletions/owned-organization-deletion-view.projection.js';
 
 /**
@@ -118,6 +121,23 @@ export interface OrganizationDeletionRepository {
     after: PagePosition | null,
     limit: number,
   ): Promise<Page<OwnedOrganizationDeletionView>>;
+
+  /**
+   * Lists pending deletions in organization id order in a read-only system transaction.
+   *
+   * @param {string | null} after - The last organization id, or null for the first page.
+   * @param {number} limit - Maximum number of items.
+   * @returns {Promise<Page<PendingOrganizationDeletionView>>} The page.
+   */
+  listPending(after: string | null, limit: number): Promise<Page<PendingOrganizationDeletionView>>;
+
+  /**
+   * Reads live states and then tombstones for missing ids, in a repeatable-read system transaction.
+   *
+   * @param {readonly string[]} organizationIds - At most 100 distinct normalized ids.
+   * @returns {Promise<OrganizationDeletionStatesModel>} The states and unknown ids.
+   */
+  lookupStates(organizationIds: readonly string[]): Promise<OrganizationDeletionStatesModel>;
 
   /**
    * Method claimDue

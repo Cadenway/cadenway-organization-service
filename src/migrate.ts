@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '@cadenway/nest-common';
+import { SystemTransactionRunner } from '@cadenway/nest-common/database';
 import { provisionJobs } from '@cadenway/nest-jobs/provisioning';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
@@ -19,6 +20,7 @@ import { finishInvitationBatchReservationIndex } from './infrastructure/database
 import { finishInvitationOrganizationIndex } from './infrastructure/database/invitation-organization-index.js';
 import { finishMemberUserOrganizationIndex } from './infrastructure/database/member-user-organization-index.js';
 import { finishOutboxLeaseIndex } from './infrastructure/database/outbox-lease-index.js';
+import { finishTombstoneDeletionSequences } from './infrastructure/database/tombstone-deletion-sequences.js';
 
 // Entry point of the one-off migration container (`node dist/migrate.js`), which the GitOps agent of
 // cadenway-ops runs before it starts a new version. drizzle-kit is a development dependency and is
@@ -29,7 +31,9 @@ import { finishOutboxLeaseIndex } from './infrastructure/database/outbox-lease-i
 // there is something to apply, and a missing or malformed one stops the container with a
 // ConfigError that names it.
 //
-// Once the Drizzle transaction commits, the indexes a migration leaves to be built concurrently
+// Once the Drizzle transaction commits, the tombstone sequence backfill runs in bounded system
+// transactions under the migration advisory lock. Committed batches survive a failed run.
+// The indexes a migration leaves to be built concurrently
 // are finished on the same session, outside any transaction: the outbox lease expiry index
 // (0010, with its two status checks validated), the reservation index of the invitation batch
 // replays (0013), the account and organization index of the active members (0015), which then
@@ -86,6 +90,7 @@ async function applyMigrations(): Promise<void> {
         () => migrate(drizzle({ client }), { migrationsFolder }),
         logRetry,
       );
+      await finishTombstoneDeletionSequences(new SystemTransactionRunner(pool), logRetry);
       await finishOutboxLeaseIndex(client, logRetry);
       await finishInvitationBatchReservationIndex(client, logRetry);
       await finishMemberUserOrganizationIndex(client, logRetry);

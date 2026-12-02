@@ -2,13 +2,15 @@
  * Interface DeletedOrganizationView
  *
  * @description
- * The tombstone of an organization deleted for good (`DeletedOrganization` of
- * `openapi/internal/organization-service.yaml`): nothing else of it is kept.
+ * The tombstone of an organization deleted for good including the final deletion sequence when known.
  */
 export interface DeletedOrganizationView {
   // #region Properties
   /** The organization deleted for good. */
   readonly organizationId: string;
+
+  /** The final deletion sequence, or null when the historical value is unavailable. */
+  readonly deletionSequence: number | null;
 
   /** When its final deletion committed, the `occurredAt` of its `organization.deleted.v1`. */
   readonly deletedAt: Date;
