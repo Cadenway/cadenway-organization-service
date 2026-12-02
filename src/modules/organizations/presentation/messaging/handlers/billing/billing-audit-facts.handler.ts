@@ -42,19 +42,49 @@ const quotaSchemas = {
   }),
 };
 
-const quotaV2Schemas = {
-  [QUOTA_THRESHOLD_REACHED_V2]: quotaThresholdReachedV2Schema.refine(fromBilling, {
-    path: ['actor'],
-    error: 'Expected the Billing system actor.',
-  }),
-};
-
 /**
  * The metrics `quota.threshold-reached.v2` records: the monthly allowances, which v1 cannot carry.
  * Its seats and storage crossings are twins of v1 ones, which the v1 consumer records; a metric
  * this release does not know is acknowledged without an entry.
  */
 const MONTHLY_METRICS: ReadonlySet<string> = new Set<string>(['api-calls', 'automation-runs']);
+
+/**
+ * The first instant of a UTC calendar month, in the UTC spelling `iso.datetime()` of the contract
+ * accepts (any fraction optional, zero when given).
+ */
+const MONTH_START: RegExp = /^\d{4}-\d{2}-01T00:00:00(?:\.0+)?Z$/u;
+
+/**
+ * Whether a crossing of a monthly allowance names the month it measured, as the contract defines
+ * `periodStart` for `api-calls` and `automation-runs`: the first instant of a UTC calendar month.
+ * Any other metric is not checked. A monthly crossing without it is invalid, a dead letter, never
+ * an entry without its month.
+ *
+ * @param {object} payload - The payload.
+ * @returns {boolean} `true` unless a monthly crossing has no valid month.
+ */
+function namesItsMonth({
+  metric,
+  periodStart,
+}: {
+  readonly metric: string;
+  readonly periodStart: string | null;
+}): boolean {
+  return !MONTHLY_METRICS.has(metric) || (periodStart !== null && MONTH_START.test(periodStart));
+}
+
+const quotaV2Schemas = {
+  [QUOTA_THRESHOLD_REACHED_V2]: quotaThresholdReachedV2Schema
+    .refine(fromBilling, {
+      path: ['actor'],
+      error: 'Expected the Billing system actor.',
+    })
+    .refine(namesItsMonth, {
+      path: ['periodStart'],
+      error: 'Expected the first instant of a UTC calendar month for a monthly allowance.',
+    }),
+};
 
 /** The namespace of the entry keys of `quota.threshold-reached.v2`, fixed once and for all. */
 const QUOTA_V2_KEY_NAMESPACE: Buffer = Buffer.from('caf7b5d0654a41838956d43e970e5802', 'hex');
@@ -157,7 +187,8 @@ export class BillingAuditFactsHandler implements OnApplicationBootstrap {
 
   /**
    * Subscribes the consumer of `quota.threshold-reached.v2`: a crossing of a monthly allowance is
-   * recorded with its month, keyed by `quotaV2EntryKey`; seats, storage and unknown metrics are
+   * recorded with its month, keyed by `quotaV2EntryKey`, and one without a valid month is
+   * terminated as an invalid payload (`namesItsMonth`); seats, storage and unknown metrics are
    * acknowledged without an entry, so a twin of v1 is never recorded twice and turning the switch
    * off loses nothing v1 records.
    */
@@ -169,7 +200,8 @@ export class BillingAuditFactsHandler implements OnApplicationBootstrap {
       deliverPolicy: 'all',
       redelivery: REDELIVERY,
       handle: async ({ id, organizationId, occurredAt, metric, thresholdPercent, periodStart }) => {
-        if (!MONTHLY_METRICS.has(metric)) {
+        // The schema guarantees the month of a monthly crossing.
+        if (!MONTHLY_METRICS.has(metric) || periodStart === null) {
           return;
         }
         await this.recordBillingFact.execute({
@@ -179,7 +211,7 @@ export class BillingAuditFactsHandler implements OnApplicationBootstrap {
           occurredAt,
           metric,
           thresholdPercent,
-          ...(periodStart === null ? {} : { periodStart }),
+          periodStart,
         });
       },
     });

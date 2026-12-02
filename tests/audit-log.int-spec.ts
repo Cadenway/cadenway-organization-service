@@ -179,6 +179,11 @@ describe('audit log', () => {
     );
   }
 
+  /** How many messages a consumer was delivered so far, redeliveries included. */
+  function deliveredOf(handler: string): number {
+    return stack.consumer(`organization-service__${handler}`).delivered.consumer_seq;
+  }
+
   const gratuit: string = newId();
   const indisponible: string = newId();
   const billingAnswers = new Map<string, Record<string, unknown>>();
@@ -1120,6 +1125,9 @@ describe('audit log', () => {
       id: newId(),
       metric: 'webhook-deliveries',
     });
+    // Each consumer must have handled what this test publishes, whatever earlier tests delivered.
+    const v1Before: number = deliveredOf('record-quota-threshold');
+    const v2Before: number = deliveredOf('record-quota-threshold-v2');
     stack.publish(QUOTA_THRESHOLD_REACHED_V1, seatsV1);
     stack.publish(QUOTA_THRESHOLD_REACHED_V2, seatsV2);
     stack.publish(QUOTA_THRESHOLD_REACHED_V2, apiCalls);
@@ -1127,8 +1135,8 @@ describe('audit log', () => {
     stack.publish(QUOTA_THRESHOLD_REACHED_V2, apiCalls, newId());
     stack.publish(QUOTA_THRESHOLD_REACHED_V2, unknown);
 
-    await drained('record-quota-threshold-v2', 4);
-    await drained('record-quota-threshold', 1);
+    await drained('record-quota-threshold-v2', v2Before + 4);
+    await drained('record-quota-threshold', v1Before + 1);
 
     const response = await list(camille, mensuel, { limit: 100 });
     expect(response.status).toBe(200);
@@ -1169,6 +1177,54 @@ describe('audit log', () => {
       { metric: 'seats', key: seatsV1.id },
     ]);
     expect(keys[0]?.key).not.toBe(apiCalls.id);
+  });
+
+  it('terminates a monthly crossing without the first instant of its month, recording nothing', async () => {
+    const sansMois: string = newId();
+    await addOrganization(sansMois, 'Atelier Sans Mois', 'atelier-sans-mois');
+    const crossing = {
+      occurredAt: new Date(Math.floor(Date.now() / 1000) * 1000 - 1_000).toISOString(),
+      organizationId: sansMois,
+      actor: { type: 'system', id: 'billing-service' },
+      version: 1,
+      metric: 'api-calls',
+      thresholdPercent: 80,
+      used: 8_000,
+      limit: 10_000,
+    } as const;
+    // Both are valid for the schema of the contract, not for the meaning of `periodStart`.
+    const withoutMonth = quotaThresholdReachedV2Schema.parse({
+      ...crossing,
+      id: newId(),
+      periodStart: null,
+    });
+    const midMonth = quotaThresholdReachedV2Schema.parse({
+      ...crossing,
+      id: newId(),
+      metric: 'automation-runs',
+      periodStart: '2026-12-15T00:00:00Z',
+    });
+    const before: number = deliveredOf('record-quota-threshold-v2');
+
+    stack.publish(QUOTA_THRESHOLD_REACHED_V2, withoutMonth);
+    stack.publish(QUOTA_THRESHOLD_REACHED_V2, midMonth);
+    await drained('record-quota-threshold-v2', before + 2);
+    // Terminated as invalid payloads: delivered once each, never again after the first
+    // redelivery delay (1 s) that a failing handler would get.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 2_500);
+    });
+
+    const state = stack.consumer('organization-service__record-quota-threshold-v2');
+    expect(state.delivered.consumer_seq).toBe(before + 2);
+    expect(state.num_ack_pending).toBe(0);
+    expect(await entriesOf(sansMois)).toEqual([]);
+    // Refused before the handler: the deduplicator recorded neither event.
+    const processed = await stack.system(
+      'select 1 from processed_events where event_id = any($1)',
+      [[withoutMonth.id, midMonth.id]],
+    );
+    expect(processed).toHaveLength(0);
   });
 
   it('forgets the name of a deleted account as actor, target and previous owner, keeping the ids', async () => {

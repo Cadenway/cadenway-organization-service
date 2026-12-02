@@ -1130,12 +1130,30 @@ on `EVENTS`, when `AUDIT_LOG_QUOTA_V2_ENABLED=true` (default `false`, independen
 redelivery as the v1 consumers. Its `seats` and `storage` crossings are twins of v1 ones (same
 `version`), which the v1 consumer keeps recording: v2 acknowledges them without an entry, so a
 crossing is never recorded twice and turning either switch off loses nothing the other records. A
-metric this release does not know is acknowledged without an entry. The entry is keyed by
+metric this release does not know is acknowledged without an entry. A monthly crossing whose
+`periodStart` is not the first instant of a UTC calendar month (`null`, another day or time) is an
+invalid payload: terminated before the handler, a dead letter, never an entry. The entry is keyed by
 `source_event_id` = the UUID v5 of the lower-cased event id in a namespace fixed by the handler.
 Moving seats and storage to v2 is a later change. Its grant (cadenway-ops, before enabling the
 switch) is the same four subjects for `organization-service__record-quota-threshold-v2` with the
 filter `evt.quota.threshold-reached.v2`, and Billing must keep publication of
 `evt.quota.threshold-reached.v2` to itself.
+
+**Activation prerequisites of `AUDIT_LOG_QUOTA_V2_ENABLED`.**
+
+1. The grant above is deployed in the environment.
+2. Every api-gateway replica that serves the audit log runs a build on `@cadenway/contracts`
+   0.55.0 or later: an older one validates the audit responses with an `AuditDetails` that has no
+   `periodStart`, so the month of a monthly entry is lost on the way. Check the
+   `@cadenway/contracts` version of the deployed gateway image (its `pnpm-lock.yaml`) for each
+   replica, never only the release tag.
+3. Verify through the public endpoint after enabling the switch in staging first: once Billing
+   publishes a monthly crossing for a test organization, `GET /v1/organization/audit-log?category=billing`
+   as its owner or an admin answers the `quota.threshold-reached` entry of `api-calls` or
+   `automation-runs` with `details.periodStart`. Repeat the request until each replica has answered
+   (or call each replica directly); an answer without `details.periodStart` names a replica to
+   upgrade before the switch goes on in production. Turning the switch off stops new entries only:
+   the recorded ones stay and keep their month in this service.
 
 ## Logo reservation expiry
 

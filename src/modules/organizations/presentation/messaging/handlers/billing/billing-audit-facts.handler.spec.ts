@@ -14,6 +14,11 @@ interface Subscription {
   /** The event it consumes. */
   readonly event: string;
 
+  /** The validators of its payload, by event name. */
+  readonly schemas: Readonly<
+    Record<string, { readonly safeParse: (payload: unknown) => { readonly success: boolean } }>
+  >;
+
   /** Its callback. */
   readonly handle: (payload: Record<string, unknown>) => Promise<void>;
   // #endregion
@@ -106,6 +111,32 @@ describe('BillingAuditFactsHandler', () => {
         metric: 'api-calls',
       }) as unknown,
     ]);
+  });
+
+  it('refuses a monthly crossing whose period is not the first instant of a UTC month', async () => {
+    const { subscriptions } = await bootstrap(false, true);
+    const schema = subscriptions[0]?.schemas['quota.threshold-reached.v2'];
+    if (schema === undefined) throw new Error('No v2 schema.');
+    const valid = (overrides: Record<string, unknown>): boolean =>
+      schema.safeParse(crossing(overrides)).success;
+
+    expect(valid({})).toBe(true);
+    expect(valid({ metric: 'api-calls', periodStart: '2026-12-01T00:00:00.000Z' })).toBe(true);
+    for (const periodStart of [
+      null,
+      '2026-12-15T00:00:00Z',
+      '2026-12-01T00:00:01Z',
+      '2026-12-01T00:00:00.001Z',
+      '2026-11-30T23:00:00Z',
+    ]) {
+      expect(valid({ periodStart })).toBe(false);
+      expect(valid({ metric: 'api-calls', periodStart })).toBe(false);
+    }
+    // Seats, storage and metrics this release does not know have no period to check.
+    expect(valid({ metric: 'seats', periodStart: null })).toBe(true);
+    expect(valid({ metric: 'webhook-deliveries', periodStart: null })).toBe(true);
+    // The Billing system actor stays required.
+    expect(valid({ actor: { type: 'system', id: 'automation-service' } })).toBe(false);
   });
 
   it('acknowledges the seats and storage twins of v1 and unknown metrics without an entry', async () => {
