@@ -51,5 +51,9 @@ export function toMyOrganizationResponse(view: MyOrganizationView): MyOrganizati
     memberCount: view.memberCount,
     plan: view.plan,
     joinedAt: view.joinedAt.toISOString(),
+    deletion:
+      view.deletion === null
+        ? null
+        : { id: view.deletion.id, deleteAt: view.deletion.deleteAt.toISOString() },
   };
 }

@@ -35,5 +35,8 @@ export function toOrganization(row: OrganizationRow): Organization {
     ownerUserId: row.ownerUserId,
     createdAt: row.createdAt,
     version: row.version,
+    lifecycle: row.lifecycle,
+    deletionSequence: row.deletionSequence,
+    apiTokenGeneration: row.apiTokenGeneration,
   });
 }

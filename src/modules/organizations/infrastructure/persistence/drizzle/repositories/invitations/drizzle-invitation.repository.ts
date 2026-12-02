@@ -535,6 +535,25 @@ export class DrizzleInvitationRepository implements InvitationRepository {
   }
 
   /**
+   * Method lockPending
+   *
+   * @description
+   * Locks the pending invitations of an organization `FOR UPDATE`, by id, so an acceptance that
+   * holds one commits first and one that comes after reads the organization again.
+   *
+   * @param {string} organizationId - The organization of the transaction.
+   * @returns {Promise<void>} Resolves once they are locked.
+   */
+  public async lockPending(organizationId: string): Promise<void> {
+    await this.db
+      .select({ id: invitations.id })
+      .from(invitations)
+      .where(and(eq(invitations.organizationId, organizationId), eq(invitations.status, 'pending')))
+      .orderBy(invitations.id)
+      .for('update');
+  }
+
+  /**
    * Method listReceived
    *
    * @description
@@ -577,6 +596,8 @@ export class DrizzleInvitationRepository implements InvitationRepository {
           eq(invitations.email, email.value),
           eq(invitations.status, 'pending'),
           gt(invitations.expiresAt, now),
+          // An organization whose deletion is scheduled or done leaves the received invitations.
+          eq(organizations.lifecycle, 'active'),
           before(after),
         ),
       )

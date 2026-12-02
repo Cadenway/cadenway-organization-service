@@ -20,6 +20,7 @@ import type { MemberRow } from '../../mappers/members/member.mapper.js';
 import { toPage } from '../../mappers/pagination/page.mapper.js';
 import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
 import { members } from '../../schemas/members/member.schema.js';
+import { notDeletedOrganization } from '../../mappers/organizations/organization-lifecycle.mapper.js';
 
 /**
  * Interface MemberListRow
@@ -245,7 +246,14 @@ export class DrizzleMemberRepository implements MemberRepository {
     const rows: MemberRow[] = await this.db
       .select()
       .from(members)
-      .where(and(eq(members.userId, userId), isNull(members.removedAt)))
+      .where(
+        and(
+          eq(members.userId, userId),
+          isNull(members.removedAt),
+          // An organization deleted for good emits no event any more (`organization.deleted.v1`).
+          notDeletedOrganization(members.organizationId),
+        ),
+      )
       .orderBy(asc(members.organizationId), asc(members.id))
       .for('update');
     return rows.map(toMember);
@@ -256,7 +264,15 @@ export class DrizzleMemberRepository implements MemberRepository {
     const rows = await this.db
       .select({ organizationId: members.organizationId })
       .from(members)
-      .where(and(eq(members.userId, userId), eq(members.role, 'owner'), isNull(members.removedAt)))
+      .where(
+        and(
+          eq(members.userId, userId),
+          eq(members.role, 'owner'),
+          isNull(members.removedAt),
+          // A pending deletion still counts as an ownership until the final deletion.
+          notDeletedOrganization(members.organizationId),
+        ),
+      )
       .orderBy(asc(members.organizationId))
       .limit(limit);
     return rows.map(({ organizationId }) => organizationId);

@@ -11,14 +11,17 @@ export class GetSearchMembership {
   // #endregion
 
   // #region Methods
-  /** Proves current membership for the verified tenant and actor. */
+  /**
+   * Proves current membership for the verified tenant and actor; an organization whose deletion is
+   * scheduled or done answers `organization-not-found`, the access cut of the deletion.
+   */
   public async execute(input: GetSearchMembershipInput): Promise<GetSearchMembershipOutput> {
-    const membership = await this.memberships.findActive(input.organizationId, input.actorUserId);
-    if (membership === null) {
+    const proof = await this.memberships.findActive(input.organizationId, input.actorUserId);
+    if (proof === null) {
       throw new OrganizationRefusal({ reason: 'organization-not-found' });
     }
-    const { id, role, version } = membership.snapshot;
-    return { memberId: id, role, version };
+    const { id, role, version } = proof.member.snapshot;
+    return { memberId: id, role, version, apiTokenGeneration: proof.apiTokenGeneration };
   }
   // #endregion
 }

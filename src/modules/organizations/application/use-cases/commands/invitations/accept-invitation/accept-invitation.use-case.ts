@@ -126,8 +126,10 @@ export class AcceptInvitation {
             input.actorUserId,
             currentEmail,
           );
+          // Read after the invitation is locked: the scheduling of a deletion locks the pending
+          // invitations, so an acceptance that waited for it sees the organization leave.
           const organization: Organization | null = await store.organizations.find(organizationId);
-          if (organization === null) {
+          if (organization?.isActive() !== true) {
             throw new OrganizationRefusal({ reason: 'invitation-not-found' });
           }
           await store.invitations.update(invitation.accept(now));
@@ -146,6 +148,7 @@ export class AcceptInvitation {
             memberCount: await store.members.countSeats(organizationId),
             plan: (await readSeatEntitlement(store, organizationId)).plan,
             joinedAt: member.snapshot.joinedAt,
+            deletion: null,
           };
         },
       );

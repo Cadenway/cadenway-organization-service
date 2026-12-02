@@ -1,6 +1,7 @@
 import type { Invitation } from '../../../../../domain/aggregates/invitation/invitation.aggregate.js';
 import type { Member } from '../../../../../domain/aggregates/member/member.aggregate.js';
 import type { Organization } from '../../../../../domain/aggregates/organization/organization.aggregate.js';
+import type { OrganizationDeletion } from '../../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
 import type { Role } from '../../../../../domain/value-objects/members/role.value-object.js';
 import type { OrganizationField } from '../../../../../domain/value-objects/organizations/organization-field.value-object.js';
 import type { OwnershipTransfer } from '../../../../../domain/aggregates/ownership-transfer/ownership-transfer.aggregate.js';
@@ -159,5 +160,54 @@ export interface OrganizationEvents {
    * @returns {Promise<void>} Resolves once appended.
    */
   invitationIssued(invitation: Invitation, mail: InvitationMail): Promise<void>;
+
+  /**
+   * Method organizationDeletionScheduled
+   *
+   * @description
+   * Appends `organization.deletion-scheduled.v1`; its actor is the owner who scheduled it, and it
+   * carries the name of the organization for the emails of the deletion.
+   *
+   * @param {Organization} organization - The organization after the scheduling.
+   * @param {OrganizationDeletion} deletion - The pending deletion.
+   * @param {string} actorUserId - The owner.
+   * @returns {Promise<void>} Resolves once appended.
+   */
+  organizationDeletionScheduled(
+    organization: Organization,
+    deletion: OrganizationDeletion,
+    actorUserId: string,
+  ): Promise<void>;
+
+  /**
+   * Method organizationDeletionCancelled
+   *
+   * @description
+   * Appends `organization.deletion-cancelled.v1`; its actor is the owner who cancelled it.
+   *
+   * @param {Organization} organization - The organization after the cancellation.
+   * @param {OrganizationDeletion} deletion - The cancelled deletion.
+   * @param {string} actorUserId - The owner.
+   * @returns {Promise<void>} Resolves once appended.
+   */
+  organizationDeletionCancelled(
+    organization: Organization,
+    deletion: OrganizationDeletion,
+    actorUserId: string,
+  ): Promise<void>;
+
+  /**
+   * Method organizationDeleted
+   *
+   * @description
+   * Appends `organization.deleted.v1`, the last event of the organization, with the system actor
+   * `{ type: 'system', id: 'organization-service' }`, its owner and its name, in a system
+   * transaction.
+   *
+   * @param {Organization} organization - The organization after its final deletion.
+   * @param {OrganizationDeletion} deletion - The deletion carried out.
+   * @returns {Promise<Date>} The `occurredAt` of the event, the `deletedAt` of the tombstone.
+   */
+  organizationDeleted(organization: Organization, deletion: OrganizationDeletion): Promise<Date>;
   // #endregion
 }

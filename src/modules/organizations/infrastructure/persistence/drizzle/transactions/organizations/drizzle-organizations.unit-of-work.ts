@@ -26,6 +26,10 @@ import { DrizzleInvitationEmailRepository } from '../../repositories/invitations
 import { DrizzleInvitationRepository } from '../../repositories/invitations/drizzle-invitation.repository.js';
 import { DrizzleMemberRepository } from '../../repositories/members/drizzle-member.repository.js';
 import { DrizzleOrganizationRepository } from '../../repositories/organizations/drizzle-organization.repository.js';
+import { DrizzleDeletedOrganizationRepository } from '../../repositories/organization-deletions/drizzle-deleted-organization.repository.js';
+import { DrizzleOrganizationDeletionRepository } from '../../repositories/organization-deletions/drizzle-organization-deletion.repository.js';
+import type { OrganizationDeletion } from '../../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
+import { refuseInactiveOrganization } from './organization-access.transaction.js';
 import {
   connectionLossOf,
   isLeaseRefusal,
@@ -208,17 +212,20 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    * Method runInRequestOrganization
    *
    * @description
-   * Runs `work` in the tenant transaction of the organization of the request.
+   * Runs `work` in the tenant transaction of the organization of the request, after the access
+   * cut of the deletion unless `options.reachInactive`.
    *
    * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
    * @param {UnitOfWorkOptions} options - How the transaction is opened.
    * @returns {Promise<TResult>} What the work resolved with, once committed.
+   * @throws {OrganizationInactiveError} For an organization whose deletion is scheduled or done.
    */
   public runInRequestOrganization<TResult>(
     work: (store: OrganizationsStore) => Promise<TResult>,
     options: UnitOfWorkOptions = {},
   ): Promise<TResult> {
-    return this.runWith(this.tenant, work, options);
+    const { reachInactive, ...opening } = options;
+    return this.runWith(this.tenant, work, opening, reachInactive === true ? 'any' : 'active');
   }
 
   /**
@@ -282,6 +289,26 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
   }
 
   /**
+   * Method runInOrganizationOfDeletion
+   *
+   * @description
+   * Runs `work` in the tenant transaction of the organization of a located deletion, for the
+   * actor of the request.
+   *
+   * @param {OrganizationDeletion} deletion - The located deletion.
+   * @param {string} actorUserId - The verified actor of the request.
+   * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
+   * @returns {Promise<TResult>} What the work resolved with, once committed.
+   */
+  public runInOrganizationOfDeletion<TResult>(
+    deletion: OrganizationDeletion,
+    actorUserId: string,
+    work: (store: OrganizationsStore) => Promise<TResult>,
+  ): Promise<TResult> {
+    return this.runInStoredOrganization(deletion.snapshot.organizationId, actorUserId, work);
+  }
+
+  /**
    * Method runInStoredOrganization
    *
    * @description
@@ -340,12 +367,15 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
    * @param {TransactionRunner} runner - The runner.
    * @param {(store: OrganizationsStore) => Promise<TResult>} work - The unit of work.
    * @param {UnitOfWorkOptions} options - How the transaction is opened.
+   * @param {'active' | 'any'} access - `active` refuses, as the first statement of a tenant
+   * transaction, an organization whose deletion is scheduled or done; `any` lets the work decide.
    * @returns {Promise<TResult>} What the work resolved with, once committed.
    */
   private async runWith<TResult>(
     runner: TransactionRunner,
     work: (store: OrganizationsStore) => Promise<TResult>,
     options: UnitOfWorkOptions,
+    access: 'active' | 'any' = 'any',
   ): Promise<TResult> {
     const appends: { count: number } = { count: 0 };
     // The error the work of an attempt threw, before any commit was asked for: only that very error
@@ -367,6 +397,9 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
       result = await runner.run(async (transaction: TransactionScope): Promise<TResult> => {
         attempt.resolved = false;
         try {
+          if (access === 'active' && transaction.kind === 'tenant') {
+            await refuseInactiveOrganization(transaction);
+          }
           const done: TResult = await work({
             organizations: new DrizzleOrganizationRepository(transaction.db),
             members: new DrizzleMemberRepository(transaction.db),
@@ -380,6 +413,8 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
             invitationLinks: new DrizzleInvitationLinkRepository(transaction.db),
             requestReplays: new DrizzleRequestReplayRepository(transaction.db),
             ownershipTransfers: new DrizzleOwnershipTransferRepository(transaction.db),
+            organizationDeletions: new DrizzleOrganizationDeletionRepository(transaction.db),
+            deletedOrganizations: new DrizzleDeletedOrganizationRepository(transaction.db),
             events: new OutboxOrganizationEvents(transaction, this.outbox, (): void => {
               appends.count += 1;
             }),

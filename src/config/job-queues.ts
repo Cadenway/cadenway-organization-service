@@ -16,6 +16,9 @@ export const FORGET_DELETED_ACCOUNTS_QUEUE: string = 'organization.forget-delete
 /** System-only queue that deletes the expired replay records of the invitation link and transfers. */
 export const PURGE_REQUEST_REPLAYS_QUEUE: string = 'organization.purge-request-replays';
 
+/** System-only queue that carries out the due deletions of organizations and erases their rows. */
+export const DELETE_DUE_ORGANIZATIONS_QUEUE: string = 'organization.delete-due-organizations';
+
 /** Shared by the migrator and the running scheduler and worker. */
 export const jobQueues: readonly JobQueueDeclaration[] = [
   {
@@ -37,5 +40,9 @@ export const jobQueues: readonly JobQueueDeclaration[] = [
   {
     name: PURGE_REQUEST_REPLAYS_QUEUE,
     expireInSeconds: 120,
+  },
+  {
+    name: DELETE_DUE_ORGANIZATIONS_QUEUE,
+    expireInSeconds: 300,
   },
 ];

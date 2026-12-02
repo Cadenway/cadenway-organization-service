@@ -85,5 +85,8 @@ export interface MyOrganizationView {
    * @readonly
    */
   readonly joinedAt: Date;
+
+  /** The pending deletion of the organization on the owner's entry; `null` on every other one. */
+  readonly deletion: { readonly id: string; readonly deleteAt: Date } | null;
   // #endregion
 }

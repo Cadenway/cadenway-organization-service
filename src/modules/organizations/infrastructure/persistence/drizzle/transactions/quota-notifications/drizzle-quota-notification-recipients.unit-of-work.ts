@@ -1,5 +1,5 @@
 import type { TenantTransactionRunner } from '@cadenway/nest-common/database';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 import type { QuotaNotificationRecipientsSnapshot } from '../../../../../application/models/quota-notifications/quota-notification-recipients-snapshot.model.js';
 import type { QuotaNotificationRecipientsUnitOfWork } from '../../../../../application/ports/outbound/transactions/quota-notifications/quota-notification-recipients-unit-of-work.port.js';
@@ -29,7 +29,10 @@ export class DrizzleQuotaNotificationRecipientsUnitOfWork implements QuotaNotifi
             const rows = await scope.db
               .select({ id: organizations.id })
               .from(organizations)
-              .where(eq(organizations.id, organizationId))
+              // An organization whose deletion is scheduled or done answers as an unknown one.
+              .where(
+                and(eq(organizations.id, organizationId), eq(organizations.lifecycle, 'active')),
+              )
               .limit(1);
             return rows.length > 0;
           },

@@ -6,4 +6,7 @@
  * regeneration of the invitation link never share a key.
  */
 export type ReplayOperation =
-  'invitation-link.create' | 'invitation-link.regenerate' | 'ownership-transfer.request';
+  | 'invitation-link.create'
+  | 'invitation-link.regenerate'
+  | 'ownership-transfer.request'
+  | 'organization-deletion.schedule';

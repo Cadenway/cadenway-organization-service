@@ -205,8 +205,8 @@ describe('SearchAuthorityController', () => {
     });
     expect(read).not.toHaveBeenCalled();
 
-    findActive.mockResolvedValueOnce(
-      Member.restore({
+    findActive.mockResolvedValueOnce({
+      member: Member.restore({
         id: memberId,
         organizationId,
         userId,
@@ -216,7 +216,8 @@ describe('SearchAuthorityController', () => {
         invitationId: null,
         removedAt: null,
       }),
-    );
+      apiTokenGeneration: 1,
+    });
     const memberRequest = await verifiedRequest('membership', {
       ...user,
       issuer: 'search-service',
@@ -227,6 +228,7 @@ describe('SearchAuthorityController', () => {
       memberId,
       role: 'admin',
       version: 2,
+      apiTokenGeneration: 1,
     });
     expect(findActive).toHaveBeenCalledWith(organizationId, userId);
   });

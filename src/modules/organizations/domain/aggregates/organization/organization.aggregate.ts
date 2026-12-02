@@ -1,3 +1,5 @@
+import { OrganizationDeletionConfirmationMismatchError } from '../../errors/organization-deletions/organization-deletion-confirmation-mismatch.error.js';
+import { OrganizationLifecycleError } from '../../errors/organization-deletions/organization-lifecycle.error.js';
 import { InvalidDescriptionError } from '../../errors/organizations/invalid-description.error.js';
 import { InvalidOrganizationNameError } from '../../errors/organizations/invalid-organization-name.error.js';
 import { InvalidStoredStateError } from '../../errors/organizations/invalid-stored-state.error.js';
@@ -135,6 +137,9 @@ export class Organization {
       ownerUserId: founding.ownerUserId,
       createdAt: now,
       version: 1,
+      lifecycle: 'active',
+      deletionSequence: 0,
+      apiTokenGeneration: 0,
     };
   }
 
@@ -146,13 +151,124 @@ export class Organization {
    *
    * @param {OrganizationState} state - The stored state.
    * @returns {Organization} The organization.
-   * @throws {InvalidStoredStateError} When the version is not a positive integer.
+   * @throws {InvalidStoredStateError} When the version is not a positive integer, or a deletion
+   * counter is not a natural number.
    */
   public static restore(state: OrganizationState): Organization {
     if (!Number.isInteger(state.version) || state.version < 1) {
       throw new InvalidStoredStateError('organization', 'the version is a positive integer');
     }
+    if (
+      !Number.isInteger(state.deletionSequence) ||
+      state.deletionSequence < 0 ||
+      !Number.isInteger(state.apiTokenGeneration) ||
+      state.apiTokenGeneration < 0
+    ) {
+      throw new InvalidStoredStateError(
+        'organization',
+        'the deletion sequence and the API token generation are natural numbers',
+      );
+    }
     return new Organization(state);
+  }
+
+  /**
+   * Method isActive
+   *
+   * @description
+   * Whether anybody may have access to the organization: neither its deletion scheduled nor done
+   * (`openapi/internal/organization-service.yaml`, "Access cut").
+   *
+   * @returns {boolean} `true` while `active`.
+   */
+  public isActive(): boolean {
+    return this.state.lifecycle === 'active';
+  }
+
+  /**
+   * Method assertDeletionConfirmed
+   *
+   * @description
+   * Checks the name the owner typed to confirm the deletion ("Saisissez « Atelier Nord » pour
+   * confirmer", `components/organization-deletion.yaml`): without its surrounding white space, it
+   * is exactly the current name, case and accents included.
+   *
+   * @param {string} confirmationName - What the owner typed.
+   * @throws {OrganizationDeletionConfirmationMismatchError} When it is another name.
+   */
+  public assertDeletionConfirmed(confirmationName: string): void {
+    if (confirmationName.trim() !== this.state.name) {
+      throw new OrganizationDeletionConfirmationMismatchError();
+    }
+  }
+
+  /**
+   * Method scheduleDeletion
+   *
+   * @description
+   * The organization once its owner scheduled its deletion: `deletion-scheduled`, its version and
+   * its `deletionSequence` one more each, in the transaction of the scheduling
+   * (`asyncapi/organization-service.yaml`, "Ordering of the deletion events").
+   *
+   * @returns {Organization} The organization after the scheduling.
+   * @throws {OrganizationLifecycleError} When it is not `active`.
+   */
+  public scheduleDeletion(): Organization {
+    if (this.state.lifecycle !== 'active') {
+      throw new OrganizationLifecycleError(this.state.lifecycle);
+    }
+    return new Organization({
+      ...this.state,
+      lifecycle: 'deletion-scheduled',
+      version: this.state.version + 1,
+      deletionSequence: this.state.deletionSequence + 1,
+    });
+  }
+
+  /**
+   * Method cancelDeletion
+   *
+   * @description
+   * The organization once its owner cancelled its pending deletion: `active` again, its version,
+   * its `deletionSequence` and its `apiTokenGeneration` one more each, so that every personal API
+   * token created before stays invalid (`components/search.yaml`, `apiTokenGeneration`).
+   *
+   * @returns {Organization} The organization after the cancellation.
+   * @throws {OrganizationLifecycleError} When its deletion is not scheduled.
+   */
+  public cancelDeletion(): Organization {
+    if (this.state.lifecycle !== 'deletion-scheduled') {
+      throw new OrganizationLifecycleError(this.state.lifecycle);
+    }
+    return new Organization({
+      ...this.state,
+      lifecycle: 'active',
+      version: this.state.version + 1,
+      deletionSequence: this.state.deletionSequence + 1,
+      apiTokenGeneration: this.state.apiTokenGeneration + 1,
+    });
+  }
+
+  /**
+   * Method completeDeletion
+   *
+   * @description
+   * The organization once deleted for good at the `deleteAt` of its deletion: `deleted`, its last
+   * version and `deletionSequence`, until its rows are erased.
+   *
+   * @returns {Organization} The organization after the final deletion.
+   * @throws {OrganizationLifecycleError} When its deletion is not scheduled.
+   */
+  public completeDeletion(): Organization {
+    if (this.state.lifecycle !== 'deletion-scheduled') {
+      throw new OrganizationLifecycleError(this.state.lifecycle);
+    }
+    return new Organization({
+      ...this.state,
+      lifecycle: 'deleted',
+      version: this.state.version + 1,
+      deletionSequence: this.state.deletionSequence + 1,
+    });
   }
 
   /**

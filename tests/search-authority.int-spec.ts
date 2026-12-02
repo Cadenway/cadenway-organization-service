@@ -129,6 +129,7 @@ describe('Organization Search authority persistence', () => {
       memberId,
       role: 'admin',
       version: 2,
+      apiTokenGeneration: 0,
     });
     for (const [organizationId, actorUserId] of [
       [firstId, outsiderId],
@@ -149,6 +150,7 @@ describe('Organization Search authority persistence', () => {
       memberId,
       role: 'member',
       version: 3,
+      apiTokenGeneration: 0,
     });
 
     await stack?.system('update members set removed_at = now(), version = 4 where id = $1', [
@@ -169,6 +171,7 @@ describe('Organization Search authority persistence', () => {
       memberId: newMemberId,
       role: 'guest',
       version: 1,
+      apiTokenGeneration: 0,
     });
   });
 

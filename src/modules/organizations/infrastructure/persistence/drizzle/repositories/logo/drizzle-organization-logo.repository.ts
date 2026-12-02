@@ -10,6 +10,7 @@ import { toMember } from '../../mappers/members/member.mapper.js';
 import { organizationLogoReservations } from '../../schemas/logo/organization-logo-reservation.schema.js';
 import { members } from '../../schemas/members/member.schema.js';
 import { organizations } from '../../schemas/organizations/organization.schema.js';
+import { activeOrganization } from '../../mappers/organizations/organization-lifecycle.mapper.js';
 
 type ReservationRow = typeof organizationLogoReservations.$inferSelect;
 
@@ -56,6 +57,7 @@ export class DrizzleOrganizationLogoRepository {
           eq(members.organizationId, this.organizationId),
           eq(members.userId, userId),
           isNull(members.removedAt),
+          activeOrganization(members.organizationId),
         ),
       )
       .limit(1)

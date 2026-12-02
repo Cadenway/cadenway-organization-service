@@ -209,6 +209,22 @@ function shapeOf(refusal: Refusal): ProblemShape {
         code: 'ownership-transfer.recipient-ineligible',
         details: { role: refusal.role },
       };
+    case 'organization-deletion-scheduled':
+      return {
+        status: 409,
+        code: 'organization.deletion-scheduled',
+        details: { deleteAt: refusal.deleteAt.toISOString() },
+      };
+    case 'organization-deletion-replay-superseded':
+      return {
+        status: 409,
+        code: 'organization.deletion-replay-superseded',
+        details: { deletionId: refusal.deletionId },
+      };
+    case 'organization-deletion-confirmation-mismatch':
+      return { status: 422, code: 'organization.deletion-confirmation-mismatch' };
+    case 'organization-deletion-not-found':
+      return { status: 404, code: 'organization-deletion.not-found' };
     case 'user-not-found':
       return { status: 404, code: 'user.not-found' };
     case 'user-not-synchronized':

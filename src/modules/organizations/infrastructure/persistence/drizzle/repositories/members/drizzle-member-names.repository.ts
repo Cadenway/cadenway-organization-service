@@ -5,6 +5,7 @@ import type { MemberNamesReader } from '../../../../../application/ports/outboun
 import type { MemberName } from '../../../../../application/projections/members/member-name.projection.js';
 import { directoryUsers } from '../../schemas/directory/directory-user.schema.js';
 import { members } from '../../schemas/members/member.schema.js';
+import { activeOrganization } from '../../mappers/organizations/organization-lifecycle.mapper.js';
 
 const MAX_LOOKUP_ACCOUNTS = 5000;
 
@@ -26,6 +27,7 @@ export class DrizzleMemberNamesReader implements MemberNamesReader {
           eq(members.organizationId, organizationId),
           eq(members.userId, actorUserId),
           isNull(members.removedAt),
+          activeOrganization(members.organizationId),
         ),
       )
       .limit(1);

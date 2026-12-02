@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 
 import type { AutomationRecipientReader } from '../../../../../application/ports/outbound/persistence/automation/automation-recipient-reader.port.js';
 import { members } from '../../schemas/members/member.schema.js';
+import { activeOrganization } from '../../mappers/organizations/organization-lifecycle.mapper.js';
 
 /** Reads current caller and recipient memberships from the same tenant snapshot. */
 export class DrizzleAutomationRecipientReader implements AutomationRecipientReader {
@@ -31,6 +32,7 @@ export class DrizzleAutomationRecipientReader implements AutomationRecipientRead
               eq(members.organizationId, organizationId),
               isNull(members.removedAt),
               inArray(members.userId, [actor, recipient]),
+              activeOrganization(members.organizationId),
             ),
           )
           .limit(2);

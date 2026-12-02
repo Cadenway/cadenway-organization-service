@@ -1,4 +1,5 @@
 import type { DefaultLanguage } from './default-language.value-object.js';
+import type { OrganizationLifecycle } from './organization-lifecycle.value-object.js';
 import type { Plan } from './plan.value-object.js';
 
 /**
@@ -144,5 +145,20 @@ export interface OrganizationState {
    * @readonly
    */
   readonly version: number;
+
+  /** Where it stands in its deletion; `active` until the owner schedules one. */
+  readonly lifecycle: OrganizationLifecycle;
+
+  /**
+   * The deletion transitions it went through (scheduling, cancellation, final deletion), the
+   * `deletionSequence` of the deletion events: 0 until the first scheduling.
+   */
+  readonly deletionSequence: number;
+
+  /**
+   * The generation of its personal API tokens, the `apiTokenGeneration` of the membership proof:
+   * 0 until a deletion is cancelled, one more at each cancellation.
+   */
+  readonly apiTokenGeneration: number;
   // #endregion
 }

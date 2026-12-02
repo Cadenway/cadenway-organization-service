@@ -38,5 +38,8 @@ export interface AuditDetails {
 
   /** The account of the previous owner of a transfer of ownership. */
   readonly previousOwnerUserId?: string;
+
+  /** When a scheduled deletion of the organization happens (ISO 8601). */
+  readonly deleteAt?: string;
   // #endregion
 }

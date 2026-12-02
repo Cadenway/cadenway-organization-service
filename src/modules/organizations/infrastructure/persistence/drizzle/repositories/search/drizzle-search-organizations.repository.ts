@@ -1,5 +1,5 @@
 import type { SystemTransactionRunner } from '@cadenway/nest-common/database';
-import { and, asc, desc, gt, lte } from 'drizzle-orm';
+import { and, asc, desc, gt, lte, ne } from 'drizzle-orm';
 
 import type { SearchOrganizationPosition } from '../../../../../application/models/search/search-organization-position.model.js';
 import type { SearchOrganizationsReader } from '../../../../../application/ports/outbound/persistence/search/search-organizations-reader.port.js';
@@ -40,6 +40,8 @@ export class DrizzleSearchOrganizationsReader implements SearchOrganizationsRead
             and(
               lte(organizations.id, upperId),
               position === null ? undefined : gt(organizations.id, position.afterId),
+              // A pending deletion stays listed: a rebuild keeps the tenant, cut by the proof.
+              ne(organizations.lifecycle, 'deleted'),
             ),
           )
           .orderBy(asc(organizations.id))

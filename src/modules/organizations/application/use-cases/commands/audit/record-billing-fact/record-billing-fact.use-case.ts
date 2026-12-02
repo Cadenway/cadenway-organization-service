@@ -62,8 +62,15 @@ export class RecordBillingFact {
         if (await store.auditLog.precedesStart(input.occurredAt)) {
           return;
         }
+        // The log of an organization whose deletion is scheduled still records; one deleted for
+        // good is being erased, log included, so its late facts are dropped.
+        const organization = await store.organizations.find(input.organizationId);
+        if (organization?.snapshot.lifecycle === 'deleted') {
+          return;
+        }
         await store.audit.record(entry);
       },
+      { reachInactive: true },
     );
   }
   // #endregion

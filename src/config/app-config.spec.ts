@@ -38,6 +38,7 @@ describe('appConfigSchema', () => {
       AUDIT_LOG_QUOTA_V2_ENABLED: false,
       INVITATION_BATCH_BUDGET_ENFORCED: false,
       OWNERSHIP_TRANSFERS_ENABLED: false,
+      ORGANIZATION_DELETION_ENABLED: false,
       INTERNAL_TOKEN_AUDIENCE: 'organization-service',
       INTERNAL_TOKEN_TRUSTED_ISSUERS: {
         'api-gateway': [

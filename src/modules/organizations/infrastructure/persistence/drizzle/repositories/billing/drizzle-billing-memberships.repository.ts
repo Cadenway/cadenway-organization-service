@@ -1,5 +1,5 @@
 import type { TenantTransactionRunner } from '@cadenway/nest-common/database';
-import { and, asc, desc, eq, gt, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, lte, ne } from 'drizzle-orm';
 
 import type { BillingMembershipPosition } from '../../../../../application/models/billing/billing-membership-position.model.js';
 import type { BillingMembershipsReader } from '../../../../../application/ports/outbound/persistence/billing/billing-memberships-reader.port.js';
@@ -33,7 +33,7 @@ export class DrizzleBillingMembershipsReader implements BillingMembershipsReader
         const organization = await db
           .select({ id: organizations.id })
           .from(organizations)
-          .where(eq(organizations.id, organizationId))
+          .where(and(eq(organizations.id, organizationId), ne(organizations.lifecycle, 'deleted')))
           .limit(1);
         if (organization.length === 0) return null;
 

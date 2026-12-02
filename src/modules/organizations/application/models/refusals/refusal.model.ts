@@ -47,5 +47,9 @@ export type Refusal =
   | { readonly reason: 'ownership-transfer-not-pending'; readonly status: string }
   | { readonly reason: 'ownership-transfer-replay-superseded'; readonly transferId: string }
   | { readonly reason: 'ownership-transfer-recipient-ineligible'; readonly role: string }
+  | { readonly reason: 'organization-deletion-scheduled'; readonly deleteAt: Date }
+  | { readonly reason: 'organization-deletion-replay-superseded'; readonly deletionId: string }
+  | { readonly reason: 'organization-deletion-confirmation-mismatch' }
+  | { readonly reason: 'organization-deletion-not-found' }
   | { readonly reason: 'user-not-found' }
   | { readonly reason: 'user-not-synchronized' };
