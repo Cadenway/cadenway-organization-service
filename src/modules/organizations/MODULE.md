@@ -355,6 +355,14 @@ transaction commits, without blocking the writes of `invitations`; the release b
 Additive: the previous release never reads the new columns or tables, and inserts organizations
 with the defaults; a rollback keeps them (see Deletion of an organization).
 
+`migrations/0023_member_last_activity.sql` adds to `members` the nullable `last_active_at` and
+`activity_version`, without a default, so no row is rewritten, and `members_activity_check`: both
+`null`, or a window and a version of 1 at least. As `0020`, it sets `lock_timeout` to 5 s and locks
+`members` first (the retry of `src/migrate.ts`, exit `75` after the fifth attempt), and adds the
+check `NOT VALID`, since every existing row has both `null`. No index: the consumer updates by
+primary key, and the member reads already select the row. Additive: the previous release never
+reads the columns, and a rollback keeps them (see Last activity of the members).
+
 ## API
 
 From `openapi/internal/organization-service.yaml` of the installed `@cadenway/contracts`; issuer
@@ -476,6 +484,10 @@ limit; admission refuses new seats until the count falls under it.
 owner or an admin: in the list, the reading of a member and the answer of a change of role (which
 only they make). For any other actor the field is absent from the answer, never `null` nor
 `false` (`openapi/internal/organization-service.yaml`, `Member`); the gateway passes it on as is.
+`lastActiveAt` (`@cadenway/contracts` 0.58.0) follows the same rule: the start of the last
+five-minute window of activity of the membership, or `null` while none is recorded, for the owner
+and the admins only, absent for anyone else (see Last activity of the members). The list stays
+sorted by name.
 
 The member-name lookup accepts one to 5,000 account IDs for the gateway's authorized CSV export.
 Every current member, including a guest, may call it. It returns only account IDs and full names
@@ -1136,6 +1148,7 @@ Ops protects the stream between the Organization exporter and the Task importer.
 | `user.profile-updated.v1`               | `organization-service__project-user-profile-updated` | Name                            |
 | `user.email-changed.v1`                 | `organization-service__project-user-email-changed`   | Verified address                |
 | `user.two-step-verification-changed.v1` | `organization-service__project-user-two-step`        | Two-step verification on or off |
+| `user.activity-recorded.v1`             | `organization-service__project-member-activity`      | Last activity, when enabled     |
 | `user.deleted.v1`                       | `organization-service__remove-deleted-user`          | Memberships removed, forgotten  |
 | `subscription.changed.v1`               | `organization-service__record-subscription-change`   | Audit entry, when enabled       |
 | `quota.threshold-reached.v1`            | `organization-service__record-quota-threshold`       | Audit entry, when enabled       |
@@ -1235,6 +1248,58 @@ would apply each item with `onRebuild`), but no rebuild item schema of the accou
 cadenway-api-contracts and identity-service. Until then, a directory entry missing for an old
 account answers `404 user.not-synchronized` at the creation of an organization, and an empty list
 of received invitations.
+
+### Last activity of the members
+
+`user.activity-recorded.v1` of identity-service (`@cadenway/contracts` 0.58.0, "Last activity" of
+`openapi/internal/organization-service.yaml`) is consumed by
+`organization-service__project-member-activity` on `EVENTS`, from what the stream still holds,
+when `MEMBER_ACTIVITY_EVENTS_ENABLED=true` (default `false`, in `.env.example`, and
+`ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED` in `deploy/compose.yaml`). Unlike the directory
+events, it belongs to an organization: the kit runs the handler in the tenant of the event's
+`organizationId`, and the deduplicator records `(consumer, event id)` in that tenant transaction,
+with the effect.
+
+- `RecordMemberActivity` (`reachInactive`, as every event handler) runs one conditional update by
+  primary key of `members`: the membership `memberId` of that organization, active, of the account
+  `userId`. `last_active_at` and `activity_version` are each a maximum (`greatest`), so a
+  redelivery, a late window or an older version emitted again never moves either back, and any
+  order of arrival ends in the same state; a statement that would advance neither writes nothing.
+  The version is the activity record's own stream keyed by the membership, never compared with an
+  account version nor with `claimVersion`.
+- A removed membership, one of another account, an unknown one or an organization this service no
+  longer holds (erased, or never known) matches no row: the event is acknowledged and changes
+  nothing. A removal, whatever its cause (`DELETE`, `user.deleted.v1`), clears both columns in the
+  statement that removes the membership, and a membership is never reactivated, so a later window
+  of it stays ignored.
+- Recording moves neither `members.version` (the `ETag`) nor `updated_at`, writes no audit entry and
+  appends no event. **Data minimisation**: the handler reads `memberId`, `userId`, `lastActiveAt`
+  and `version` only; the actor and `occurredAt` are neither stored nor logged, and no history is
+  kept.
+- A failing delivery retries after 1 s, 5 s, 30 s, 2 min, 10 min then 30 min, 8 deliveries, about
+  1 h 13 min before the dead letter: longer than the kit's default, so a short database outage does
+  not dead-letter every window in flight, and shorter than the directory's day, since the member's
+  next window, five minutes later, supersedes a lost one. A dead letter may be replayed or dropped:
+  applying it again changes nothing once a newer window is recorded.
+- Members answer `lastActiveAt` (the window, or `null` while none is recorded, as every membership
+  starts, those older than `0023` included: no activity is recovered from before) to the owner and
+  the admins only (`seesMemberActivity`, the role of the actor in this module's members, never the
+  token), in the list, the reading of a member and the answer of a change of role; absent for
+  anyone else.
+
+**Rollout.** Additive: the field is optional in the contract and the gateway passes it on as is.
+cadenway-ops first grants the NATS user `organization` the consumer
+`organization-service__project-member-activity` on `EVENTS` with the filter
+`evt.user.activity-recorded.v1` (create, info, next, acknowledgement, as for the other consumers);
+then this release runs (migration `0023` first), the switch off; then the switch is turned on. A
+handler without its grant fails to start, hence the switch. Mixed versions break nothing: an older
+gateway never marks a request, so identity-service records nothing; an older identity-service
+ignores the marker and emits nothing; while the switch is off, or before this release, the events
+stay in `EVENTS` (seven days) for the durable to start from, and the list answers `null`. **Rollback**:
+the previous release ignores both columns; a membership it removes keeps its last window, never
+answered since the membership is no longer listed, and cleared by nothing. Rolling back needs no
+step: the older release neither subscribes the consumer nor reads the columns, the durable keeps its
+position on the broker, and this release resumes from it.
 
 ### Billing seat entitlement
 

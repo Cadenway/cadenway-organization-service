@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import { RoleForbiddenError } from '../../errors/members/role-forbidden.error.js';
-import { assertManagesOrganization, assertReadsMembers } from './member-permissions.policy.js';
+import {
+  assertManagesOrganization,
+  assertReadsMembers,
+  seesMemberActivity,
+} from './member-permissions.policy.js';
 import { takesSeat } from './seat.policy.js';
 
 describe('member permissions', () => {
@@ -29,6 +33,13 @@ describe('member permissions', () => {
     expect(() => {
       assertReadsMembers('guest');
     }).toThrow(RoleForbiddenError);
+  });
+
+  it('shows the last activity of the members to the owner and the admins only', () => {
+    expect(seesMemberActivity('owner')).toBe(true);
+    expect(seesMemberActivity('admin')).toBe(true);
+    expect(seesMemberActivity('member')).toBe(false);
+    expect(seesMemberActivity('guest')).toBe(false);
   });
 
   it('counts a seat for everyone but the guests', () => {

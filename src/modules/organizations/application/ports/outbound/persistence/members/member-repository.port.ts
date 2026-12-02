@@ -1,6 +1,7 @@
 import type { Member } from '../../../../../domain/aggregates/member/member.aggregate.js';
 import type { EmailAddress } from '../../../../../domain/value-objects/email/email-address.value-object.js';
 import type { MemberDraft } from '../../../../../domain/value-objects/members/member-draft.value-object.js';
+import type { MemberActivity } from '../../../../models/members/member-activity.model.js';
 import type { MemberFilters } from '../../../../models/members/member-filters.model.js';
 import type { Page } from '../../../../models/pagination/page.model.js';
 import type { PagePosition } from '../../../../models/pagination/page-position.model.js';
@@ -70,12 +71,30 @@ export interface MemberRepository {
    *
    * @description
    * Writes the role, the removal and the version of a membership locked by `lockActorAndTarget` or
-   * `findActiveOfAccountForUpdate`.
+   * `findActiveOfAccountForUpdate`. A removal also forgets the last activity of the membership,
+   * which only an active membership keeps.
    *
    * @param {Member} member - The membership after the change.
    * @returns {Promise<void>} Resolves once written.
    */
   update(member: Member): Promise<void>;
+
+  /**
+   * Method recordActivity
+   *
+   * @description
+   * Records a window of activity on the active membership `activity.memberId` of the organization,
+   * when its account is `activity.userId`, in one statement that keeps the greatest window and the
+   * greatest version of the activity record, each independently: a late, repeated or older event
+   * never moves either back, and events applied in any order end in the same state. It leaves the
+   * membership's `version` and `updated_at` as they were. A removed or unknown membership, or one of
+   * another account, changes nothing.
+   *
+   * @param {string} organizationId - The organization of the event, the tenant of the transaction.
+   * @param {MemberActivity} activity - The window and its version.
+   * @returns {Promise<boolean>} `true` when the window or the version advanced.
+   */
+  recordActivity(organizationId: string, activity: MemberActivity): Promise<boolean>;
 
   /**
    * Method hasActiveMemberWithEmail
@@ -138,8 +157,8 @@ export interface MemberRepository {
    * Method view
    *
    * @description
-   * Reads an active member with the name, address and two-step verification of its account. The
-   * two-step verification is always read; the use case decides whether the actor sees it.
+   * Reads an active member with the name, address and two-step verification of its account and its
+   * last activity. Both are always read; the use case decides whether the actor sees them.
    *
    * @param {string} organizationId - The organization.
    * @param {string} memberId - Id of the membership.
@@ -152,7 +171,8 @@ export interface MemberRepository {
    *
    * @description
    * One page of the active members that match the filters, sorted by the search key of their name,
-   * then by id, each with the two-step verification of its account, as `view` reads it.
+   * then by id, each with the two-step verification of its account and its last activity, as
+   * `view` reads them.
    *
    * @param {string} organizationId - The organization.
    * @param {MemberFilters} filters - The search and the roles.

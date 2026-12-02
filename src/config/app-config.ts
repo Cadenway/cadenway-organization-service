@@ -61,6 +61,8 @@ const optionalCursorSecret = z.preprocess(
  * - `AUDIT_LOG_QUOTA_V2_ENABLED`: subscribes the audit log consumer of `quota.threshold-reached.v2`,
  *   which records the crossings of the monthly allowances. Independent of
  *   `AUDIT_LOG_BILLING_EVENTS_ENABLED`; defaults to false until the broker grants it.
+ * - `MEMBER_ACTIVITY_EVENTS_ENABLED`: subscribes the consumer of `user.activity-recorded.v1`, the
+ *   last activity of the members. Defaults to false until the broker grants it.
  * - `INVITATION_LINK_SECRET`: the key of the invitation link tokens, 32 bytes in canonical
  *   base64url shared by the replicas, from which the digest and the encryption at rest of the
  *   tokens are derived. Without it, the invitation link routes are not served (`404`, which the
@@ -99,6 +101,7 @@ export type AppConfig = BaseConfig &
     readonly ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: boolean;
     readonly AUDIT_LOG_BILLING_EVENTS_ENABLED: boolean;
     readonly AUDIT_LOG_QUOTA_V2_ENABLED: boolean;
+    readonly MEMBER_ACTIVITY_EVENTS_ENABLED: boolean;
     readonly INVITATION_BATCH_BUDGET_ENFORCED: boolean;
     readonly OWNERSHIP_TRANSFERS_ENABLED: boolean;
     readonly ORGANIZATION_DELETION_ENABLED: boolean;
@@ -151,6 +154,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .default('false')
       .transform((value) => value === 'true'),
     AUDIT_LOG_QUOTA_V2_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    MEMBER_ACTIVITY_EVENTS_ENABLED: z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),

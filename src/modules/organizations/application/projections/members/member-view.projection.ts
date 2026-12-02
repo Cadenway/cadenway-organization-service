@@ -4,8 +4,9 @@ import type { Role } from '../../../domain/value-objects/members/role.value-obje
  * Interface MemberView
  *
  * @description
- * A member as the member list shows it (`Member` of the contract): the membership and the name,
- * address and two-step verification of its account, from the user directory.
+ * A member as the member list shows it (`Member` of the contract): the membership, its last
+ * activity, and the name, address and two-step verification of its account, from the user
+ * directory.
  */
 export interface MemberView {
   // #region Properties
@@ -99,5 +100,19 @@ export interface MemberView {
    * @readonly
    */
   readonly twoStepVerificationEnabled: boolean | null;
+
+  /**
+   * Property lastActiveAt
+   *
+   * @description
+   * Start of the last five-minute window of activity of the membership ("Activité"), from
+   * `user.activity-recorded.v1`, `null` while none is recorded; `undefined` when the actor may not
+   * see it (anyone but the owner and the admins), so that the answer leaves it out, since `null` is
+   * an answer of its own. The repositories read it; `toMemberViewFor` hides it for such an actor.
+   *
+   * @type {Date | null | undefined}
+   * @readonly
+   */
+  readonly lastActiveAt: Date | null | undefined;
   // #endregion
 }

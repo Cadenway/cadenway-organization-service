@@ -3,6 +3,7 @@ import type { TransactionDatabase } from '@cadenway/nest-common/database';
 import { and, asc, eq, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
+import type { MemberActivity } from '../../../../../application/models/members/member-activity.model.js';
 import type { MemberFilters } from '../../../../../application/models/members/member-filters.model.js';
 import type { Page } from '../../../../../application/models/pagination/page.model.js';
 import type { PagePosition } from '../../../../../application/models/pagination/page-position.model.js';
@@ -74,6 +75,7 @@ const MEMBER_COLUMNS: {
   readonly joinedAt: typeof members.joinedAt;
   readonly version: typeof members.version;
   readonly twoStepVerificationEnabled: SQL<boolean>;
+  readonly lastActiveAt: typeof members.lastActiveAt;
   readonly sortKey: SQL<string>;
 } = {
   id: members.id,
@@ -84,6 +86,7 @@ const MEMBER_COLUMNS: {
   joinedAt: members.joinedAt,
   version: members.version,
   twoStepVerificationEnabled: sql<boolean>`coalesce(${directoryUsers.twoStepVerificationEnabled}, false)`,
+  lastActiveAt: members.lastActiveAt,
   sortKey: SORT_KEY,
 };
 
@@ -120,6 +123,7 @@ function toMemberView(row: MemberListRow): MemberView {
     joinedAt: row.joinedAt,
     version: row.version,
     twoStepVerificationEnabled: row.twoStepVerificationEnabled,
+    lastActiveAt: row.lastActiveAt,
   };
 }
 
@@ -294,7 +298,7 @@ export class DrizzleMemberRepository implements MemberRepository {
    *
    * @description
    * Writes the role, the removal and the version of a locked membership, from the previous version
-   * only.
+   * only. A removal clears the last activity in the same statement.
    *
    * @param {Member} member - The membership after the change.
    * @returns {Promise<void>} Resolves once written.
@@ -309,6 +313,7 @@ export class DrizzleMemberRepository implements MemberRepository {
         removedAt: state.removedAt,
         version: state.version,
         updatedAt: sql`now()`,
+        ...(state.removedAt === null ? {} : { lastActiveAt: null, activityVersion: null }),
       })
       .where(
         and(
@@ -321,6 +326,44 @@ export class DrizzleMemberRepository implements MemberRepository {
     if (updated.length !== 1) {
       throw new Error('The membership changed since it was loaded.');
     }
+  }
+
+  /**
+   * Method recordActivity
+   *
+   * @description
+   * One conditional update by primary key of the active membership of the account: both columns
+   * are maxima, so redeliveries and any order of arrival converge, and the `where` skips the write
+   * when neither would advance. It takes the row lock of the update only for the instant of the
+   * statement, and touches neither `version` nor `updated_at`.
+   *
+   * @param {string} organizationId - The organization of the event.
+   * @param {MemberActivity} activity - The window and its version.
+   * @returns {Promise<boolean>} `true` when the row changed.
+   */
+  public async recordActivity(organizationId: string, activity: MemberActivity): Promise<boolean> {
+    const at: string = activity.lastActiveAt.toISOString();
+    const updated: { id: string }[] = await this.db
+      .update(members)
+      .set({
+        lastActiveAt: sql`greatest(${members.lastActiveAt}, ${at}::timestamptz)`,
+        activityVersion: sql`greatest(${members.activityVersion}, ${activity.version}::integer)`,
+      })
+      .where(
+        and(
+          eq(members.organizationId, organizationId),
+          eq(members.id, activity.memberId),
+          eq(members.userId, activity.userId),
+          isNull(members.removedAt),
+          or(
+            isNull(members.activityVersion),
+            sql`${members.activityVersion} < ${activity.version}::integer`,
+            sql`${members.lastActiveAt} < ${at}::timestamptz`,
+          ),
+        ),
+      )
+      .returning({ id: members.id });
+    return updated.length === 1;
   }
 
   /**
