@@ -1,5 +1,5 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { asc, sql } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 
 import type { DeletedOrganizationPage } from '../../../../../application/models/organization-deletions/deleted-organization-page.model.js';
 import type { DeletedOrganizationPosition } from '../../../../../application/models/organization-deletions/deleted-organization-position.model.js';
@@ -77,6 +77,25 @@ export class DrizzleDeletedOrganizationRepository implements DeletedOrganization
       name: tombstone.name,
     });
     await this.db.insert(organizationErasures).values({ organizationId: tombstone.organizationId });
+  }
+
+  /**
+   * Method wasDeleted
+   *
+   * @description
+   * Looks the tombstone up by its primary key; the table has no policy, so a tenant transaction
+   * reads it too.
+   *
+   * @param {string} organizationId - The organization.
+   * @returns {Promise<boolean>} `true` once deleted for good.
+   */
+  public async wasDeleted(organizationId: string): Promise<boolean> {
+    const rows: { organizationId: string }[] = await this.db
+      .select({ organizationId: deletedOrganizations.organizationId })
+      .from(deletedOrganizations)
+      .where(eq(deletedOrganizations.organizationId, organizationId))
+      .limit(1);
+    return rows.length > 0;
   }
 
   /**

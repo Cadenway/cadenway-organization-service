@@ -1,4 +1,5 @@
 import type { AuditEntryDraft } from '../../../../models/audit/audit-entry-draft.model.js';
+import { isDeletedForGood } from '../../../../services/organization-deletions/deleted-organization.service.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import type { RecordBillingFactInput } from './record-billing-fact.input.js';
@@ -63,9 +64,9 @@ export class RecordBillingFact {
           return;
         }
         // The log of an organization whose deletion is scheduled still records; one deleted for
-        // good is being erased, log included, so its late facts are dropped.
-        const organization = await store.organizations.find(input.organizationId);
-        if (organization?.snapshot.lifecycle === 'deleted') {
+        // good is being erased, log included, or already erased: its late facts are acknowledged
+        // and dropped, never retried.
+        if (await isDeletedForGood(store, input.organizationId)) {
           return;
         }
         await store.audit.record(entry);

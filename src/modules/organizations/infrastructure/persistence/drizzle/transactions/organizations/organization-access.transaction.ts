@@ -16,6 +16,13 @@ import { organizations } from '../../schemas/organizations/organization.schema.j
  * actor. An organization this transaction cannot see is left
  * to the work, which answers it as before.
  *
+ * The read takes no lock: a request that passed it before a scheduling committed may still finish.
+ * The writes that must not survive the scheduling read the lifecycle again under a lock the
+ * scheduling takes too: the acceptance of a transfer under the organization (`FOR NO KEY UPDATE`,
+ * the first lock of every deletion transition), its refusal under the transfer, a rotation of the
+ * invitation link and the acceptance of the link under the slot, the acceptance of an invitation
+ * under the invitation.
+ *
  * @param {TransactionScope} transaction - The tenant transaction of the request.
  * @returns {Promise<void>} Resolves when the organization is served.
  * @throws {OrganizationInactiveError} For an inactive organization.

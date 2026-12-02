@@ -1,5 +1,6 @@
 import type { OwnershipTransfer } from '../../../../../domain/aggregates/ownership-transfer/ownership-transfer.aggregate.js';
 import { toOrganizationRefusal } from '../../../../mappers/refusals/organization-refusal.mapper.js';
+import { OrganizationRefusal } from '../../../../models/refusals/organization-refusal.model.js';
 import type { TransferAnswer } from '../../../../models/ownership-transfers/transfer-answer.model.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
 import type { Clock } from '../../../../ports/outbound/time/organizations/clock.port.js';
@@ -66,6 +67,11 @@ export class DeclineOwnershipTransfer {
             located,
             input.actorUserId,
           );
+          // Read once the transfer is held, which the scheduling of a deletion locks too.
+          const organization = await store.organizations.find(transfer.snapshot.organizationId);
+          if (organization?.isActive() !== true) {
+            throw new OrganizationRefusal({ reason: 'ownership-transfer-not-found' });
+          }
           // Read once the transfer is held: a refusal that waited past the expiry is refused.
           const declined: OwnershipTransfer = transfer.decline(this.clock.now());
           await store.ownershipTransfers.update(declined);

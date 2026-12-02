@@ -1408,6 +1408,8 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           tables.tombstones.set(tombstone.organizationId, tombstone);
           return Promise.resolve();
         },
+        wasDeleted: (organizationId: string): Promise<boolean> =>
+          Promise.resolve(tables.tombstones.has(organizationId)),
         list: (): Promise<DeletedOrganizationPage> =>
           Promise.resolve({ items: [...tables.tombstones.values()], next: null }),
         claimErasure: (): Promise<string | null> => Promise.resolve(null),

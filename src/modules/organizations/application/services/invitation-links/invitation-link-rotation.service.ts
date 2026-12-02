@@ -59,6 +59,13 @@ export async function rotateInvitationLink(
   const current: StoredInvitationLink | null = await store.invitationLinks.lockSlot(
     rotation.organizationId,
   );
+  // Read under the slot, which the scheduling of a deletion locks too: a rotation that waited for
+  // a scheduling to commit sees the organization gone and leaves no link behind; one that commits
+  // first has its link disabled by the scheduling.
+  const organization = await store.organizations.find(rotation.organizationId);
+  if (organization?.isActive() !== true) {
+    throw new OrganizationRefusal({ reason: 'organization-not-found' });
+  }
   const now: Date = clock.now();
   const replay: ReplayRecord | null = await store.requestReplays.findLive(scope, rotation.request);
   if (replay !== null) {

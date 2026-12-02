@@ -1,4 +1,9 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
+
+import {
+  SUBSCRIPTION_CHANGED_V1,
+  subscriptionChangedV1Schema,
+} from '@cadenway/contracts/events/billing-service';
 
 import {
   GetOrganizationDeletionImpactInternalResponse,
@@ -196,6 +201,9 @@ describe('organization deletion', () => {
 
   beforeAll(async () => {
     vi.stubEnv('ORGANIZATION_DELETION_ENABLED', 'true');
+    vi.stubEnv('OWNERSHIP_TRANSFERS_ENABLED', 'true');
+    vi.stubEnv('AUDIT_LOG_BILLING_EVENTS_ENABLED', 'true');
+    vi.stubEnv('INVITATION_LINK_SECRET', randomBytes(32).toString('base64url'));
     vi.stubEnv('SEARCH_PROJECTION_CURSOR_SECRET', Buffer.alloc(32, 9).toString('base64url'));
     identity = await addIssuer('identity-service', 'IDENTITY_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS');
     billing = await addIssuer('billing-service', 'BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS');
@@ -605,6 +613,119 @@ describe('organization deletion', () => {
       .get('/internal/v1/deleted-organizations')
       .set('Authorization', await stack.bearer(camille.id, null));
     expect(gateway.status).toBe(403);
+  });
+
+  it('acknowledges and drops a Billing fact of an organization deleted for good', async () => {
+    const fact = subscriptionChangedV1Schema.parse({
+      id: newId(),
+      occurredAt: new Date().toISOString(),
+      organizationId: atelierNord,
+      actor: { type: 'system', id: 'billing-service' },
+      version: 1,
+      plan: 'team',
+      seatLimit: 18,
+      storageByteLimit: 100_000_000_000,
+    });
+    stack.publish(SUBSCRIPTION_CHANGED_V1, fact);
+    await vi.waitFor(
+      async () => {
+        const state = stack.consumer('organization-service__record-subscription-change');
+        expect(state.num_pending).toBe(0);
+        expect(state.num_ack_pending).toBe(0);
+        expect(state.delivered.consumer_seq).toBe(1);
+        const processed = await stack.system('select 1 from processed_events where event_id = $1', [
+          fact.id,
+        ]);
+        expect(processed).toHaveLength(1);
+      },
+      { timeout: 20_000, interval: 250 },
+    );
+    expect(
+      await stack.system('select 1 from audit_entries where organization_id = $1', [atelierNord]),
+    ).toHaveLength(0);
+  });
+
+  it('refuses a transfer acceptance and a link rotation that waited for the scheduling', async () => {
+    const lumen: string = newId();
+    await stack.system(
+      `insert into organizations
+        (id, name, name_key, slug, default_language, team_size, primary_use, owner_user_id)
+       values ($1, 'Coopérative Lumen', 'cooperative lumen', 'lumen', 'fr', '1-5', 'other', $2)`,
+      [lumen, hugo.id],
+    );
+    // Nadia's membership first: the acceptance locks both in id order, so it waits on hers without
+    // holding Hugo's, which the scheduling shares.
+    await addMember(lumen, nadia, 'admin');
+    await addMember(lumen, hugo, 'owner');
+    const transfers = await stack.system<{ id: string }>(
+      `insert into ownership_transfers
+        (organization_id, from_member_id, from_user_id, from_member_version, to_member_id,
+         to_user_id, to_member_version, status, requested_at, expires_at)
+       values ($1, $2, $3, 1, $4, $5, 1, 'pending', now(), now() + interval '7 days')
+       returning id`,
+      [
+        lumen,
+        memberIds.get(`${lumen}:${hugo.id}`),
+        hugo.id,
+        memberIds.get(`${lumen}:${nadia.id}`),
+        nadia.id,
+      ],
+    );
+    // Nadia's membership held by another transaction: the acceptance (which locks it for update) and
+    // the creation of the link by Nadia (which shares it) both pass the access cut, then wait.
+    const holder = await stack.migrator.connect();
+    try {
+      await holder.query('begin');
+      await holder.query(`select set_config('app.system_access', 'on', true)`);
+      await holder.query('select id from members where id = $1 for update', [
+        memberIds.get(`${lumen}:${nadia.id}`),
+      ]);
+      const acceptance = request(app.getHttpServer())
+        .post(`/internal/v1/users/${nadia.id}/ownership-transfers/${transfers[0]?.id ?? ''}/accept`)
+        .set('Authorization', await stack.bearer(nadia.id, null))
+        .send({})
+        .then((response: Response) => response);
+      const rotation = request(app.getHttpServer())
+        .post('/internal/v1/organization/invitation-link')
+        .set('Authorization', await stack.bearer(nadia.id, lumen))
+        .set('Idempotency-Key', 'lumen-link')
+        .send({ validityDays: 7 })
+        .then((response: Response) => response);
+      await vi.waitFor(
+        async () => {
+          const waiting = await stack.system<{ count: string }>(
+            'select count(*) as count from pg_locks where not granted',
+          );
+          expect(Number(waiting[0]?.count)).toBeGreaterThanOrEqual(2);
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+      const scheduled = await schedule(hugo, 'Coopérative Lumen', 'lumen-key', undefined, lumen);
+      expect(scheduled.status).toBe(202);
+      await holder.query('commit');
+      expect((await acceptance).body).toMatchObject({
+        status: 404,
+        code: 'ownership-transfer.not-found',
+      });
+      expect((await rotation).body).toMatchObject({ status: 404, code: 'organization.not-found' });
+    } finally {
+      holder.release();
+    }
+    const organization = await stack.system<{ owner_user_id: string; lifecycle: string }>(
+      'select owner_user_id, lifecycle from organizations where id = $1',
+      [lumen],
+    );
+    expect(organization[0]).toEqual({ owner_user_id: hugo.id, lifecycle: 'deletion-scheduled' });
+    const link = await stack.system<{ link_id: string | null }>(
+      'select link_id from invitation_links where organization_id = $1',
+      [lumen],
+    );
+    expect(link.map(({ link_id }) => link_id)).toEqual([null]);
+    const transfer = await stack.system<{ status: string; reason: string }>(
+      'select status, reason from ownership_transfers where id = $1',
+      [transfers[0]?.id],
+    );
+    expect(transfer[0]).toEqual({ status: 'cancelled', reason: 'organization-deletion-scheduled' });
   });
 
   it('answers only the error codes the contract declares', () => {

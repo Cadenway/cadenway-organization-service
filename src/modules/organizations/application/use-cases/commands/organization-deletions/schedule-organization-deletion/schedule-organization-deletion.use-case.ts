@@ -13,7 +13,6 @@ import type { Clock } from '../../../../ports/outbound/time/organizations/clock.
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import type { OrganizationDeletionScheduledView } from '../../../../projections/organization-deletions/organization-deletion-scheduled-view.projection.js';
 import { userAction } from '../../../../services/audit/user-action.service.js';
-import { assertFreshKeyedWriteAvailable } from '../../../../services/replays/fresh-keyed-write.service.js';
 import { retryOnStaleLockSet } from '../../../../services/transactions/stale-lock-retry.service.js';
 import { assertVersionMatches } from '../../../../services/versions/version-check.service.js';
 import type { ScheduleOrganizationDeletionInput } from './schedule-organization-deletion.input.js';
@@ -80,8 +79,7 @@ export class ScheduleOrganizationDeletion {
    * @throws {OrganizationRefusal} `organization-not-found`, `role-forbidden`, `invalid-header`,
    * `idempotency-key-reused`, `idempotency-request-in-progress`,
    * `organization-deletion-replay-superseded`, `version-mismatch`,
-   * `organization-deletion-confirmation-mismatch`, `organization-deletion-scheduled` or
-   * `keyed-write-rate-limited`.
+   * `organization-deletion-confirmation-mismatch` or `organization-deletion-scheduled`.
    */
   public async execute(
     input: ScheduleOrganizationDeletionInput,
@@ -200,7 +198,6 @@ export class ScheduleOrganizationDeletion {
     await store.invitationLinks.lockSlot(organizationId);
     await store.invitations.lockPending(organizationId);
     const now: Date = this.clock.now();
-    await assertFreshKeyedWriteAvailable(store, scope);
     const draft = OrganizationDeletion.schedule(actor, now);
     const scheduled: Organization = organization.scheduleDeletion();
     await store.organizations.update(scheduled);

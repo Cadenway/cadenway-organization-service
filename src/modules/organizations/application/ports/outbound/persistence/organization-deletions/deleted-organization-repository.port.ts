@@ -25,6 +25,18 @@ export interface DeletedOrganizationRepository {
   record(tombstone: DeletedOrganizationView, deletionId: string): Promise<void>;
 
   /**
+   * Method wasDeleted
+   *
+   * @description
+   * Whether the organization has a tombstone: deleted for good, its rows erased or being erased.
+   * Readable from a tenant transaction, so an event handler drops a late event of it.
+   *
+   * @param {string} organizationId - The organization.
+   * @returns {Promise<boolean>} `true` once deleted for good.
+   */
+  wasDeleted(organizationId: string): Promise<boolean>;
+
+  /**
    * Method list
    *
    * @description

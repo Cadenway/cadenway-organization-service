@@ -1,4 +1,5 @@
 import { decideSeatEntitlement } from '../../../../../domain/policies/members/seat-entitlement.policy.js';
+import { isDeletedForGood } from '../../../../services/organization-deletions/deleted-organization.service.js';
 import type { OrganizationsUnitOfWork } from '../../../../ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
 import { readSeatEntitlement } from '../../../../services/members/seat-limit.service.js';
 import type { ApplySeatEntitlementInput } from './apply-seat-entitlement.input.js';
@@ -21,9 +22,9 @@ export class ApplySeatEntitlement {
   public execute(input: ApplySeatEntitlementInput): Promise<ApplySeatEntitlementOutput> {
     return this.unitOfWork.runInRequestOrganization(
       async (store) => {
-        // An organization deleted for good is being erased: a late snapshot of it changes nothing.
-        const organization = await store.organizations.find(input.organizationId);
-        if (organization?.snapshot.lifecycle === 'deleted') return 'unchanged';
+        // An organization deleted for good is being erased, or already erased: a late snapshot of
+        // it is acknowledged and changes nothing.
+        if (await isDeletedForGood(store, input.organizationId)) return 'unchanged';
         await store.members.lockSeatAdmission(input.organizationId);
         const current = await readSeatEntitlement(store, input.organizationId);
         const decision = decideSeatEntitlement(current, input.entitlement, input.storageByteLimit);
