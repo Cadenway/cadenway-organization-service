@@ -7,6 +7,8 @@ import {
 
 import {
   GetOrganizationDeletionImpactInternalResponse,
+  GetOrganizationDeletionStatesInternalResponse,
+  ListPendingOrganizationDeletionsInternalResponse,
   GetSearchMembershipInternalResponse,
   ListDeletedOrganizationsInternalResponse,
   ListOwnedOrganizationDeletionsInternalResponse,
@@ -14,12 +16,16 @@ import {
 } from '@cadenway/contracts/validators/internal/organization-service';
 import type { Ed25519PublicJwk } from '@cadenway/nest-common';
 import { InternalTokenSigner } from '@cadenway/nest-common';
+import { SystemTransactionRunner } from '@cadenway/nest-common/database';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { z } from 'zod';
 
+import type { OrganizationsUnitOfWork } from '../src/modules/organizations/application/ports/outbound/transactions/organizations/organizations-unit-of-work.port.js';
+import { UNIT_OF_WORK } from '../src/modules/organizations/composition/tokens/organizations/unit-of-work.token.js';
+import { finishTombstoneDeletionSequences } from '../src/infrastructure/database/tombstone-deletion-sequences.js';
 import { CompleteDueOrganizationDeletions } from '../src/modules/organizations/application/use-cases/commands/organization-deletions/complete-due-organization-deletions/complete-due-organization-deletions.use-case.js';
 import { EraseDeletedOrganizations } from '../src/modules/organizations/application/use-cases/commands/organization-deletions/erase-deleted-organizations/erase-deleted-organizations.use-case.js';
 import { DeclaredErrors } from './support/declared-errors.js';
@@ -503,7 +509,48 @@ describe('organization deletion', () => {
       [atelierNord, camille.id],
     );
     await makeDue(finalId);
+    const unitOfWork = app.get<OrganizationsUnitOfWork>(UNIT_OF_WORK);
+    const pending = await unitOfWork.runAcrossOrganizations(
+      (store) => store.organizationDeletions.listPending(null, 100),
+      { readOnly: true },
+    );
+    expect(pending.items).toContainEqual(
+      expect.objectContaining({
+        organizationId: atelierNord,
+        deletionId: finalId,
+        deletionSequence: 3,
+      }),
+    );
+    const pendingState = await unitOfWork.runAcrossOrganizations(
+      (store) => store.organizationDeletions.lookupStates([atelierNord]),
+      { readOnly: true, isolationLevel: 'repeatable read' },
+    );
+    expect(pendingState.items).toMatchObject([
+      {
+        organizationId: atelierNord,
+        status: 'pending-deletion',
+        deletionSequence: 3,
+        pendingDeletion: { deletionId: finalId },
+      },
+    ]);
     await app.get(CompleteDueOrganizationDeletions).execute(signal);
+    const deletedState = await unitOfWork.runAcrossOrganizations(
+      (store) => store.organizationDeletions.lookupStates([atelierNord]),
+      { readOnly: true, isolationLevel: 'repeatable read' },
+    );
+    expect(deletedState.items).toEqual([
+      {
+        organizationId: atelierNord,
+        status: 'deleted',
+        deletionSequence: 4,
+        pendingDeletion: null,
+      },
+    ]);
+    const afterFinal = await unitOfWork.runAcrossOrganizations(
+      (store) => store.organizationDeletions.listPending(null, 100),
+      { readOnly: true },
+    );
+    expect(afterFinal.items.some((item) => item.organizationId === atelierNord)).toBe(false);
     expect(
       await stack.system(
         'select 1 from organization_logo_reservations where organization_id = $1',
@@ -541,6 +588,11 @@ describe('organization deletion', () => {
     });
 
     await app.get(EraseDeletedOrganizations).execute(signal);
+    const erasedState = await unitOfWork.runAcrossOrganizations(
+      (store) => store.organizationDeletions.lookupStates([atelierNord]),
+      { readOnly: true, isolationLevel: 'repeatable read' },
+    );
+    expect(erasedState).toEqual(deletedState);
     const left = await stack.system<{ count: number }>(
       `select (select count(*) from organizations where id = $1)
             + (select count(*) from members where organization_id = $1)
@@ -793,6 +845,137 @@ describe('organization deletion', () => {
       [nova],
     );
     expect(link.map(({ link_id }) => link_id)).toEqual([null]);
+  });
+
+  it('pages pending deletions and resolves current and historical states through both recovery routes', async () => {
+    const token = `Bearer ${await billing.sign('organization-service', { actor: { type: 'system', id: 'billing-service' }, organizationId: null })}`;
+    const ids: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await request(app.getHttpServer())
+        .get('/internal/v1/pending-organization-deletions')
+        .set('Authorization', token)
+        .query({ limit: 1, ...(cursor === null ? {} : { cursor }) });
+      expect(page.status).toBe(200);
+      expect(page.headers['cache-control']).toBe('private, no-store');
+      conforms(ListPendingOrganizationDeletionsInternalResponse, page);
+      const parsed = ListPendingOrganizationDeletionsInternalResponse.parse(page.body);
+      ids.push(...parsed.items.map((item) => item.organizationId));
+      cursor = parsed.nextCursor;
+    } while (cursor !== null);
+    expect(ids.length).toBeGreaterThan(0);
+    expect(ids).toEqual([...ids].sort());
+    const activeRows = await stack.system<{ id: string }>(
+      "select id from organizations where slug = 'atelier-nord'",
+    );
+    const active = activeRows[0]?.id ?? '';
+    expect(active).not.toBe('');
+    const historical = newId();
+    const unknown = newId();
+    await stack.system(
+      `insert into deleted_organizations (organization_id, deletion_id, deleted_at, owner_user_id, name) values ($1, uuidv7(), now(), $2, 'Historical')`,
+      [historical, camille.id],
+    );
+    const lookup = await request(app.getHttpServer())
+      .post('/internal/v1/organization-deletion-states/lookup')
+      .set('Authorization', token)
+      .send({
+        organizationIds: [
+          ids[0],
+          active,
+          atelierNord,
+          historical,
+          unknown,
+          historical.toUpperCase(),
+        ],
+      });
+    expect(lookup.status).toBe(200);
+    expect(lookup.headers['cache-control']).toBe('private, no-store');
+    conforms(GetOrganizationDeletionStatesInternalResponse, lookup);
+    const result = GetOrganizationDeletionStatesInternalResponse.parse(lookup.body);
+    expect(result.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ organizationId: ids[0], status: 'pending-deletion' }),
+        expect.objectContaining({ organizationId: active, status: 'active', deletionSequence: 0 }),
+        expect.objectContaining({
+          organizationId: atelierNord,
+          status: 'deleted',
+          deletionSequence: 4,
+        }),
+        expect.objectContaining({
+          organizationId: historical,
+          status: 'deleted',
+          deletionSequence: null,
+        }),
+      ]),
+    );
+    expect(result.unknown).toEqual([unknown]);
+    expect(result.items.filter((item) => item.organizationId === historical)).toHaveLength(1);
+    const badBody = await request(app.getHttpServer())
+      .post('/internal/v1/organization-deletion-states/lookup')
+      .set('Authorization', token)
+      .send({ organizationIds: [historical], extra: true });
+    expect(badBody.status).toBe(400);
+    expect(badBody.headers['cache-control']).toBe('private, no-store');
+    const scopedToken = `Bearer ${await billing.sign('organization-service', { actor: { type: 'system', id: 'billing-service' }, organizationId: atelierNord })}`;
+    for (const response of [
+      await request(app.getHttpServer())
+        .get('/internal/v1/pending-organization-deletions')
+        .set('Authorization', scopedToken),
+      await request(app.getHttpServer())
+        .post('/internal/v1/organization-deletion-states/lookup')
+        .set('Authorization', scopedToken)
+        .send({ organizationIds: [historical] }),
+    ]) {
+      expect(response.status).toBe(403);
+      expect(response.body).toMatchObject({ code: 'auth.organization-not-allowed' });
+      expect(response.headers['cache-control']).toBe('private, no-store');
+    }
+  });
+
+  it('backfills historical tombstones from surviving organizations and leaves erased ones null on rerun', async () => {
+    const retained = newId();
+    const erased = newId();
+    const known = newId();
+    await stack.system(
+      `insert into organizations (id, name, name_key, slug, default_language, team_size, primary_use, owner_user_id, lifecycle, deletion_sequence)
+       values ($1, 'Backfill Atelier', 'backfill atelier', 'backfill-atelier', 'fr', '1-5', 'other', $3, 'deleted', 4),
+              ($2, 'Backfill Studio', 'backfill studio', 'backfill-studio', 'fr', '1-5', 'other', $3, 'deleted', 8)`,
+      [retained, known, camille.id],
+    );
+    await stack.system(
+      `insert into deleted_organizations (organization_id, deletion_id, deleted_at, owner_user_id, name, deletion_sequence)
+       values ($1, uuidv7(), now(), $4, 'Backfill Atelier', null),
+              ($2, uuidv7(), now(), $4, 'Erased Atelier', null),
+              ($3, uuidv7(), now(), $4, 'Backfill Studio', 6)`,
+      [retained, erased, known, camille.id],
+    );
+    const lock = await stack.migrator.connect();
+    try {
+      await lock.query(
+        "select pg_advisory_lock(hashtextextended('organization-service:migrations', 0))",
+      );
+      const runner = new SystemTransactionRunner(stack.migrator);
+      await finishTombstoneDeletionSequences(runner);
+      await finishTombstoneDeletionSequences(runner);
+    } finally {
+      await lock.query(
+        "select pg_advisory_unlock(hashtextextended('organization-service:migrations', 0))",
+      );
+      lock.release();
+    }
+    const rows = await stack.system<{ organization_id: string; deletion_sequence: number | null }>(
+      'select organization_id, deletion_sequence from deleted_organizations where organization_id = any($1::uuid[])',
+      [[retained, erased, known]],
+    );
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        { organization_id: retained, deletion_sequence: 4 },
+        { organization_id: erased, deletion_sequence: null },
+        { organization_id: known, deletion_sequence: 6 },
+      ]),
+    );
+    expect(rows).toHaveLength(3);
   });
 
   it('answers only the error codes the contract declares', () => {

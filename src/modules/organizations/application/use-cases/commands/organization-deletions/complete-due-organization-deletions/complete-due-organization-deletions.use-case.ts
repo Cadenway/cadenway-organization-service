@@ -125,6 +125,7 @@ export class CompleteDueOrganizationDeletions {
     await store.deletedOrganizations.record(
       {
         organizationId,
+        deletionSequence: deleted.snapshot.deletionSequence,
         deletedAt,
         ownerUserId: deleted.snapshot.ownerUserId,
         name: deleted.snapshot.name,

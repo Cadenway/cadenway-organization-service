@@ -79,6 +79,7 @@ export class DrizzleDeletedOrganizationRepository implements DeletedOrganization
     await this.db.insert(deletedOrganizations).values({
       organizationId: tombstone.organizationId,
       deletionId,
+      deletionSequence: tombstone.deletionSequence,
       deletedAt: tombstone.deletedAt,
       ownerUserId: tombstone.ownerUserId.toLowerCase(),
       name: tombstone.name,
@@ -127,6 +128,7 @@ export class DrizzleDeletedOrganizationRepository implements DeletedOrganization
     const rows: DeletedOrganizationView[] = await this.db
       .select({
         organizationId: deletedOrganizations.organizationId,
+        deletionSequence: deletedOrganizations.deletionSequence,
         deletedAt: deletedOrganizations.deletedAt,
         ownerUserId: deletedOrganizations.ownerUserId,
         name: deletedOrganizations.name,

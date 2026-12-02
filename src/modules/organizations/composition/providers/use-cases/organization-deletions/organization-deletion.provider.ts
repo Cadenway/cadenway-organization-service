@@ -9,6 +9,9 @@ import { CompleteDueOrganizationDeletions } from '../../../../application/use-ca
 import { EraseDeletedOrganizations } from '../../../../application/use-cases/commands/organization-deletions/erase-deleted-organizations/erase-deleted-organizations.use-case.js';
 import { ScheduleOrganizationDeletion } from '../../../../application/use-cases/commands/organization-deletions/schedule-organization-deletion/schedule-organization-deletion.use-case.js';
 import { CheckOrganizationDeletionsServed } from '../../../../application/use-cases/queries/organization-deletions/check-organization-deletions-served/check-organization-deletions-served.use-case.js';
+import { GetOrganizationDeletionStates } from '../../../../application/use-cases/queries/organization-deletions/get-organization-deletion-states/get-organization-deletion-states.use-case.js';
+import { ListPendingOrganizationDeletions } from '../../../../application/use-cases/queries/organization-deletions/list-pending-organization-deletions/list-pending-organization-deletions.use-case.js';
+import { AuthenticatedPendingDeletionCursor } from '../../../../infrastructure/persistence/drizzle/mappers/organization-deletions/pending-deletion-cursor.mapper.js';
 import { GetOrganizationDeletionImpact } from '../../../../application/use-cases/queries/organization-deletions/get-organization-deletion-impact/get-organization-deletion-impact.use-case.js';
 import { ListDeletedOrganizations } from '../../../../application/use-cases/queries/organization-deletions/list-deleted-organizations/list-deleted-organizations.use-case.js';
 import { ListOwnedOrganizationDeletions } from '../../../../application/use-cases/queries/organization-deletions/list-owned-organization-deletions/list-owned-organization-deletions.use-case.js';
@@ -38,6 +41,26 @@ export const organizationDeletionProviders: readonly FactoryProvider[] = [
     inject: [CONFIG],
     useFactory: (config: AppConfig): DeletedOrganizationCursor =>
       new DeletedOrganizationCursor(config.SEARCH_PROJECTION_CURSOR_SECRET),
+  },
+  {
+    provide: AuthenticatedPendingDeletionCursor,
+    inject: [CONFIG],
+    useFactory: (config: AppConfig): AuthenticatedPendingDeletionCursor =>
+      new AuthenticatedPendingDeletionCursor(config.SEARCH_PROJECTION_CURSOR_SECRET),
+  },
+  {
+    provide: ListPendingOrganizationDeletions,
+    inject: [UNIT_OF_WORK, AuthenticatedPendingDeletionCursor],
+    useFactory: (
+      unitOfWork: OrganizationsUnitOfWork,
+      cursor: AuthenticatedPendingDeletionCursor,
+    ): ListPendingOrganizationDeletions => new ListPendingOrganizationDeletions(unitOfWork, cursor),
+  },
+  {
+    provide: GetOrganizationDeletionStates,
+    inject: [UNIT_OF_WORK],
+    useFactory: (unitOfWork: OrganizationsUnitOfWork): GetOrganizationDeletionStates =>
+      new GetOrganizationDeletionStates(unitOfWork),
   },
   {
     provide: GetOrganizationDeletionImpact,

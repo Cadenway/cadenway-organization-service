@@ -13,7 +13,7 @@ export function installOrganizationAuthorityCachePolicy(
   app: Pick<NestExpressApplication, 'use'>,
 ): void {
   const path =
-    /^\/internal\/v1\/(?:organizations?|search-(?:organizations|membership)|billing-(?:organizations|memberships|active-seats)|quota-notification-recipients(?:\/lookup)?|automation-recipients\/check|audit-log(?:\/export)?|invitations\/[^/]+|organization\/(?:invitation-link(?:\/regenerate)?|ownership-transfer|deletion(?:-impact)?)|deleted-organizations|invitation-links\/inspection|users\/[^/]+\/(?:memberships|account-deletion-reservations\/[^/]+|invitation-links\/acceptance|ownership-transfers(?:\/[^/]+\/(?:accept|decline))?|organization-deletions(?:\/[^/]+\/cancellation)?))\/?$/iu;
+    /^\/internal\/v1\/(?:organizations?|search-(?:organizations|membership)|billing-(?:organizations|memberships|active-seats)|quota-notification-recipients(?:\/lookup)?|automation-recipients\/check|audit-log(?:\/export)?|invitations\/[^/]+|organization\/(?:invitation-link(?:\/regenerate)?|ownership-transfer|deletion(?:-impact)?)|deleted-organizations|pending-organization-deletions|organization-deletion-states\/lookup|invitation-links\/inspection|users\/[^/]+\/(?:memberships|account-deletion-reservations\/[^/]+|invitation-links\/acceptance|ownership-transfers(?:\/[^/]+\/(?:accept|decline))?|organization-deletions(?:\/[^/]+\/cancellation)?))\/?$/iu;
   app.use(path, (request: Request, response: Response, next: NextFunction): void => {
     response.setHeader('Cache-Control', 'private, no-store');
     if (request.method === 'GET' || request.method === 'HEAD') {
