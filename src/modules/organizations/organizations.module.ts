@@ -6,6 +6,7 @@ import {
   purgeExpiredAuditEntriesHandlerProvider,
 } from './composition/providers/adapters/audit/audit-log-handlers.provider.js';
 import { subscriptionChangedHandlerProvider } from './composition/providers/adapters/billing/subscription-changed-handler.provider.js';
+import { clearRemovedMemberActivityHandlerProvider } from './composition/providers/adapters/members/clear-removed-member-activity-handler.provider.js';
 import { userActivityRecordedHandlerProvider } from './composition/providers/adapters/members/user-activity-recorded-handler.provider.js';
 import { purgeInvitationBatchReplaysHandlerProvider } from './composition/providers/adapters/invitations/purge-invitation-batch-replays-handler.provider.js';
 import { expireOrganizationLogoUploadsHandlerProvider } from './composition/providers/adapters/logo/expire-organization-logo-uploads-handler.provider.js';
@@ -163,6 +164,7 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
     subscriptionChangedHandlerProvider,
     recordMemberActivityProvider,
     userActivityRecordedHandlerProvider,
+    clearRemovedMemberActivityHandlerProvider,
     ...auditLogProviders,
     billingAuditFactsHandlerProvider,
     purgeExpiredAuditEntriesHandlerProvider,

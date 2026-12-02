@@ -37,8 +37,8 @@ const MEMBER_ACTIVITY_REDELIVERY: {
  * @description
  * Consumes `user.activity-recorded.v1` of identity-service into the last activity of the
  * memberships, through the durable consumer `organization-service__project-member-activity`, from
- * what the stream still holds, while `MEMBER_ACTIVITY_EVENTS_ENABLED` is on (cadenway-ops grants
- * the consumer first). The kit runs it in the tenant of the event's organization and deduplicates
+ * what the stream still holds, while `ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED` is on
+ * (cadenway-ops grants the consumer first). The kit runs it in the tenant of the event's organization and deduplicates
  * on the event id in the same transaction. Only `memberId`, `userId`, `lastActiveAt` and `version`
  * are read (data minimisation); the actor and `occurredAt` are neither stored nor logged.
  */

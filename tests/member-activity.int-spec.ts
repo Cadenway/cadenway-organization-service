@@ -15,6 +15,7 @@ import request from 'supertest';
 import type { Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { ClearRemovedMemberActivityHandler } from '../src/modules/organizations/presentation/jobs/handlers/members/clear-removed-member-activity.handler.js';
 import { newId, ServiceStack } from './support/service-stack.js';
 
 // The last activity of the members end to end, on real PostgreSQL and NATS:
@@ -262,7 +263,7 @@ describe('last activity of the members', () => {
         }),
       );
     }
-    vi.stubEnv('MEMBER_ACTIVITY_EVENTS_ENABLED', 'true');
+    vi.stubEnv('ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED', 'true');
     app = await stack.startApplication();
     await vi.waitFor(
       async () => {
@@ -537,6 +538,34 @@ describe('last activity of the members', () => {
 
       expect(await activityOf(lea)).toMatchObject({ last_active_at: null, activity_version: null });
       // An active membership keeps its window, and its version and updated_at stay as they were.
+      expect(await activityOf(hugo)).toEqual(hugoBefore);
+    });
+  });
+
+  describe('the hourly cleanup', () => {
+    it('is scheduled every hour, whatever the consumer switch', async () => {
+      const schedules = await stack.migrator.query<{ cron: string; key: string }>(
+        `select cron, coalesce(key, '') as key from pgboss.schedule where name = $1`,
+        ['organization.clear-removed-member-activity'],
+      );
+      expect(schedules.rows).toEqual([{ cron: '23 * * * *', key: 'hourly' }]);
+    });
+
+    it('clears the activity an older replica leaves on a removal made after the migrator ran', async () => {
+      // An older replica still serving removes a membership the old way: the row keeps its window.
+      await stack.system(
+        `update members set last_active_at = '2026-11-24T09:05:00Z', activity_version = 4
+          where id = $1 and removed_at is not null`,
+        [memberIds.get(lea.id) ?? ''],
+      );
+      expect(await activityOf(lea)).toMatchObject({ activity_version: 4 });
+      const hugoBefore: ActivityRow | undefined = await activityOf(hugo);
+
+      await app
+        .get(ClearRemovedMemberActivityHandler)
+        .handle({ organizationId: null, signal: new AbortController().signal });
+
+      expect(await activityOf(lea)).toMatchObject({ last_active_at: null, activity_version: null });
       expect(await activityOf(hugo)).toEqual(hugoBefore);
     });
   });

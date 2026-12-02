@@ -11,24 +11,28 @@ const BATCH_SIZE: number = 500;
  * Clears the last activity (`last_active_at`, `activity_version`, `0023`) of removed memberships.
  * This release clears both columns in the statement that removes a membership, and only an active
  * membership ever records a window; a release before it removes memberships without clearing
- * them, so a rollback below this release leaves removed rows that still hold a window. The
- * migrator runs this on every start, after the migrations and under their advisory lock, so a
- * re-upgrade repairs those rows: idempotent, and a run that finds none does one scan of `members`
- * and writes nothing. Each batch runs in its own system transaction (the policy of `members` is
- * forced) with keyset paging on the primary key, locks its rows, and commits independently; a
- * failure leaves the committed batches intact and the next run resumes.
+ * them, during a rolling upgrade or after a rollback. Two callers run it: the migrator on every
+ * run, after the migrations and under their advisory lock, and the hourly system job
+ * `organization.clear-removed-member-activity`, for the removals an older replica makes after the
+ * migrator ran. Idempotent: a run that finds nothing scans `members` once and writes nothing. Each
+ * batch runs in its own system transaction (the policy of `members` is forced) with keyset paging
+ * on the primary key, locks its rows, and commits independently; a failure or an abort leaves the
+ * committed batches intact and the next run resumes.
  *
- * @param {SystemTransactionRunner} runner - The migrator's system transaction runner.
+ * @param {SystemTransactionRunner} runner - A system transaction runner.
  * @param {LockTimeoutRetryReporter} report - Receives transient lock retries.
+ * @param {AbortSignal} signal - Checked before each batch, when given.
  * @returns {Promise<number>} The memberships cleared.
  */
 export async function clearRemovedMemberActivity(
   runner: SystemTransactionRunner,
   report?: LockTimeoutRetryReporter,
+  signal?: AbortSignal,
 ): Promise<number> {
   let cleared: number = 0;
   let after: string | null = null;
   for (;;) {
+    signal?.throwIfAborted();
     let ids: readonly string[] = [];
     await retryOnLockTimeout(
       'the activity cleanup of the removed memberships',

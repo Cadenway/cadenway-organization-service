@@ -36,7 +36,7 @@ describe('appConfigSchema', () => {
       ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: false,
       AUDIT_LOG_BILLING_EVENTS_ENABLED: false,
       AUDIT_LOG_QUOTA_V2_ENABLED: false,
-      MEMBER_ACTIVITY_EVENTS_ENABLED: false,
+      ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED: false,
       INVITATION_BATCH_BUDGET_ENFORCED: false,
       OWNERSHIP_TRANSFERS_ENABLED: false,
       ORGANIZATION_DELETION_ENABLED: false,
@@ -158,13 +158,19 @@ describe('appConfigSchema', () => {
 
   it('subscribes the member activity consumer only when enabled, off by default', () => {
     expect(loadConfig(appConfigSchema, complete)).toMatchObject({
-      MEMBER_ACTIVITY_EVENTS_ENABLED: false,
+      ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED: false,
     });
     expect(
-      loadConfig(appConfigSchema, { ...complete, MEMBER_ACTIVITY_EVENTS_ENABLED: 'true' }),
-    ).toMatchObject({ MEMBER_ACTIVITY_EVENTS_ENABLED: true });
+      loadConfig(appConfigSchema, {
+        ...complete,
+        ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED: 'true',
+      }),
+    ).toMatchObject({ ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED: true });
     expect(() =>
-      loadConfig(appConfigSchema, { ...complete, MEMBER_ACTIVITY_EVENTS_ENABLED: 'yes' }),
+      loadConfig(appConfigSchema, {
+        ...complete,
+        ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED: 'yes',
+      }),
     ).toThrow();
   });
 

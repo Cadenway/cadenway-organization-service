@@ -18,6 +18,6 @@ export const userActivityRecordedHandlerProvider: FactoryProvider<UserActivityRe
     new UserActivityRecordedHandler(
       consumers,
       recordMemberActivity,
-      config.MEMBER_ACTIVITY_EVENTS_ENABLED,
+      config.ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED,
     ),
 };

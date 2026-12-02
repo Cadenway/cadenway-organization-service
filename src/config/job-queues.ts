@@ -19,6 +19,10 @@ export const PURGE_REQUEST_REPLAYS_QUEUE: string = 'organization.purge-request-r
 /** System-only queue that carries out the due deletions of organizations and erases their rows. */
 export const DELETE_DUE_ORGANIZATIONS_QUEUE: string = 'organization.delete-due-organizations';
 
+/** System-only queue that clears the last activity removed memberships still hold. */
+export const CLEAR_REMOVED_MEMBER_ACTIVITY_QUEUE: string =
+  'organization.clear-removed-member-activity';
+
 /** Shared by the migrator and the running scheduler and worker. */
 export const jobQueues: readonly JobQueueDeclaration[] = [
   {
@@ -43,6 +47,10 @@ export const jobQueues: readonly JobQueueDeclaration[] = [
   },
   {
     name: DELETE_DUE_ORGANIZATIONS_QUEUE,
+    expireInSeconds: 300,
+  },
+  {
+    name: CLEAR_REMOVED_MEMBER_ACTIVITY_QUEUE,
     expireInSeconds: 300,
   },
 ];

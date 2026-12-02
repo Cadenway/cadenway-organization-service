@@ -1256,8 +1256,9 @@ of received invitations.
 `user.activity-recorded.v1` of identity-service (`@cadenway/contracts` 0.58.0, "Last activity" of
 `openapi/internal/organization-service.yaml`) is consumed by
 `organization-service__project-member-activity` on `EVENTS`, from what the stream still holds,
-when `MEMBER_ACTIVITY_EVENTS_ENABLED=true` (default `false`, in `.env.example`, and
-`ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED` in `deploy/compose.yaml`). Unlike the directory
+when `ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED=true` (default `false`). The deployment and the
+container use that one name: cadenway-ops sets it in the environment, `deploy/compose.yaml` passes
+it on as is, and `.env.example` documents it. Unlike the directory
 events, it belongs to an organization: the kit runs the handler in the tenant of the event's
 `organizationId`, and the deduplicator records `(consumer, event id)` in that tenant transaction,
 with the effect.
@@ -1310,6 +1311,15 @@ under their advisory lock, `clearRemovedMemberActivity` (`src/infrastructure/dat
 `last_active_at` and `activity_version` of every removed membership that still holds them, in
 system transactions of at most 500 rows with keyset paging on the primary key, each committed on
 its own. It is idempotent, and a run that finds nothing scans `members` once and writes nothing.
+The migrator runs before the new replicas, so an older replica still serving during a rolling
+upgrade (or a re-upgrade) can remove a membership after it: the system job
+`organization.clear-removed-member-activity` (`ClearRemovedMemberActivity`, at minute 23 of every
+hour in UTC, its queue expiring a job after 300 s) runs the same `clearRemovedMemberActivity`, and
+is scheduled whatever the switch says. A failed run is retried with the defaults of
+`@cadenway/nest-jobs`, and the next tick clears what is left. After rolling back below this
+release, its persisted schedule stays without a worker; an operator may remove it as
+`organization_migrator`:
+`DELETE FROM pgboss.schedule WHERE name = 'organization.clear-removed-member-activity';`.
 
 **Caching.** The `ETag` of a member is the version of the membership, the concurrency token
 `If-Match` compares on a change of role, and a window does not move it
