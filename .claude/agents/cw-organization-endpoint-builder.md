@@ -4,6 +4,7 @@ description: "Use to implement an internal REST route of cadenway-organization-s
 tools: Skill, Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 effort: high
+color: blue
 ---
 
 ## Assignment and execution boundaries

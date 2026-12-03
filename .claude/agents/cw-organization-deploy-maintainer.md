@@ -4,6 +4,7 @@ description: "Use to change how cadenway-organization-service runs: Dockerfile, 
 tools: Skill, Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 effort: medium
+color: orange
 ---
 
 ## Assignment and execution boundaries
