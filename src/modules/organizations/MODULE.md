@@ -60,7 +60,7 @@ providers of the module; no other module imports it.
 | `invitation_emails`              | `id`; one row per invitation email sent                                          | `organization_id`, policy forced                       |
 | `invitation_sender_emails`       | `id`; one row per email, with a sender ID and timestamp only                     | `sender_id`, policy forced                             |
 | `invitation_batch_replays`       | (`organization_id`, `actor_user_id`, `key_digest`), one per scoped batch key     | `organization_id`, policy forced                       |
-| `organization_creation_replays`  | (`actor_user_id`, `key_digest`), one per keyed creation of an actor              | None: a creation has no organization yet, no policy    |
+| `organization_creation_replays`  | (`actor_user_id`, `key_digest`), one per keyed creation of an actor              | System access only, policy forced                      |
 | `directory_users`                | `user_id`, the id identity-service gave the account                              | None: an account belongs to no organization, no policy |
 | `audit_entries`                  | `id` (UUID v7); one per (`organization_id`, `source_event_id`) of a fact         | `organization_id`, policy forced                       |
 | `audit_log_states`               | `id`, always 1: when the log started, where the purge resumes                    | None: it belongs to no organization, no policy         |
@@ -607,13 +607,21 @@ by the actor and the SHA-256 digest of the key, with the digest of the canonical
 (`reserved` with a lease, or `committed` with the answer as JSON), its expiry and three indexes
 (by actor and expiry, by expiry for the purge, and the partial index of the reservations), plus the
 deferred trigger `organization_creation_replays_record_within_lease`. The table belongs to no
-organization and has no policy; every statement names its actor. The system job
-`organization.purge-organization-creation-replays` runs every ten minutes in UTC and deletes, in
-system transactions of at most 1,000 rows (`organization_creation_replays_expiry_index`, oldest
-first, `skip locked`), the records past their 24 hours and the reservations past their lease.
+organization, and its records hold the invited addresses of every actor: `migrations/0025_organization_creation_replays_rls.sql`
+enables and forces row-level security with the single policy
+`organization_creation_replays_system_isolation`, which admits only the system transactions of the
+kit (`app.system_access`), where the keyed creation and its purge run; a tenant transaction, or a
+session without system access, reads and changes none. Every statement still names its actor. The
+system job `organization.purge-organization-creation-replays` runs every ten minutes in UTC and
+deletes, in system transactions of at most 1,000 rows (`organization_creation_replays_expiry_index`,
+oldest first, `skip locked`), the records past their 24 hours and the reservations past their lease.
+Each transaction is discardable, as for the invitation batch replays: given up on at the job's
+60-second deadline or at its abort, it destroys its own connection on the client side, and its
+`statement_timeout` and `idle_in_transaction_session_timeout` (the time left plus one second) end it
+on the server side too; the tick then fails with `OrganizationCreationReplayPurgeCutShortError`.
 
-Rollout and rollback. The migration is expand only: a new table, its function and its trigger,
-which no previous release reads or writes. A previous release has no such route and answers it
+Rollout and rollback. Both migrations are expand only: a new table, its function, its trigger and
+its policy, which no previous release reads or writes. A previous release has no such route and answers it
 `404`, so the gateway may call it only once this release runs in the environment. To roll this
 service back below this release, roll it back: keyed creations get `404` while it runs, creations
 without a key keep working, and the table may stay (rolling forward again replays the records still
@@ -627,10 +635,12 @@ WHERE name = 'organization.purge-organization-creation-replays'
 DELETE FROM organization_creation_replays WHERE expires_at < clock_timestamp();
 ```
 
-Run the second statement again 24 hours later. To remove the schema of `0024` for good (never
-while a release that serves the route runs), drop it in reverse:
+Run the second statement again 24 hours later. To remove the schema of `0025` and `0024` for good
+(never while a release that serves the route runs), drop it in reverse:
 
 ```sql
+DROP POLICY IF EXISTS organization_creation_replays_system_isolation
+  ON organization_creation_replays;
 DROP TRIGGER IF EXISTS organization_creation_replays_record_within_lease
   ON organization_creation_replays;
 DROP FUNCTION IF EXISTS require_organization_creation_record_within_lease();
@@ -1824,7 +1834,8 @@ with the kit's transaction runners:
   digest lookup of the acceptance are read-only system transactions filtered on the digest (a
   bounded exception of decision 9), and the purge of the replay records system transactions of at
   most 1,000 deletes each (`for update skip locked`), one after the other until one deletes fewer
-  or 60 seconds have passed; the hourly allowance of fresh keyed writes bounds what it must catch up.
+  or 60 seconds have passed (each one discarded, its connection destroyed, at that deadline or at
+  the job's abort); the hourly allowance of fresh keyed writes bounds what it must catch up.
 
 - Transfer of ownership, in one global order: the directory entries named (share), the
   memberships, the organization (`FOR NO KEY UPDATE`, the request and the acceptance), then the

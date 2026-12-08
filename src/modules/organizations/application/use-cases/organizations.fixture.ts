@@ -1228,17 +1228,6 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           }
           return Promise.resolve();
         },
-        purgeExpired: (limit: number): Promise<number> => {
-          const now: number = this.databaseNow().getTime();
-          const expired: string[] = [...tables.creationReplays]
-            .filter(([, entry]) => entry.expiresAt.getTime() <= now)
-            .map(([claim]) => claim)
-            .slice(0, limit);
-          for (const claim of expired) {
-            tables.creationReplays.delete(claim);
-          }
-          return Promise.resolve(expired.length);
-        },
       },
       invitationEmails: {
         lockUsage: (organizationId: string, windowStart: Date): Promise<InvitationEmailUsage> => {

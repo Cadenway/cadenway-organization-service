@@ -145,17 +145,5 @@ export interface OrganizationCreationReplayRepository {
    * @returns {Promise<void>} Resolves once deleted.
    */
   release(key: OrganizationCreationReplayKey, leaseId: string): Promise<void>;
-
-  /**
-   * Method purgeExpired
-   *
-   * @description
-   * Deletes at most `limit` rows whose time ran out (records past their 24 hours, reservations past
-   * their lease), oldest first, skipping the rows another transaction holds. A system statement.
-   *
-   * @param {number} limit - The most rows to delete.
-   * @returns {Promise<number>} How many were deleted.
-   */
-  purgeExpired(limit: number): Promise<number>;
   // #endregion
 }

@@ -423,11 +423,10 @@ describe('organization-service wiring', () => {
       { relname: 'invitation_sender_emails', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'invitations', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'members', relrowsecurity: true, relforcerowsecurity: true },
-      // Keyed creations belong to no organization yet: every statement names its actor.
       {
         relname: 'organization_creation_replays',
-        relrowsecurity: false,
-        relforcerowsecurity: false,
+        relrowsecurity: true,
+        relforcerowsecurity: true,
       },
       { relname: 'organization_deletions', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'organization_erasures', relrowsecurity: false, relforcerowsecurity: false },
@@ -463,6 +462,10 @@ describe('organization-service wiring', () => {
       },
       { tablename: 'invitations', policyname: 'invitations_organization_isolation' },
       { tablename: 'members', policyname: 'members_organization_isolation' },
+      {
+        tablename: 'organization_creation_replays',
+        policyname: 'organization_creation_replays_system_isolation',
+      },
       {
         tablename: 'organization_deletions',
         policyname: 'organization_deletions_organization_isolation',

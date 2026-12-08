@@ -1,8 +1,10 @@
 import { sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import {
   check,
   index,
   jsonb,
+  pgPolicy,
   pgTable,
   primaryKey,
   text,
@@ -11,12 +13,24 @@ import {
 } from 'drizzle-orm/pg-core';
 
 /**
+ * Constant systemAccess
+ *
+ * @description
+ * The condition of the policy of `organization_creation_replays`: a system transaction of the kit.
+ *
+ * @type {SQL}
+ */
+const systemAccess: SQL = sql`current_setting('app.system_access', true) = 'on'`;
+
+/**
  * Table `organization_creation_replays`: one row per acting user and `Idempotency-Key` of a keyed
  * creation of an organization (`POST /internal/v1/organization-creations`), the key kept as its
  * SHA-256 digest only. The table belongs to no organization, like the user directory: the key is
  * scoped to the user and the organization does not exist before its creation, so it carries no
- * `organization_id` and no row-level security, and only system transactions read it, each naming
- * its user. A row is first a `reserved` key, taken in a short transaction of its own before the
+ * `organization_id`. Its forced row-level security policy admits the system transactions only
+ * (`app.system_access`), the only ones the keyed creation and its purge run in, each statement
+ * naming its user: a tenant transaction reads, writes and deletes none of its rows, which list
+ * invited addresses. A row is first a `reserved` key, taken in a short transaction of its own before the
  * creation runs, with a `lease_id` and a 30-second lease in `expires_at`; the creation's own
  * transaction turns it into a `committed` record of its first final answer (`answer`, a `201` or a
  * final refusal), replayed until `expires_at`, 24 hours after the end of the lease, which the commit
@@ -68,5 +82,10 @@ export const organizationCreationReplays = pgTable(
       'organization_creation_replays_state_check',
       sql`(${table.state} = 'reserved' and ${table.leaseId} is not null and ${table.answer} is null) or (${table.state} = 'committed' and ${table.leaseId} is null and ${table.answer} is not null)`,
     ),
+    pgPolicy('organization_creation_replays_system_isolation', {
+      for: 'all',
+      using: systemAccess,
+      withCheck: systemAccess,
+    }),
   ],
 );

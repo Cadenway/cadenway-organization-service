@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 
 import type { OrganizationCreated } from '@cadenway/contracts/types/internal/organization-service';
+import { runWithOrganizationContext } from '@cadenway/nest-common';
+import type { OrganizationContext } from '@cadenway/nest-common';
+import { TenantTransactionRunner } from '@cadenway/nest-common/database';
 import { JobScheduler } from '@cadenway/nest-jobs/runtime';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import type pg from 'pg';
+import pg from 'pg';
 import request from 'supertest';
 import type { Response, Test } from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -583,6 +586,8 @@ describe('keyed creation of organizations', () => {
       const client: pg.PoolClient = await stack.migrator.connect();
       try {
         await client.query('begin');
+        // The forced policy admits only system transactions, as the keyed creation runs in.
+        await client.query(`select set_config('app.system_access', 'on', true)`);
         await client.query(
           `select set_config('cadenway.organization_creation_lease_enforced', $1, true)`,
           [enforced ? 'on' : 'off'],
@@ -618,6 +623,129 @@ describe('keyed creation of organizations', () => {
     );
   });
 
+  it('keeps every replay record out of a tenant transaction and of a session without system access', async () => {
+    const camille: Account = await account();
+    const key: string = keyAt();
+    const created: Response = await create(camille, key, {
+      name: 'Atelier Nord Isolation',
+      inviteEmails: ['ines.robert@ateliernord.fr'],
+    });
+    const organizationId: string = (created.body as OrganizationCreated).organization.id;
+    const context: OrganizationContext = {
+      organizationId,
+      actor: { type: 'user', id: camille.id },
+      role: null,
+      scopes: [],
+    };
+
+    const tenant = await runWithOrganizationContext(context, () =>
+      app.get(TenantTransactionRunner).run(async (tx) => {
+        const read = (
+          await tx.client.query('select count(*)::int as count from organization_creation_replays')
+        ).rows[0] as { readonly count: number } | undefined;
+        const updated = await tx.client.query(
+          `update organization_creation_replays set expires_at = now() where actor_user_id = $1
+           returning 1`,
+          [camille.id],
+        );
+        const deleted = await tx.client.query(
+          'delete from organization_creation_replays where actor_user_id = $1 returning 1',
+          [camille.id],
+        );
+        const inserted: unknown = await tx.client
+          .query('savepoint attempt')
+          .then(() =>
+            tx.client.query(
+              `insert into organization_creation_replays
+                 (actor_user_id, key_digest, request_digest, state, lease_id, expires_at)
+               values ($1, $2, $2, 'reserved', uuidv7(), now() + interval '30 seconds')`,
+              [camille.id, digestOf('tenant-insert')],
+            ),
+          )
+          .then(
+            () => null,
+            async (error: unknown) => {
+              await tx.client.query('rollback to savepoint attempt');
+              return error;
+            },
+          );
+        return {
+          read: read?.count,
+          updated: updated.rows.length,
+          deleted: deleted.rows.length,
+          inserted,
+        };
+      }),
+    );
+    const bare: pg.Client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await bare.connect();
+    let unscoped: number | undefined;
+    try {
+      const rows = await bare.query<{ count: number }>(
+        'select count(*)::int as count from organization_creation_replays',
+      );
+      unscoped = rows.rows[0]?.count;
+    } finally {
+      await bare.end();
+    }
+
+    expect(tenant).toMatchObject({ read: 0, updated: 0, deleted: 0 });
+    expect(tenant.inserted).toMatchObject({ code: '42501' });
+    expect(unscoped).toBe(0);
+    // The record is untouched and still replays.
+    expect(await rowsOf(camille)).toMatchObject([
+      { state: 'committed', key_digest: digestOf(key) },
+    ]);
+    const replayed: Response = await create(camille, key, {
+      name: 'Atelier Nord Isolation',
+      inviteEmails: ['ines.robert@ateliernord.fr'],
+    });
+    expect(keyStatusOf(replayed)).toBe('replayed');
+  });
+
+  it('gives up a purge stalled on the database at its abort, freeing its connection, then purges', async () => {
+    const camille: Account = await account();
+    await stack.system(
+      `insert into organization_creation_replays
+         (actor_user_id, key_digest, request_digest, state, lease_id, expires_at)
+       values ($1, $2, $2, 'reserved', uuidv7(), clock_timestamp() - interval '1 second')`,
+      [camille.id, digestOf('stalled-purge')],
+    );
+    // Holds the table so the delete of the purge waits, as a stalled database would.
+    const holder: pg.PoolClient = await stack.migrator.connect();
+    await holder.query('begin');
+    await holder.query('lock table organization_creation_replays in access exclusive mode');
+    const purge: PurgeOrganizationCreationReplays = app.get(PurgeOrganizationCreationReplays);
+    const controller: AbortController = new AbortController();
+    let outcome: unknown;
+    let settledAfterAbortMs: number;
+    try {
+      const run: Promise<number> = purge.execute(controller.signal);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const aborted: number = performance.now();
+      controller.abort();
+      outcome = await run.catch((error: unknown) => error);
+      settledAfterAbortMs = performance.now() - aborted;
+    } finally {
+      await holder.query('rollback');
+      holder.release();
+    }
+
+    expect(outcome).toMatchObject({
+      name: 'OrganizationCreationReplayPurgeCutShortError',
+      trigger: 'abort',
+    });
+    expect(settledAfterAbortMs).toBeLessThan(1_000);
+    await vi.waitFor(
+      async () => {
+        await expect(
+          app.get(PurgeOrganizationCreationReplays).execute(new AbortController().signal),
+        ).resolves.toBeGreaterThanOrEqual(0);
+        expect(await rowsOf(camille)).toEqual([]);
+      },
+      { timeout: 10_000, interval: 250 },
+    );
+  });
   it('answers only error codes the contract declares', () => {
     const declared: DeclaredErrors = DeclaredErrors.load();
     expect(errors.length).toBeGreaterThan(0);

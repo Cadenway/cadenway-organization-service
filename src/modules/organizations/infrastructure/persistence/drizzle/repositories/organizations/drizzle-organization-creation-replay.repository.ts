@@ -159,6 +159,21 @@ function boundedDeleteOf(condition: SQL, limit: number): SQL {
 }
 
 /**
+ * Function expiredOrganizationCreationPurgeOf
+ *
+ * @description
+ * One bounded delete of the rows whose time ran out at `statement_timestamp()`, records past their
+ * 24 hours and reservations past their lease: at most `limit`, oldest first, by
+ * `organization_creation_replays_expiry_index`, skipping the rows another transaction holds.
+ *
+ * @param {number} limit - The most rows the statement deletes.
+ * @returns {SQL} The statement.
+ */
+export function expiredOrganizationCreationPurgeOf(limit: number): SQL {
+  return boundedDeleteOf(sql`expires_at <= statement_timestamp()`, limit);
+}
+
+/**
  * Function keyedCreationUsageOf
  *
  * @description
@@ -564,23 +579,6 @@ export class DrizzleOrganizationCreationReplayRepository implements Organization
           eq(organizationCreationReplays.leaseId, leaseId),
         ),
       );
-  }
-
-  /**
-   * Method purgeExpired
-   *
-   * @description
-   * Deletes at most `limit` rows whose time ran out at `statement_timestamp()`, oldest first, by
-   * `organization_creation_replays_expiry_index`, skipping the rows another transaction holds.
-   *
-   * @param {number} limit - The most rows to delete.
-   * @returns {Promise<number>} How many were deleted.
-   */
-  public async purgeExpired(limit: number): Promise<number> {
-    const result = await this.db.execute(
-      boundedDeleteOf(sql`expires_at <= statement_timestamp()`, limit),
-    );
-    return result.rowCount ?? 0;
   }
   // #endregion
 }
