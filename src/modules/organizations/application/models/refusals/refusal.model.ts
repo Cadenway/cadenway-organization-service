@@ -34,6 +34,11 @@ export type Refusal =
   | { readonly reason: 'invitation-keyed-batch-limit-reached'; readonly nextAvailableAt: Date }
   | { readonly reason: 'idempotency-key-reused' }
   | { readonly reason: 'idempotency-request-in-progress' }
+  | { readonly reason: 'idempotency-key-expired' }
+  | {
+      readonly reason: 'organization-keyed-creation-limit-reached';
+      readonly nextAvailableAt: Date;
+    }
   | { readonly reason: 'audit-export-row-limit-reached'; readonly maxRows: number }
   | { readonly reason: 'invitation-link-not-found' }
   | { readonly reason: 'invitation-link-expired'; readonly expiresAt: Date }

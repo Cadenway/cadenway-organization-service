@@ -10,6 +10,7 @@ import type { InvitationRepository } from '../../ports/outbound/persistence/invi
 import type { OwnershipTransferRepository } from '../../ports/outbound/persistence/ownership-transfers/ownership-transfer-repository.port.js';
 import type { RequestReplayRepository } from '../../ports/outbound/persistence/replays/request-replay-repository.port.js';
 import type { MemberRepository } from '../../ports/outbound/persistence/members/member-repository.port.js';
+import type { OrganizationCreationReplayRepository } from '../../ports/outbound/persistence/organizations/organization-creation-replay-repository.port.js';
 import type { OrganizationRepository } from '../../ports/outbound/persistence/organizations/organization-repository.port.js';
 import type { DeletedOrganizationRepository } from '../../ports/outbound/persistence/organization-deletions/deleted-organization-repository.port.js';
 import type { OrganizationDeletionRepository } from '../../ports/outbound/persistence/organization-deletions/organization-deletion-repository.port.js';
@@ -105,6 +106,9 @@ export interface OrganizationsStore {
 
   /** The replay records of the keyed writes of the invitation link and of the transfers. */
   readonly requestReplays: RequestReplayRepository;
+
+  /** The reservations and replay records of the keyed creations of organizations. */
+  readonly organizationCreationReplays: OrganizationCreationReplayRepository;
 
   /** The recorder of the audit log, in the transaction of the action it records. */
   readonly audit: AuditRecorder;

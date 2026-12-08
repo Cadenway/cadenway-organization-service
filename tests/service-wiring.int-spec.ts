@@ -77,6 +77,7 @@ const businessTables = [
   'invitation_sender_emails',
   'invitations',
   'members',
+  'organization_creation_replays',
   'organization_deletions',
   'organization_erasures',
   'organization_logo_reservations',
@@ -422,6 +423,12 @@ describe('organization-service wiring', () => {
       { relname: 'invitation_sender_emails', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'invitations', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'members', relrowsecurity: true, relforcerowsecurity: true },
+      // Keyed creations belong to no organization yet: every statement names its actor.
+      {
+        relname: 'organization_creation_replays',
+        relrowsecurity: false,
+        relforcerowsecurity: false,
+      },
       { relname: 'organization_deletions', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'organization_erasures', relrowsecurity: false, relforcerowsecurity: false },
       {

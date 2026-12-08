@@ -23,6 +23,10 @@ export const DELETE_DUE_ORGANIZATIONS_QUEUE: string = 'organization.delete-due-o
 export const CLEAR_REMOVED_MEMBER_ACTIVITY_QUEUE: string =
   'organization.clear-removed-member-activity';
 
+/** System-only queue that deletes the expired replay records of keyed organization creations. */
+export const PURGE_ORGANIZATION_CREATION_REPLAYS_QUEUE: string =
+  'organization.purge-organization-creation-replays';
+
 /** Shared by the migrator and the running scheduler and worker. */
 export const jobQueues: readonly JobQueueDeclaration[] = [
   {
@@ -52,5 +56,9 @@ export const jobQueues: readonly JobQueueDeclaration[] = [
   {
     name: CLEAR_REMOVED_MEMBER_ACTIVITY_QUEUE,
     expireInSeconds: 300,
+  },
+  {
+    name: PURGE_ORGANIZATION_CREATION_REPLAYS_QUEUE,
+    expireInSeconds: 120,
   },
 ];

@@ -41,6 +41,7 @@ import { recordMemberActivityProvider } from './composition/providers/use-cases/
 import { removeMemberProvider } from './composition/providers/use-cases/members/remove-member.provider.js';
 import { reserveAccountDeletionProvider } from './composition/providers/use-cases/members/reserve-account-deletion.provider.js';
 import { createOrganizationProvider } from './composition/providers/use-cases/organizations/create-organization.provider.js';
+import { createOrganizationKeyedProviders } from './composition/providers/use-cases/organizations/create-organization-keyed.provider.js';
 import { getCurrentOrganizationProvider } from './composition/providers/use-cases/organizations/get-current-organization.provider.js';
 import { listMyOrganizationsProvider } from './composition/providers/use-cases/organizations/list-my-organizations.provider.js';
 import { updateOrganizationProvider } from './composition/providers/use-cases/organizations/update-organization.provider.js';
@@ -74,6 +75,7 @@ import { MembersController } from './presentation/http/controllers/members/membe
 import { AccountMembershipsController } from './presentation/http/controllers/members/account-memberships.controller.js';
 import { AccountDeletionReservationsController } from './presentation/http/controllers/members/account-deletion-reservations.controller.js';
 import { MemberNamesController } from './presentation/http/controllers/members/member-names.controller.js';
+import { OrganizationCreationsController } from './presentation/http/controllers/organizations/organization-creations.controller.js';
 import { OrganizationsController } from './presentation/http/controllers/organizations/organizations.controller.js';
 import { SearchAuthorityController } from './presentation/http/controllers/search/search-authority.controller.js';
 import { UserDeletedHandler } from './presentation/messaging/handlers/users/user-deleted.handler.js';
@@ -96,6 +98,7 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
 @Module({
   controllers: [
     OrganizationsController,
+    OrganizationCreationsController,
     OrganizationLogoController,
     MembersController,
     AccountDeletionReservationsController,
@@ -133,6 +136,7 @@ import { UserTwoStepVerificationChangedHandler } from './presentation/messaging/
     expireOrganizationLogoUploadsHandlerProvider,
     purgeInvitationBatchReplaysHandlerProvider,
     createOrganizationProvider,
+    ...createOrganizationKeyedProviders,
     updateOrganizationProvider,
     getCurrentOrganizationProvider,
     listMyOrganizationsProvider,

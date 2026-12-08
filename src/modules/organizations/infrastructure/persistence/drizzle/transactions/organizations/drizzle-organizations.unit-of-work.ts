@@ -22,6 +22,7 @@ import { DrizzleAuditRecorder } from '../../repositories/audit/drizzle-audit-rec
 import { DrizzleSeatEntitlementRepository } from '../../repositories/billing/drizzle-seat-entitlement.repository.js';
 import { DrizzleDirectoryRepository } from '../../repositories/directory/drizzle-directory.repository.js';
 import { DrizzleInvitationBatchReplayRepository } from '../../repositories/invitations/drizzle-invitation-batch-replay.repository.js';
+import { DrizzleOrganizationCreationReplayRepository } from '../../repositories/organizations/drizzle-organization-creation-replay.repository.js';
 import { DrizzleInvitationEmailRepository } from '../../repositories/invitations/drizzle-invitation-email.repository.js';
 import { DrizzleInvitationRepository } from '../../repositories/invitations/drizzle-invitation.repository.js';
 import { DrizzleMemberRepository } from '../../repositories/members/drizzle-member.repository.js';
@@ -442,6 +443,9 @@ export class DrizzleOrganizationsUnitOfWork implements OrganizationsUnitOfWork {
             invitations: new DrizzleInvitationRepository(transaction.db),
             invitationEmails: new DrizzleInvitationEmailRepository(transaction.db),
             invitationBatchReplays: new DrizzleInvitationBatchReplayRepository(transaction.db),
+            organizationCreationReplays: new DrizzleOrganizationCreationReplayRepository(
+              transaction.db,
+            ),
             directory: new DrizzleDirectoryRepository(transaction.db),
             audit: new DrizzleAuditRecorder(transaction.db),
             auditLog: new DrizzleAuditLogRepository(transaction.db),

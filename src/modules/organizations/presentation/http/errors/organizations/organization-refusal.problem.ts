@@ -156,6 +156,15 @@ function shapeOf(refusal: Refusal): ProblemShape {
       return { status: 422, code: 'idempotency.key-reused' };
     case 'idempotency-request-in-progress':
       return { status: 409, code: 'idempotency.request-in-progress' };
+    case 'idempotency-key-expired':
+      return { status: 422, code: 'idempotency.key-expired' };
+    case 'organization-keyed-creation-limit-reached':
+      return {
+        status: 429,
+        code: 'organization.keyed-creation-limit-reached',
+        details: { nextAvailableAt: refusal.nextAvailableAt.toISOString() },
+        retryAt: refusal.nextAvailableAt,
+      };
     case 'audit-export-row-limit-reached':
       return {
         status: 422,
