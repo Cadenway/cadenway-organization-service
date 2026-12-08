@@ -66,6 +66,12 @@ means the replica has no replay support: the gateway answers `503 upstream.unava
 routes share one key namespace and the same replay records. See "Rollout and rollback of
 idempotent batches" in `src/modules/organizations/MODULE.md`.
 
+Keyed creations of organizations (`@cadenway/contracts` 0.68.0) follow the same pattern:
+`POST /internal/v1/organization-creations` requires a UUIDv7 `Idempotency-Key`, and only a release
+that records keyed creations serves it, so a previous release answers `404`. The gateway calls it
+once this release runs in the environment; `POST /internal/v1/organizations` stays unchanged. See
+"Keyed creation of organizations" in `src/modules/organizations/MODULE.md`.
+
 ## References
 
 [Interactive mockup](https://claude.ai/artifact/KYRM7AnsYLiBLBLKy8i4HE), [integration guide](https://claude.ai/artifact/CpJHVCiFfF9j3KbHQ2S1Et), and [repositories and packages](https://claude.ai/artifact/BPinmYxoF3mbK8w9BMB43N). Use [AGENTS.md](../AGENTS.md) as the local source for ownership and hard limits.

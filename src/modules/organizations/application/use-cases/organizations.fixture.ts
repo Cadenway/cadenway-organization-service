@@ -72,6 +72,17 @@ import type { RoleCounts } from '../projections/members/role-counts.projection.j
 import type { MyOrganizationView } from '../projections/organizations/my-organization-view.projection.js';
 import type { AuditEntryDraft } from '../models/audit/audit-entry-draft.model.js';
 import type { AuditEntryView } from '../projections/audit/audit-entry-view.projection.js';
+import {
+  KEYED_ORGANIZATION_CREATION_COMMIT_MARGIN_MS,
+  KEYED_ORGANIZATION_CREATION_LEASE_MS,
+  KEYED_ORGANIZATION_CREATION_REPLAY_MS,
+} from '../../domain/policies/organizations/keyed-organization-creation.policy.js';
+import { keyedOrganizationCreationStoredToRead } from '../../domain/policies/organizations/keyed-organization-creation-budget.policy.js';
+import type { KeyedOrganizationCreationUsage } from '../../domain/value-objects/organizations/keyed-organization-creation-usage.value-object.js';
+import type { OrganizationCreationRequest } from '../../domain/value-objects/organizations/organization-creation-request.value-object.js';
+import type { KeyedCreationAnswer } from '../models/organizations/keyed-creation-answer.model.js';
+import type { OrganizationCreationReplayKey } from '../models/organizations/organization-creation-replay-key.model.js';
+import type { StoredOrganizationCreation } from '../models/organizations/stored-organization-creation.model.js';
 
 /** An event appended to the fake outbox. */
 export interface RecordedEvent {
@@ -129,6 +140,39 @@ interface StoredReplay {
  */
 function replayKeyOf(key: InvitationBatchReplayKey): string {
   return JSON.stringify([key.organizationId, key.actorUserId.toLowerCase(), key.key]);
+}
+
+/** A fake replay record of a keyed organization creation. */
+interface StoredCreationReplay {
+  // #region Properties
+  /** The actor of the key. */
+  readonly actorUserId: string;
+
+  /** The canonical form of the request, standing for its fingerprint. */
+  readonly request: string;
+
+  /** A reservation while its creation runs, then the record of its final answer. */
+  readonly state: 'reserved' | 'committed';
+
+  /** The lease of a reservation, `null` for a record. */
+  readonly leaseId: string | null;
+
+  /** The final answer replayed; `null` for a reservation. */
+  readonly answer: KeyedCreationAnswer | null;
+
+  /** When the reservation or the record ends. */
+  readonly expiresAt: Date;
+  // #endregion
+}
+
+/**
+ * The scoped key of a record of `organization_creation_replays`.
+ *
+ * @param key - The actor and the key.
+ * @returns One string per scoped key.
+ */
+function creationReplayKeyOf(key: OrganizationCreationReplayKey): string {
+  return JSON.stringify([key.actorUserId.toLowerCase(), key.key]);
 }
 
 /**
@@ -227,7 +271,40 @@ interface Tables {
 
   /** The tombstones by organization. */
   tombstones: Map<string, DeletedOrganizationView>;
+
+  /** The replay records of the keyed organization creations, by scoped key. */
+  creationReplays: Map<string, StoredCreationReplay>;
   // #endregion
+}
+
+/**
+ * A copy of the data, as a transaction starts from.
+ *
+ * @param tables - The data.
+ * @returns Its copy.
+ */
+function copyOf(tables: Tables): Tables {
+  return {
+    organizations: new Map(tables.organizations),
+    members: new Map(tables.members),
+    activities: new Map(tables.activities),
+    seatEntitlements: new Map(tables.seatEntitlements),
+    invitations: new Map(tables.invitations),
+    directory: new Map(tables.directory),
+    deletionAttempts: new Map(tables.deletionAttempts),
+    invitationEmails: [...tables.invitationEmails],
+    senderEmails: [...tables.senderEmails],
+    replays: new Map(tables.replays),
+    events: [...tables.events],
+    audit: [...tables.audit],
+    heldNames: [...tables.heldNames],
+    links: new Map(tables.links),
+    transfers: new Map(tables.transfers),
+    requestReplays: new Map(tables.requestReplays),
+    deletions: new Map(tables.deletions),
+    tombstones: new Map(tables.tombstones),
+    creationReplays: new Map(tables.creationReplays),
+  };
 }
 
 /**
@@ -279,6 +356,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
     requestReplays: new Map(),
     deletions: new Map(),
     tombstones: new Map(),
+    creationReplays: new Map(),
   };
 
   /** What the fake database answers for the keyed writes of the last hour. */
@@ -441,26 +519,7 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
   private async run<TResult>(
     work: (store: OrganizationsStore) => Promise<TResult>,
   ): Promise<TResult> {
-    const tables: Tables = {
-      organizations: new Map(this.tables.organizations),
-      members: new Map(this.tables.members),
-      activities: new Map(this.tables.activities),
-      seatEntitlements: new Map(this.tables.seatEntitlements),
-      invitations: new Map(this.tables.invitations),
-      directory: new Map(this.tables.directory),
-      deletionAttempts: new Map(this.tables.deletionAttempts),
-      invitationEmails: [...this.tables.invitationEmails],
-      senderEmails: [...this.tables.senderEmails],
-      replays: new Map(this.tables.replays),
-      events: [...this.tables.events],
-      audit: [...this.tables.audit],
-      heldNames: [...this.tables.heldNames],
-      links: new Map(this.tables.links),
-      transfers: new Map(this.tables.transfers),
-      requestReplays: new Map(this.tables.requestReplays),
-      deletions: new Map(this.tables.deletions),
-      tombstones: new Map(this.tables.tombstones),
-    };
+    const tables: Tables = copyOf(this.tables);
     this.onCheckout?.();
     const result: TResult = await work(this.storeOf(tables));
     this.tables = tables;
@@ -1007,6 +1066,165 @@ export class InMemoryOrganizations implements OrganizationsUnitOfWork, VerifiedE
           const current: StoredReplay | undefined = tables.replays.get(claim);
           if (current?.state === 'reserved' && current.leaseId === leaseId) {
             tables.replays.delete(claim);
+          }
+          return Promise.resolve();
+        },
+      },
+      organizationCreationReplays: {
+        findLive: (
+          key: OrganizationCreationReplayKey,
+          request: OrganizationCreationRequest,
+        ): Promise<StoredOrganizationCreation | null> => {
+          // A read of PostgreSQL under READ COMMITTED sees what other runs committed meanwhile.
+          const claim: string = creationReplayKeyOf(key);
+          const stored: StoredCreationReplay | undefined =
+            tables.creationReplays.get(claim) ?? this.tables.creationReplays.get(claim);
+          return Promise.resolve(
+            stored === undefined || stored.expiresAt.getTime() <= this.databaseNow().getTime()
+              ? null
+              : {
+                  state: stored.state,
+                  sameRequest: stored.request === request.canonical,
+                  answer: stored.answer,
+                },
+          );
+        },
+        tryLockBudget: (): Promise<boolean> => {
+          // One request at a time in these tests: the lock of PostgreSQL is proven by the
+          // integration tests; `busyReservationLocks` stands for another admission holding it.
+          this.reservationLocks += 1;
+          if (this.busyReservationLocks > 0) {
+            this.busyReservationLocks -= 1;
+            return Promise.resolve(false);
+          }
+          return Promise.resolve(true);
+        },
+        usage: (actorUserId: string, budget: number): Promise<KeyedOrganizationCreationUsage> => {
+          // Reservations are visible as soon as they are written, records once committed. A
+          // reservation past its lease is abandoned: reclaimed, and never counted.
+          const now: Date = this.databaseNow();
+          const actor: string = actorUserId.toLowerCase();
+          for (const [claim, entry] of [...this.tables.creationReplays]) {
+            if (
+              entry.actorUserId === actor &&
+              entry.state === 'reserved' &&
+              entry.expiresAt.getTime() <= now.getTime()
+            ) {
+              this.tables.creationReplays.delete(claim);
+              tables.creationReplays.delete(claim);
+            }
+          }
+          const live: StoredCreationReplay[] = [...this.tables.creationReplays.values()].filter(
+            (entry: StoredCreationReplay) =>
+              entry.actorUserId === actor && entry.expiresAt.getTime() > now.getTime(),
+          );
+          const running: number = Math.min(
+            budget,
+            live.filter((entry: StoredCreationReplay) => entry.state === 'reserved').length,
+          );
+          return Promise.resolve({
+            running,
+            newestStoredExpiries: live
+              .filter((entry: StoredCreationReplay) => entry.state === 'committed')
+              .map((entry: StoredCreationReplay) => entry.expiresAt)
+              .sort((left: Date, right: Date) => right.getTime() - left.getTime())
+              .slice(0, keyedOrganizationCreationStoredToRead(budget, running)),
+            readAt: now,
+          });
+        },
+        reserve: (
+          key: OrganizationCreationReplayKey,
+          request: OrganizationCreationRequest,
+        ): Promise<string | null> => {
+          // The primary key decides at once, whatever transaction wrote the row: the reservation is
+          // visible to every other run as soon as it is written.
+          const claim: string = creationReplayKeyOf(key);
+          const now: Date = this.databaseNow();
+          const current: StoredCreationReplay | undefined =
+            this.tables.creationReplays.get(claim) ?? tables.creationReplays.get(claim);
+          if (current !== undefined && current.expiresAt.getTime() > now.getTime()) {
+            return Promise.resolve(null);
+          }
+          this.leases += 1;
+          const reservation: StoredCreationReplay = {
+            actorUserId: key.actorUserId.toLowerCase(),
+            request: request.canonical,
+            state: 'reserved',
+            leaseId: `lease-${String(this.leases)}`,
+            answer: null,
+            expiresAt: new Date(now.getTime() + KEYED_ORGANIZATION_CREATION_LEASE_MS),
+          };
+          tables.creationReplays.set(claim, reservation);
+          this.tables.creationReplays.set(claim, reservation);
+          return Promise.resolve(reservation.leaseId);
+        },
+        bound: (
+          key: OrganizationCreationReplayKey,
+          leaseId: string,
+        ): Promise<LeaseDeadline | null> => {
+          const current: StoredCreationReplay | undefined = tables.creationReplays.get(
+            creationReplayKeyOf(key),
+          );
+          return Promise.resolve(
+            current?.state === 'reserved' &&
+              current.leaseId === leaseId &&
+              this.databaseNow().getTime() <
+                current.expiresAt.getTime() - KEYED_ORGANIZATION_CREATION_COMMIT_MARGIN_MS
+              ? {
+                  governsStatements: this.leaseGovernsTimeouts,
+                  governsIdle: this.leaseGovernsTimeouts,
+                }
+              : null,
+          );
+        },
+        isolate: async <TResult>(work: () => Promise<TResult>): Promise<TResult> => {
+          // A savepoint: what the work wrote goes when it throws, the transaction goes on.
+          const savepoint: Tables = copyOf(tables);
+          try {
+            return await work();
+          } catch (error) {
+            Object.assign(tables, savepoint);
+            throw error;
+          }
+        },
+        complete: (
+          key: OrganizationCreationReplayKey,
+          leaseId: string,
+          request: OrganizationCreationRequest,
+          answer: KeyedCreationAnswer,
+        ): Promise<boolean> => {
+          if (this.failReplayRecords) {
+            return Promise.reject(new Error('The replay record could not be written.'));
+          }
+          this.beforeComplete?.();
+          const now: Date = this.databaseNow();
+          const claim: string = creationReplayKeyOf(key);
+          const current: StoredCreationReplay | undefined = tables.creationReplays.get(claim);
+          if (
+            current?.state !== 'reserved' ||
+            current.leaseId !== leaseId ||
+            now.getTime() >
+              current.expiresAt.getTime() - KEYED_ORGANIZATION_CREATION_COMMIT_MARGIN_MS
+          ) {
+            return Promise.resolve(false);
+          }
+          tables.creationReplays.set(claim, {
+            actorUserId: current.actorUserId,
+            request: request.canonical,
+            state: 'committed',
+            leaseId: null,
+            answer,
+            expiresAt: new Date(
+              current.expiresAt.getTime() + KEYED_ORGANIZATION_CREATION_REPLAY_MS,
+            ),
+          });
+          return Promise.resolve(true);
+        },
+        release: (key: OrganizationCreationReplayKey, leaseId: string): Promise<void> => {
+          const claim: string = creationReplayKeyOf(key);
+          const current: StoredCreationReplay | undefined = tables.creationReplays.get(claim);
+          if (current?.state === 'reserved' && current.leaseId === leaseId) {
+            tables.creationReplays.delete(claim);
           }
           return Promise.resolve();
         },

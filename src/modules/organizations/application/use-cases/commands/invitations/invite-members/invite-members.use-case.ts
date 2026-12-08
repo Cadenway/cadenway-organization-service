@@ -18,8 +18,11 @@ import type { InvitationBatchReplayKey } from '../../../../models/invitations/in
 import type { InvitationMail } from '../../../../models/invitations/invitation-mail.model.js';
 import type { LeaseDeadline } from '../../../../models/invitations/lease-deadline.model.js';
 import type { StoredInvitationBatch } from '../../../../models/invitations/stored-invitation-batch.model.js';
-import { KEYED_INVITATION_BATCH_ADMISSION_WAIT_MS } from '../../../../models/invitations/admission-pacing.model.js';
 import type { AdmissionPacing } from '../../../../models/invitations/admission-pacing.model.js';
+import {
+  admissionPauseOf,
+  SYSTEM_ADMISSION_PACING,
+} from '../../../../services/replays/admission-pause.service.js';
 import { KeyedInvitationBatchAdmissionBusyError } from '../../../../models/invitations/keyed-invitation-batch-admission-busy.model.js';
 import { OrganizationRefusal } from '../../../../models/refusals/organization-refusal.model.js';
 import type { OrganizationsStore } from '../../../../models/transactions/organizations-store.model.js';
@@ -83,39 +86,6 @@ type Reservation =
  * @type {InviteMembersOutput | null | 'busy'}
  */
 type Admission = InviteMembersOutput | null | 'busy';
-
-/**
- * Constant SYSTEM_PACING
- *
- * @description
- * The pacing of the service: the timers and the random numbers of the runtime.
- *
- * @type {AdmissionPacing}
- */
-const SYSTEM_PACING: AdmissionPacing = {
-  waitMs: KEYED_INVITATION_BATCH_ADMISSION_WAIT_MS,
-  pause: (milliseconds: number): Promise<void> =>
-    new Promise((resolve: () => void) => {
-      setTimeout(resolve, milliseconds);
-    }),
-  jitter: (): number => Math.random(),
-};
-
-/**
- * Function admissionPauseOf
- *
- * @description
- * The pause before the next attempt at the admission lock: exponential from 25 ms, capped at
- * 200 ms, drawn in its upper half so that concurrent requests spread out.
- *
- * @param {number} attempt - The attempt that just failed, from `1`.
- * @param {number} jitter - A number in [0, 1).
- * @returns {number} The pause, in milliseconds.
- */
-function admissionPauseOf(attempt: number, jitter: number): number {
-  const ceiling: number = Math.min(25 * 2 ** (attempt - 1), 200);
-  return ceiling / 2 + (jitter * ceiling) / 2;
-}
 
 /**
  * Interface PlannedAddress
@@ -257,7 +227,7 @@ export class InviteMembers {
     unitOfWork: OrganizationsUnitOfWork,
     clock: Clock,
     budget: number | null = null,
-    pacing: AdmissionPacing = SYSTEM_PACING,
+    pacing: AdmissionPacing = SYSTEM_ADMISSION_PACING,
   ) {
     this.unitOfWork = unitOfWork;
     this.clock = clock;

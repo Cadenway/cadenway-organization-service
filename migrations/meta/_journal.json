@@ -169,6 +169,20 @@
       "when": 1796225996516,
       "tag": "0023_member_last_activity",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796761535809,
+      "tag": "0024_organization_creation_replays",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796763276675,
+      "tag": "0025_organization_creation_replays_rls",
+      "breakpoints": true
     }
   ]
 }

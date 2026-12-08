@@ -18,6 +18,9 @@ import { MemberRemovedError } from '../../../domain/errors/members/member-remove
 import { OwnerProtectedError } from '../../../domain/errors/members/owner-protected.error.js';
 import { RoleForbiddenError } from '../../../domain/errors/members/role-forbidden.error.js';
 import { InvalidDescriptionError } from '../../../domain/errors/organizations/invalid-description.error.js';
+import { InvalidOrganizationCreationKeyError } from '../../../domain/errors/organizations/invalid-organization-creation-key.error.js';
+import { OrganizationCreationKeyExpiredError } from '../../../domain/errors/organizations/organization-creation-key-expired.error.js';
+import { OrganizationKeyedCreationLimitReachedError } from '../../../domain/errors/organizations/organization-keyed-creation-limit-reached.error.js';
 import { InvalidOrganizationNameError } from '../../../domain/errors/organizations/invalid-organization-name.error.js';
 import { InvalidWebsiteError } from '../../../domain/errors/organizations/invalid-website.error.js';
 import { SlugInvalidError } from '../../../domain/errors/organizations/slug-invalid.error.js';
@@ -100,6 +103,18 @@ function refusalOf(error: unknown): Refusal | null {
   }
   if (error instanceof InvitationBatchKeyReusedError) {
     return { reason: 'idempotency-key-reused' };
+  }
+  if (error instanceof InvalidOrganizationCreationKeyError) {
+    return { reason: 'invalid-header', header: 'Idempotency-Key', code: 'invalid_format' };
+  }
+  if (error instanceof OrganizationCreationKeyExpiredError) {
+    return { reason: 'idempotency-key-expired' };
+  }
+  if (error instanceof OrganizationKeyedCreationLimitReachedError) {
+    return {
+      reason: 'organization-keyed-creation-limit-reached',
+      nextAvailableAt: error.nextAvailableAt,
+    };
   }
   if (error instanceof OwnershipTransferNotPendingError) {
     return { reason: 'ownership-transfer-not-pending', status: error.status };

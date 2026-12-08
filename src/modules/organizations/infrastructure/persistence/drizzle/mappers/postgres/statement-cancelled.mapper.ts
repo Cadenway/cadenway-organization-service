@@ -33,23 +33,28 @@ const STATEMENT_TIMEOUT_MESSAGE: string = 'canceling statement due to statement 
 const IDLE_IN_TRANSACTION_TIMEOUT: string = '25P03';
 
 /**
- * Constant LEASE_TRIGGER
+ * Constant LEASE_TRIGGERS
  *
  * @description
- * The constraint the deferred trigger of `0014` names when it aborts a COMMIT that stores the
- * record of a keyed batch after its lease (`P0001`, `raise_exception`).
+ * The constraints the deferred triggers of `0014` (keyed batches) and `0024` (keyed organization
+ * creations) name when they abort a COMMIT that stores a record after its lease (`P0001`,
+ * `raise_exception`).
  *
- * @type {string}
+ * @type {ReadonlySet<string>}
  */
-const LEASE_TRIGGER: string = 'invitation_batch_replays_record_within_lease';
+const LEASE_TRIGGERS: ReadonlySet<string> = new Set<string>([
+  'invitation_batch_replays_record_within_lease',
+  'organization_creation_replays_record_within_lease',
+]);
 
 /**
  * Function isLeaseRefusal
  *
  * @description
- * Whether an error, or one of its causes, is the abort of the deferred trigger
- * `invitation_batch_replays_record_within_lease`: the server refused the transaction, at its
- * COMMIT, because the record of a keyed batch came after its lease, and rolled it back.
+ * Whether an error, or one of its causes, is the abort of a deferred lease trigger
+ * (`invitation_batch_replays_record_within_lease`, `organization_creation_replays_record_within_lease`):
+ * the server refused the transaction, at its COMMIT, because the record of a keyed request came
+ * after its lease, and rolled it back.
  *
  * @param {unknown} error - What a statement or a COMMIT rejected with.
  * @returns {boolean} `true` for that refusal.
@@ -58,7 +63,11 @@ export function isLeaseRefusal(error: unknown): boolean {
   let current: unknown = error;
   for (let depth: number = 0; depth < 5 && current instanceof Error; depth += 1) {
     const fields = current as Error & { readonly code?: unknown; readonly constraint?: unknown };
-    if (fields.code === 'P0001' && fields.constraint === LEASE_TRIGGER) {
+    if (
+      fields.code === 'P0001' &&
+      typeof fields.constraint === 'string' &&
+      LEASE_TRIGGERS.has(fields.constraint)
+    ) {
       return true;
     }
     current = current.cause;
