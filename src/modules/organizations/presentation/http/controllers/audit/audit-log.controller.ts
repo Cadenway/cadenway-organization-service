@@ -185,7 +185,9 @@ export class AuditLogController {
    * (`422 audit-log.export-row-limit-reached` above 10,000 entries) comes before any byte. The rows
    * are encoded as the response drains (`pipeline`, with its backpressure), and the handler writes
    * the body itself, so neither the kit's `EtagInterceptor` nor the `ETag` and freshness check of
-   * Express `send` make the file conditional. A client that goes away ends the stream.
+   * Express `send` make the file conditional. A client that goes away ends the stream. The headers
+   * and labels follow the optional `language` the gateway forwards: French for `fr` or `fr-*`,
+   * English otherwise and without it.
    *
    * @param {ExportAuditLogQuery} query - The validated query.
    * @param {Response} response - The response, written here.
@@ -208,7 +210,7 @@ export class AuditLogController {
       .setHeader('Content-Type', 'text/csv; charset=utf-8')
       .setHeader('Content-Disposition', toAuditCsvDisposition(output.slug, output.exportedAt))
       .setHeader('Cache-Control', 'private, no-store');
-    await pipeline(toAuditCsvStream(output.entries, null), response);
+    await pipeline(toAuditCsvStream(output.entries, query.language ?? null), response);
   }
   // #endregion
 }

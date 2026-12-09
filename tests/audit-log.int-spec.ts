@@ -27,6 +27,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ForgetDeletedAccounts } from '../src/modules/organizations/application/use-cases/commands/audit/forget-deleted-accounts/forget-deleted-accounts.use-case.js';
 import { PurgeExpiredAuditEntries } from '../src/modules/organizations/application/use-cases/commands/audit/purge-expired-audit-entries/purge-expired-audit-entries.use-case.js';
 import { DrizzleExpiredAuditEntries } from '../src/modules/organizations/infrastructure/persistence/drizzle/repositories/audit/expired-audit-entries.repository.js';
+import { FRENCH_AUDIT_CSV_CATALOG } from '../src/modules/organizations/presentation/http/mappers/audit/audit-csv-french-catalog.mapper.js';
 import { newId, ServiceStack } from './support/service-stack.js';
 
 // The audit log of an organization end to end, on real PostgreSQL and NATS: the actions of
@@ -748,6 +749,40 @@ describe('audit log', () => {
       expect(lines.slice(4)).toEqual(['']);
     });
 
+    it.each([
+      { language: 'en', french: false },
+      { language: 'en-GB', french: false },
+      { language: 'fr', french: true },
+      { language: 'fr-CA', french: true },
+    ])(
+      'exports the CSV in the language $language the gateway forwards',
+      async ({ language, french }: { language: string; french: boolean }) => {
+        const response = await request(app.getHttpServer())
+          .get('/internal/v1/audit-log/export')
+          .query({ category: 'billing', language })
+          .set('Authorization', await stack.bearer(camille.id, atelierSud));
+
+        expect(response.status).toBe(200);
+        const lines = response.text.replace(/^\uFEFF/u, '').split('\r\n');
+        const fr = FRENCH_AUDIT_CSV_CATALOG;
+        const expected: readonly string[] = french
+          ? [
+              fr.headers.map((header: string) => `"${header}"`).join(';'),
+              `;"Cadenway";"${fr.actions.quotaAlert}";"${fr.threshold(fr.metrics.storage ?? '', '80')}";"—"`,
+              `;"Cadenway";"${fr.actions.planChanged}";"${fr.plans.team ?? ''}";"—"`,
+            ]
+          : [
+              '"Date";"Author";"Action";"Target";"IP address"',
+              ';"Cadenway";"sent a quota alert";"Storage at 80%";"—"',
+              ';"Cadenway";"changed plan";"Team";"—"',
+            ];
+        expect(lines[0]).toBe(expected[0]);
+        expect(lines.slice(1, 3).map((line: string) => line.slice(line.indexOf(';')))).toEqual(
+          expected.slice(1),
+        );
+        expect(lines.slice(3)).toEqual(['']);
+      },
+    );
     it('refuses an export of more than 10,000 entries before any byte, and answers a narrower one', async () => {
       await stack.system(
         `insert into audit_entries (organization_id, occurred_at, category, action, actor_type, actor_id)

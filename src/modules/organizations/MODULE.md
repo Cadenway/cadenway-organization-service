@@ -1021,7 +1021,10 @@ semicolons, every field quoted with embedded quotes doubled, CRLF line ends, the
 The headers and the labels of the actions and targets are in the language of the person who
 exports: English by default (`audit-csv-catalog.mapper.ts`), French from
 `audit-csv-french-catalog.mapper.ts`, the only file of the service that holds French, when the
-BCP 47 tag, compared without regard to case, is `fr` or starts with `fr-` (`auditCsvCatalogFor`).
+BCP 47 tag, compared without regard to case, is `fr` or starts with `fr-` (`auditCsvCatalogFor`). The tag is the optional `language` query
+parameter (`AuditExportLanguage` of the contract), which the gateway forwards unchanged from the
+public request and omits when it had none; it is not validated further, and any other value,
+malformed included, gives English.
 "Date" is the recorded UTC instant with `Z`, its fractional seconds included, as `occurredAt`
 answers it; "Author" the recorded name, "Cadenway" for the system, "Former member" (or its French
 label) once the account is deleted; "Action" and "Target" the labels
