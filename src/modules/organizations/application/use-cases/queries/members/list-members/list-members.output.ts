@@ -6,7 +6,7 @@ import type { RoleCounts } from '../../../../projections/members/role-counts.pro
  * Interface ListMembersOutput
  *
  * @description
- * One page of members, the count of those that match the filters ("{a}–{b} sur {n} personnes") and
+ * One page of members, the count of those that match the filters ("{a}–{b} of {n} people") and
  * the counts by role of the whole organization (`MemberPage` of the contract).
  */
 export interface ListMembersOutput {

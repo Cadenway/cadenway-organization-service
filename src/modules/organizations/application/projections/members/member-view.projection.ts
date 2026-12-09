@@ -91,7 +91,7 @@ export interface MemberView {
    * Property twoStepVerificationEnabled
    *
    * @description
-   * Whether the account has two-step verification ("Deux étapes"), from the user directory, `false`
+   * Whether the account has two-step verification ("Two-step"), from the user directory, `false`
    * until an event says otherwise; `null` when the actor may not see it (anyone but the owner and
    * the admins), so that the answer leaves it out. The repositories read it; the use cases set it
    * to `null` with `toMemberViewFor` for such an actor.
@@ -105,7 +105,7 @@ export interface MemberView {
    * Property lastActiveAt
    *
    * @description
-   * Start of the last five-minute window of activity of the membership ("Activité"), from
+   * Start of the last five-minute window of activity of the membership ("Activity"), from
    * `user.activity-recorded.v1`, `null` while none is recorded; `undefined` when the actor may not
    * see it (anyone but the owner and the admins), so that the answer leaves it out, since `null` is
    * an answer of its own. The repositories read it; `toMemberViewFor` hides it for such an actor.

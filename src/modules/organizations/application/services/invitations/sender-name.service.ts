@@ -22,7 +22,7 @@ const SENDER_NAME_MAX_LENGTH: number = 120;
  * create or join the organization once the directory knew their name and verified address, so the
  * address is the fallback of a profile event not applied yet, and a missing entry is a defect. The
  * first sender of a pending invitation may since have been deleted by identity-service: it shows
- * as « Ancien membre », as the invitation lists show it, so a resend still answers its invitation.
+ * as "Former member", as the invitation lists show it, so a resend still answers its invitation.
  *
  * @param {OrganizationsStore} store - The store of the transaction.
  * @param {string} userId - The sender.

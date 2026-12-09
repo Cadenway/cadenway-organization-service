@@ -55,7 +55,7 @@ export interface CreateOrganizationKeyedInput {
    * Property teamSize
    *
    * @description
-   * "Taille de l'équipe".
+   * "Team size".
    *
    * @type {string}
    * @readonly
@@ -66,7 +66,7 @@ export interface CreateOrganizationKeyedInput {
    * Property primaryUse
    *
    * @description
-   * "Usage principal".
+   * "Main use".
    *
    * @type {string}
    * @readonly

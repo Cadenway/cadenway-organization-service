@@ -31,7 +31,7 @@ describe('Slug', () => {
     expect(Slug.derive('Atelier Nord').value).toBe('atelier-nord');
     expect(Slug.derive('Coopérative Lumen').value).toBe('cooperative-lumen');
     expect(Slug.derive('  Studio   Pivot !! ').value).toBe('studio-pivot');
-    expect(Slug.derive('Été 2026 — Équipe').value).toBe('ete-2026-equipe');
+    expect(Slug.derive('Zürich 2026 — Ñandú').value).toBe('zurich-2026-nandu');
   });
 
   it('cuts a long name to 63 characters without ending on a dash', () => {

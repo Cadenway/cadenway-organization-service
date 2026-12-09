@@ -19,7 +19,7 @@ const DAY_MS: number = 86_400_000;
  * Class InvitationLink
  *
  * @description
- * The reusable invitation link of an organization ("Lien d'invitation",
+ * The reusable invitation link of an organization ("Invitation link",
  * `openapi/public/members.yaml`): it grants `member`, works for 1, 7 or 30 days after its creation
  * or its last regeneration, and may be kept to one address domain, compared without regard to
  * case, subdomains excluded. An organization has at most one; a creation or a regeneration gives a
@@ -125,7 +125,7 @@ export class InvitationLink {
    * Method regenerate
    *
    * @description
-   * The link that replaces this one on "Régénérer": the same role, domain and number of days,
+   * The link that replaces this one on "Regenerate": the same role, domain and number of days,
    * which start again from `now`.
    *
    * @param {string} actorUserId - The owner or admin who regenerates it.

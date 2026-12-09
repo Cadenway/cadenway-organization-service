@@ -5,7 +5,7 @@ import type { Role } from '../../value-objects/members/role.value-object.js';
  *
  * @description
  * The roles that take a seat and count in `memberCount`: owner, admins and members. Guests do not
- * ("Les invités ne consomment pas de siège.", "Plan Équipe · 18 membres" counts seat-holders).
+ * ("Guests do not take a seat.", "Team plan · 18 members" counts seat-holders).
  *
  * @type {readonly Role[]}
  */

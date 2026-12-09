@@ -4,7 +4,7 @@ import type { Role } from '../../../domain/value-objects/members/role.value-obje
  * Interface MyOrganizationView
  *
  * @description
- * An organization of the reader as the picker lists it ("{rôle} · {n} membres · plan {plan}",
+ * An organization of the reader as the picker lists it ("{role} · {n} members · {plan} plan",
  * `MyOrganization` of the contract).
  */
 export interface MyOrganizationView {

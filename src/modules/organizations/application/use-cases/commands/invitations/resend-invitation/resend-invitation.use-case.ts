@@ -30,7 +30,7 @@ import { userAction } from '../../../../services/audit/user-action.service.js';
  * The owner and the admins resend (`role-forbidden`); an unknown invitation, or one of another
  * organization, answers `invitation-not-found`; a revoked or answered one `invitation-revoked` or
  * `invitation-answered`. The email names the one who resends it as its sender; the pending list
- * keeps naming who invited first ("Invité par {nom}").
+ * keeps naming who invited first ("Invited by {name}").
  *
  * Once the invitation is found and pending, two limits apply in the order of the contract
  * (decision 1 of the P2b security follow-ups): a resend less than an hour after its last sending

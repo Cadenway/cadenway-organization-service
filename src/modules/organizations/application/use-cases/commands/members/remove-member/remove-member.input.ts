@@ -2,7 +2,7 @@
  * Interface RemoveMemberInput
  *
  * @description
- * The removal of a member of the organization of the request ("Retirer le membre").
+ * The removal of a member of the organization of the request ("Remove member").
  */
 export interface RemoveMemberInput {
   // #region Properties

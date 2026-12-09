@@ -2,7 +2,7 @@
  * Interface ResendInvitationInput
  *
  * @description
- * A resend of a pending invitation of the organization of the request ("Renvoyer").
+ * A resend of a pending invitation of the organization of the request ("Resend").
  */
 export interface ResendInvitationInput {
   // #region Properties

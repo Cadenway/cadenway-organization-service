@@ -1,7 +1,7 @@
 /**
  * One stored audit entry, as `AuditEntry` of `components/audit-log.yaml` answers it, with whether
  * each account it names is deleted, which the contract does not answer but the CSV shows as
- * « Ancien membre ». The category, the action and the types are open strings: a later release may
+ * "Former member". The category, the action and the types are open strings: a later release may
  * have recorded values this one does not know.
  */
 export interface AuditEntryView {

@@ -91,14 +91,14 @@ describe('Organization', () => {
 
   it('applies a merge patch: absent members unchanged, null clears, the version goes up', () => {
     const update: OrganizationUpdate = atelierNord().change({
-      description: 'Studio de conception de mobilier et d’aménagement.',
+      description: 'Furniture and interior design studio.',
       website: 'https://ateliernord.fr',
     });
 
     expect(update.changed).toEqual(['description', 'website']);
     expect(update.organization.snapshot).toMatchObject({
       name: 'Atelier Nord',
-      description: 'Studio de conception de mobilier et d’aménagement.',
+      description: 'Furniture and interior design studio.',
       website: 'https://ateliernord.fr',
       version: 2,
     });

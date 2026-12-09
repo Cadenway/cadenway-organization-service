@@ -18,7 +18,7 @@ import type { AssignableRole } from '../../value-objects/members/assignable-role
  * the invite dialog and the pending list of the mockup (`Organisation.dc.html`) and
  * `openapi/public/members.yaml`:
  *
- * - an invitation is valid 7 days from its last sending ("Elles expirent dans 7 jours.");
+ * - an invitation is valid 7 days from its last sending ("They expire in 7 days.");
  * - a resend sends the email again and starts the 7 days again, expired or not; a revoked or
  *   answered invitation is never sent again;
  * - its email goes out at most once an hour: a resend less than an hour after its last sending is
@@ -220,7 +220,7 @@ export class Invitation {
    * Method resend
    *
    * @description
-   * Sends a pending invitation again, expired or not ("Renvoyer"): its 7 days start again at `now`
+   * Sends a pending invitation again, expired or not ("Resend"): its 7 days start again at `now`
    * and its version goes up by one. The checks run in the order of the contract: pending first,
    * then one hour at least since its last sending, the invitation itself or the previous resend.
    *
@@ -250,7 +250,7 @@ export class Invitation {
    * Method revoke
    *
    * @description
-   * Revokes a pending invitation, expired or not ("Annuler"): its link stops working.
+   * Revokes a pending invitation, expired or not ("Cancel"): its link stops working.
    *
    * @param {Date} now - When it is revoked.
    * @returns {Invitation} The revoked invitation, or this one when it was revoked already.
@@ -268,7 +268,7 @@ export class Invitation {
    * Method accept
    *
    * @description
-   * Accepts the invitation ("Accepter").
+   * Accepts the invitation ("Accept").
    *
    * @param {Date} now - When it is accepted.
    * @returns {Invitation} The accepted invitation.
@@ -285,7 +285,7 @@ export class Invitation {
    * Method refuse
    *
    * @description
-   * Refuses the invitation ("Refuser"); the person who invited can send a new one.
+   * Refuses the invitation ("Decline"); the person who invited can send a new one.
    *
    * @param {Date} now - When it is refused.
    * @returns {Invitation} The refused invitation.

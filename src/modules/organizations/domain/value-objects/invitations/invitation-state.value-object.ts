@@ -47,7 +47,7 @@ export interface InvitationState {
    * Property role
    *
    * @description
-   * Role proposed ("Rôle proposé").
+   * Role proposed ("Proposed role").
    *
    * @type {AssignableRole}
    * @readonly
@@ -58,7 +58,7 @@ export interface InvitationState {
    * Property invitedByUserId
    *
    * @description
-   * The owner or the admin who invited ("Invité par {nom}").
+   * The owner or the admin who invited ("Invited by {name}").
    *
    * @type {string}
    * @readonly

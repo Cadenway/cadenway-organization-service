@@ -6,7 +6,7 @@ import type { Plan } from './plan.value-object.js';
  * Interface OrganizationState
  *
  * @description
- * A stored organization: its profile ("Profil de l'organisation", `Organisation.dc.html`), its
+ * A stored organization: its profile ("Organization profile", `Organisation.dc.html`), its
  * plan, the answers of the creation form and its owner.
  */
 export interface OrganizationState {
@@ -26,7 +26,7 @@ export interface OrganizationState {
    * Property name
    *
    * @description
-   * Name ("Nom"), trimmed, 1 to 120 characters.
+   * Name ("Name"), trimmed, 1 to 120 characters.
    *
    * @type {string}
    * @readonly
@@ -37,7 +37,7 @@ export interface OrganizationState {
    * Property slug
    *
    * @description
-   * Address ("Adresse"), unique across organizations.
+   * Address ("Address"), unique across organizations.
    *
    * @type {string}
    * @readonly
@@ -48,7 +48,7 @@ export interface OrganizationState {
    * Property description
    *
    * @description
-   * "Description (facultatif)", up to 280 characters, or `null`.
+   * "Description (optional)", up to 280 characters, or `null`.
    *
    * @type {string | null}
    * @readonly
@@ -59,7 +59,7 @@ export interface OrganizationState {
    * Property website
    *
    * @description
-   * "Site web", an absolute http or https URL, or `null`.
+   * "Website", an absolute http or https URL, or `null`.
    *
    * @type {string | null}
    * @readonly
@@ -73,7 +73,7 @@ export interface OrganizationState {
    * Property defaultLanguage
    *
    * @description
-   * "Langue par défaut".
+   * "Default language".
    *
    * @type {DefaultLanguage}
    * @readonly
@@ -95,7 +95,7 @@ export interface OrganizationState {
    * Property teamSize
    *
    * @description
-   * "Taille de l'équipe" of the creation form, a value of the contract enumeration.
+   * "Team size" of the creation form, a value of the contract enumeration.
    *
    * @type {string}
    * @readonly
@@ -106,7 +106,7 @@ export interface OrganizationState {
    * Property primaryUse
    *
    * @description
-   * "Usage principal" of the creation form, a value of the contract enumeration.
+   * "Main use" of the creation form, a value of the contract enumeration.
    *
    * @type {string}
    * @readonly

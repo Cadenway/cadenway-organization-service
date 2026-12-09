@@ -33,7 +33,7 @@ describe('member names within the verified organization', () => {
       `insert into directory_users (user_id, name, email)
        values ($1, 'Camille Martin', 'camille.martin@ateliernord.fr'),
               ($2, 'Nadia Garnier', 'nadia@cabinet-garnier.fr'),
-              ($3, 'Ancien membre', 'former@example.test'),
+              ($3, 'Hugo Dubois', 'former@example.test'),
               ($4, 'Inès Robert', 'ines@lumen.test'),
               ($5, null, 'missing@example.test')`,
       [camilleId, nadiaId, formerId, foreignId, missingNameId],

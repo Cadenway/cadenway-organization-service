@@ -115,7 +115,7 @@ describe('timeoutCancellationOf', () => {
   it('fails safe on a statement timeout reported in another language', () => {
     expect(
       timeoutCancellationOf(
-        wrapped('57014', "annulation de la requête à cause du délai d'expiration de l'instruction"),
+        wrapped('57014', 'storniere Anfrage wegen Zeitüberschreitung der Anweisung'),
       ),
     ).toBeNull();
   });

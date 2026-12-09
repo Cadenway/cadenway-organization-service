@@ -14,7 +14,7 @@ import {
 import { organizations } from '../organizations/organization.schema.js';
 
 /**
- * The audit log of each organization ("Journal d'audit", `components/audit-log.yaml`). A row is
+ * The audit log of each organization ("Audit log", `components/audit-log.yaml`). A row is
  * written once, in the transaction of the action it records, and never changed, except for the
  * names `user.deleted.v1` clears (`actor_name`, `target_label` of a member target and
  * `details.previousOwnerName`); so it has no `version` nor `updated_at`. The scheduled purge

@@ -27,6 +27,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ForgetDeletedAccounts } from '../src/modules/organizations/application/use-cases/commands/audit/forget-deleted-accounts/forget-deleted-accounts.use-case.js';
 import { PurgeExpiredAuditEntries } from '../src/modules/organizations/application/use-cases/commands/audit/purge-expired-audit-entries/purge-expired-audit-entries.use-case.js';
 import { DrizzleExpiredAuditEntries } from '../src/modules/organizations/infrastructure/persistence/drizzle/repositories/audit/expired-audit-entries.repository.js';
+import { FRENCH_AUDIT_CSV_CATALOG } from '../src/modules/organizations/presentation/http/mappers/audit/audit-csv-french-catalog.mapper.js';
 import { newId, ServiceStack } from './support/service-stack.js';
 
 // The audit log of an organization end to end, on real PostgreSQL and NATS: the actions of
@@ -92,8 +93,8 @@ describe('audit log', () => {
   const atelierSud: string = newId();
   const lumen: string = newId();
   const enterprise: string = newId();
-  const ouest: string = newId();
-  const equipe: string = newId();
+  const west: string = newId();
+  const teamPlan: string = newId();
   const memberIds: Map<string, string> = new Map<string, string>();
 
   /** Adds an organization owned by Camille, without going through the creation. */
@@ -184,8 +185,8 @@ describe('audit log', () => {
     return stack.consumer(`organization-service__${handler}`).delivered.consumer_seq;
   }
 
-  const gratuit: string = newId();
-  const indisponible: string = newId();
+  const freePlan: string = newId();
+  const offline: string = newId();
   const billingAnswers = new Map<string, Record<string, unknown>>();
   const billingCalls: string[] = [];
   // Billing's `getBillingEntitlementInternal`: the entitlement of the organization the signed token
@@ -193,16 +194,14 @@ describe('audit log', () => {
   const billing: Server = createServer((incoming, outgoing) => {
     const token = (incoming.headers.authorization ?? '').replace(/^Bearer /u, '');
     const claims = Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8');
-    const organizationId = [...billingAnswers.keys(), indisponible].find((id) =>
-      claims.includes(id),
-    );
+    const organizationId = [...billingAnswers.keys(), offline].find((id) => claims.includes(id));
     billingCalls.push(organizationId ?? 'unknown');
     const answer = organizationId === undefined ? undefined : billingAnswers.get(organizationId);
     outgoing.setHeader('Cache-Control', 'private, no-store');
     if (incoming.url !== '/internal/v1/billing/entitlement' || answer === undefined) {
       // Only Atelier Hors Ligne meets an unavailable Billing; the other organizations of the file
       // get an answer that confirms nothing, so the breaker of the client stays closed.
-      const unavailable = organizationId === indisponible;
+      const unavailable = organizationId === offline;
       outgoing.writeHead(unavailable ? 503 : 409, { 'Content-Type': 'application/problem+json' });
       outgoing.end(
         JSON.stringify(
@@ -232,10 +231,10 @@ describe('audit log', () => {
     await addOrganization(atelierSud, 'Atelier Sud', 'atelier-sud');
     await addOrganization(lumen, 'Coopérative Lumen', 'cooperative-lumen');
     await addOrganization(enterprise, 'Atelier Grand Compte', 'atelier-grand-compte');
-    await addOrganization(ouest, 'Atelier Ouest', 'atelier-ouest');
-    await addOrganization(equipe, 'Atelier Équipe', 'atelier-equipe');
-    await addOrganization(gratuit, 'Atelier Gratuit', 'atelier-gratuit');
-    await addOrganization(indisponible, 'Atelier Hors Ligne', 'atelier-hors-ligne');
+    await addOrganization(west, 'Atelier Ouest', 'atelier-ouest');
+    await addOrganization(teamPlan, 'Atelier Team', 'atelier-team');
+    await addOrganization(freePlan, 'Atelier Gratuit', 'atelier-gratuit');
+    await addOrganization(offline, 'Atelier Hors Ligne', 'atelier-hors-ligne');
     vi.stubEnv('AUDIT_LOG_BILLING_EVENTS_ENABLED', 'true');
     vi.stubEnv('AUDIT_LOG_QUOTA_V2_ENABLED', 'true');
     app = await stack.startApplication();
@@ -353,7 +352,7 @@ describe('audit log', () => {
       .patch('/internal/v1/organization')
       .set('Authorization', await stack.bearer(camille.id, atelierNord))
       .set('X-Forwarded-For', '192.0.2.14, 198.51.100.1')
-      .send({ description: 'Studio de design' });
+      .send({ description: 'Design studio' });
     expect(changed.status).toBe(200);
 
     expect((await entriesOf(atelierNord))[0]).toMatchObject({
@@ -723,7 +722,7 @@ describe('audit log', () => {
       }
     });
 
-    it('exports the CSV of the mockup with formula protection, its file name and no cache', async () => {
+    it('exports the English CSV by default with formula protection, its file name and no cache', async () => {
       const response = await request(app.getHttpServer())
         .get('/internal/v1/audit-log/export')
         .query({ category: 'organization,billing' })
@@ -737,27 +736,61 @@ describe('audit log', () => {
         `attachment; filename="atelier-sud-audit-log-${new Date().toISOString().slice(0, 10)}.csv"`,
       );
       const lines = response.text.replace(/^\uFEFF/u, '').split('\r\n');
-      expect(lines[0]).toBe('"Date";"Auteur";"Action";"Cible";"Adresse IP"');
+      expect(lines[0]).toBe('"Date";"Author";"Action";"Target";"IP address"');
       expect(lines.slice(1, 4)).toEqual([
         expect.stringMatching(
-          /^"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z";"Cadenway";"a envoyé une alerte de quota";"Stockage à 80 %";"—"$/u,
+          /^"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z";"Cadenway";"sent a quota alert";"Storage at 80%";"—"$/u,
         ),
         expect.stringMatching(
-          /;"'=SUM\(1\+1\)";"a modifié le profil de l’organisation";"Nom";"192\.0\.2\.14"$/u,
+          /;"'=SUM\(1\+1\)";"updated the organization profile";"Name";"192\.0\.2\.14"$/u,
         ),
-        expect.stringMatching(/;"Cadenway";"a changé de plan";"Équipe";"—"$/u),
+        expect.stringMatching(/;"Cadenway";"changed plan";"Team";"—"$/u),
       ]);
       expect(lines.slice(4)).toEqual(['']);
     });
 
+    it.each([
+      { language: 'en', french: false },
+      { language: 'en-GB', french: false },
+      { language: 'fr', french: true },
+      { language: 'fr-CA', french: true },
+    ])(
+      'exports the CSV in the language $language the gateway forwards',
+      async ({ language, french }: { language: string; french: boolean }) => {
+        const response = await request(app.getHttpServer())
+          .get('/internal/v1/audit-log/export')
+          .query({ category: 'billing', language })
+          .set('Authorization', await stack.bearer(camille.id, atelierSud));
+
+        expect(response.status).toBe(200);
+        const lines = response.text.replace(/^\uFEFF/u, '').split('\r\n');
+        const fr = FRENCH_AUDIT_CSV_CATALOG;
+        const expected: readonly string[] = french
+          ? [
+              fr.headers.map((header: string) => `"${header}"`).join(';'),
+              `;"Cadenway";"${fr.actions.quotaAlert}";"${fr.threshold(fr.metrics.storage ?? '', '80')}";"—"`,
+              `;"Cadenway";"${fr.actions.planChanged}";"${fr.plans.team ?? ''}";"—"`,
+            ]
+          : [
+              '"Date";"Author";"Action";"Target";"IP address"',
+              ';"Cadenway";"sent a quota alert";"Storage at 80%";"—"',
+              ';"Cadenway";"changed plan";"Team";"—"',
+            ];
+        expect(lines[0]).toBe(expected[0]);
+        expect(lines.slice(1, 3).map((line: string) => line.slice(line.indexOf(';')))).toEqual(
+          expected.slice(1),
+        );
+        expect(lines.slice(3)).toEqual(['']);
+      },
+    );
     it('refuses an export of more than 10,000 entries before any byte, and answers a narrower one', async () => {
       await stack.system(
         `insert into audit_entries (organization_id, occurred_at, category, action, actor_type, actor_id)
          select $1, now() - make_interval(secs => n), 'members', 'member.joined', 'user', $2
          from generate_series(1, 10001) as n`,
-        [ouest, camille.id],
+        [west, camille.id],
       );
-      const authorization = await stack.bearer(camille.id, ouest);
+      const authorization = await stack.bearer(camille.id, west);
 
       const refused = await request(app.getHttpServer())
         .get('/internal/v1/audit-log/export')
@@ -808,7 +841,7 @@ describe('audit log', () => {
       };
 
       try {
-        for (const organizationId of [ouest, lumen]) {
+        for (const organizationId of [west, lumen]) {
           const page = await plan(organizationId, '');
           expect(page).toContain('audit_entries_organization_occurred_index');
           expect(page).not.toContain('Seq Scan');
@@ -820,7 +853,7 @@ describe('audit log', () => {
           expect(byActor).not.toContain('"Node Type":"Sort"');
         }
         // No billing entry in Atelier Ouest: the category index finds none at once.
-        const byCategory = await plan(ouest, `and category = 'billing'`);
+        const byCategory = await plan(west, `and category = 'billing'`);
         expect(byCategory).toContain('audit_entries_organization_category_index');
         expect(byCategory).not.toContain('Seq Scan');
         expect(byCategory).not.toContain('"Node Type":"Sort"');
@@ -871,17 +904,17 @@ describe('audit log', () => {
       await apply(enterprise, 'enterprise');
       billingAnswers.set(enterprise, answer('team'));
       // Applied Team, Billing says Enterprise: vetoed.
-      await apply(equipe, 'team');
-      billingAnswers.set(equipe, answer('enterprise'));
+      await apply(teamPlan, 'team');
+      billingAnswers.set(teamPlan, answer('enterprise'));
       // No projection: the legacy Free baseline, 90 days, which Billing confirms.
-      billingAnswers.set(gratuit, answer('free'));
+      billingAnswers.set(freePlan, answer('free'));
       const enterpriseKept = await seed(enterprise, entry(120));
       const enterpriseOld = await seed(enterprise, entry(731));
-      const vetoedKept = await seed(equipe, entry(120));
-      const freeOld = await seed(gratuit, entry(91));
-      const freeKept = await seed(gratuit, entry(89));
+      const vetoedKept = await seed(teamPlan, entry(120));
+      const freeOld = await seed(freePlan, entry(91));
+      const freeKept = await seed(freePlan, entry(89));
       // No projection and Billing down: kept.
-      const downKept = await seed(indisponible, entry(91));
+      const downKept = await seed(offline, entry(91));
       const before = await projections();
       billingCalls.length = 0;
 
@@ -892,11 +925,11 @@ describe('audit log', () => {
       ).toEqual([enterpriseKept, vetoedKept, freeKept, downKept].toSorted());
       // An applied Enterprise is not even asked; the entry past 730 days goes without asking.
       expect(billingCalls).not.toContain(enterprise);
-      expect(billingCalls).toEqual(expect.arrayContaining([equipe, gratuit, indisponible]));
+      expect(billingCalls).toEqual(expect.arrayContaining([teamPlan, freePlan, offline]));
       // The purge writes nothing to the projection.
       expect(await projections()).toEqual(before);
       // The list answers the applied plan: Free without a projection.
-      expect(((await list(camille, gratuit)).body as AuditEntryPage).retentionDays).toBe(90);
+      expect(((await list(camille, freePlan)).body as AuditEntryPage).retentionDays).toBe(90);
       expect(((await list(camille, enterprise)).body as AuditEntryPage).retentionDays).toBe(730);
     });
 
@@ -947,7 +980,7 @@ describe('audit log', () => {
 
     it('reads an applied version above 2^31 exactly, so the window never fails on it', async () => {
       const renewed = newId();
-      await addOrganization(renewed, 'Atelier Renouvelé', 'atelier-renouvele');
+      await addOrganization(renewed, 'Atelier Renewed', 'atelier-renewed');
       // A version past the range of a 32-bit integer, which the projection's bigint holds.
       await apply(renewed, 'team', 3_000_000_001);
       billingAnswers.set(renewed, answer('team'));
@@ -1322,7 +1355,7 @@ describe('audit log', () => {
         first = request(app.getHttpServer())
           .patch('/internal/v1/organization')
           .set('Authorization', authorization)
-          .send({ description: 'Studio Sud, dernière version' })
+          .send({ description: 'Studio Sud, latest version' })
           .then((response) => response);
         await waiting(1);
         const second = await request(app.getHttpServer())
@@ -1350,7 +1383,7 @@ describe('audit log', () => {
             .get('/internal/v1/organization')
             .set('Authorization', await stack.bearer(camille.id, atelierSud))
         ).body,
-      ).toMatchObject({ description: 'Studio Sud, dernière version' });
+      ).toMatchObject({ description: 'Studio Sud, latest version' });
     });
 
     it('forgets an actor whatever the spelling of the account id in the token', async () => {
@@ -1475,7 +1508,7 @@ describe('audit log', () => {
         .query({ actorId: zoe.toUpperCase() })
         .set('Authorization', await stack.bearer(camille.id, atelierSud));
       expect(exported.text.split('\r\n')[1]).toMatch(
-        /;"Ancien membre";"a retiré Ancien membre";"Membre";"—"$/u,
+        /;"Former member";"removed Former member";"Member";"—"$/u,
       );
       expect(
         await stack.system('select actor_name from audit_entries where id = $1', [entry]),

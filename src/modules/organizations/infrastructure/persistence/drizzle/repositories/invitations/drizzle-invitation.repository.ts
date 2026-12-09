@@ -29,7 +29,7 @@ import { organizations } from '../../schemas/organizations/organization.schema.j
  *
  * @description
  * Name of the sender of an invitation, from the user directory; its address stands in for a name
- * not applied yet, and « Ancien membre » for an account identity-service deleted, whose pending
+ * not applied yet, and "Former member" for an account identity-service deleted, whose pending
  * invitations stay.
  *
  * @type {SQL<string>}

@@ -2,7 +2,7 @@
  * Interface InviterView
  *
  * @description
- * Who sent an invitation ("Invité par {nom}", `Inviter` of the contract).
+ * Who sent an invitation ("Invited by {name}", `Inviter` of the contract).
  */
 export interface InviterView {
   // #region Properties

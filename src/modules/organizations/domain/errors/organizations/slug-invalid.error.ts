@@ -4,7 +4,7 @@ import { DomainError } from './domain.error.js';
  * Class SlugInvalidError
  *
  * @description
- * An address ("Adresse") that is not 2 to 63 lowercase letters, digits and single dashes, such as
+ * An address ("Address") that is not 2 to 63 lowercase letters, digits and single dashes, such as
  * the one derived from a name made of punctuation (`organization.slug-invalid`).
  */
 export class SlugInvalidError extends DomainError {

@@ -2,7 +2,7 @@
  * Interface RegenerateInvitationLinkInput
  *
  * @description
- * The regeneration of the token of the invitation link ("Régénérer").
+ * The regeneration of the token of the invitation link ("Regenerate").
  */
 export interface RegenerateInvitationLinkInput {
   // #region Properties

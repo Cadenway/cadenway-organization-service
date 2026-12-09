@@ -4,7 +4,7 @@ import type { VersionCondition } from '../../../../models/versions/version-condi
  * Interface ScheduleOrganizationDeletionInput
  *
  * @description
- * The request of the owner to delete the organization of the token ("Supprimer l'organisation").
+ * The request of the owner to delete the organization of the token ("Delete the organization").
  * The headers are parsed at the boundary but judged by the use case, in the order of the contract:
  * after the owner authorization.
  */

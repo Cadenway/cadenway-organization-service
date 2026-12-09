@@ -11,8 +11,8 @@ export interface FreeAllowance {
 
 /**
  * The Free allowance of a committed Free snapshot: ten seats and 5,000,000,000 bytes
- * (`asyncapi/billing-service.yaml`, `subscription.changed.v1`: "Jusqu'à 10 membres", "5 Go de
- * stockage").
+ * (`asyncapi/billing-service.yaml`, `subscription.changed.v1`: "Up to 10 members", "5 GB of
+ * storage").
  */
 export const FREE_ALLOWANCE: FreeAllowance = {
   seatLimit: 10,

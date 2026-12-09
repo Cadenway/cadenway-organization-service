@@ -11,7 +11,7 @@ import type { Member } from '../member/member.aggregate.js';
  * Constant VALIDITY_MS
  *
  * @description
- * How long a transfer may be accepted: 7 days ("{name} doit l’accepter sous 7 jours.").
+ * How long a transfer may be accepted: 7 days ("{name} must accept it within 7 days.").
  *
  * @type {number}
  */
@@ -22,7 +22,7 @@ const VALIDITY_MS: number = 7 * 86_400_000;
  *
  * @description
  * A request of the owner that an admin or a member becomes the owner of the organization
- * ("Transférer la propriété", `openapi/public/organizations.yaml`): pending 7 days, until the
+ * ("Transfer ownership", `openapi/public/organizations.yaml`): pending 7 days, until the
  * proposed owner accepts or declines it, the owner cancels or replaces it, or the proposed owner
  * stops being an admin or a member. An expired transfer ends without an event; its expiry is read
  * from `expiresAt`, never from a job.

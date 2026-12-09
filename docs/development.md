@@ -23,7 +23,7 @@ The commands below are the documented workflow. Inspect the repository's actual 
 - The `MODULE.md` of the module you touch, and `src/app.module.ts` for the module list.
 - `@cadenway/contracts` (installed) and `../cadenway-api-contracts`: `openapi/internal/organization-service.yaml` and `asyncapi/organization-service.yaml`.
 - The [repositories document](https://claude.ai/artifact/BPinmYxoF3mbK8w9BMB43N), section "cadenway-organization-service", and the data model of the [integration guide](https://claude.ai/artifact/CpJHVCiFfF9j3KbHQ2S1Et).
-- The mockup screens this service serves: Organisations; Organisation › Général, Membres, Journal d’audit; the Share dialog.
+- The mockup screens this service serves: Organizations; Organization › General, Members, Audit log; the Share dialog.
 - `package.json` for versions and scripts once the repository is bootstrapped. Do not restate
   versions elsewhere: a copy goes stale.
 

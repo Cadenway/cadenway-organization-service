@@ -16,7 +16,7 @@ import type { DirectoryUserState } from '../../value-objects/directory/directory
  * - `user.signed-up.v1` sets the name and the unverified address; `user.email-verified.v1` and
  *   `user.email-changed.v1` set the verified address; `user.profile-updated.v1` sets the name;
  *   `user.two-step-verification-changed.v1` sets whether the account has two-step verification,
- *   for the column "Deux étapes" of the member list, `false` until it says otherwise
+ *   for the column "Two-step" of the member list, `false` until it says otherwise
  *   (`openapi/internal/organization-service.yaml`);
  * - `user.deleted.v1`, the last event of the account, forgets its name, its address and its
  *   two-step verification and keeps the entry as a former member: no later event of it applies,

@@ -2,8 +2,8 @@
  * Interface ReceivedOwnershipTransferView
  *
  * @description
- * A pending transfer proposed to the actor ("Camille Martin vous propose de devenir propriétaire
- * d’Atelier Nord", `ReceivedOwnershipTransfer`).
+ * A pending transfer proposed to the actor ("Camille Martin offers you to become the owner
+ * of Atelier Nord", `ReceivedOwnershipTransfer`).
  */
 export interface ReceivedOwnershipTransferView {
   // #region Properties

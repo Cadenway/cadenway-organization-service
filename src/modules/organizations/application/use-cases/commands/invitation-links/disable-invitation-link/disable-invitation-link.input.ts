@@ -2,7 +2,7 @@
  * Interface DisableInvitationLinkInput
  *
  * @description
- * The disabling of the invitation link (the switch "Lien d'invitation" turned off).
+ * The disabling of the invitation link (the switch "Invitation link" turned off).
  */
 export interface DisableInvitationLinkInput {
   // #region Properties

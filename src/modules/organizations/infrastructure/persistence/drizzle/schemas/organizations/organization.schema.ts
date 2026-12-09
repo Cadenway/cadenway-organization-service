@@ -29,7 +29,7 @@ import type { Plan } from '../../../../../domain/value-objects/organizations/pla
 const ORGANIZATION_ISOLATION: SQL = sql`id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on'`;
 
 /**
- * Table `organizations`: one row per organization, its profile ("Profil de l'organisation"), the
+ * Table `organizations`: one row per organization, its profile ("Organization profile"), the
  * answers of the creation form and its owner. `slug` is unique across organizations (decision 10
  * of P2b): the unique index decides concurrent creations. `name_key` is the search key of the name
  * (`searchKeyOf`), the sort key of the picker. `lifecycle`, `deletion_sequence` and `api_token_generation` follow its deletion

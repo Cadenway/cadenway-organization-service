@@ -2,7 +2,7 @@
  * Interface GetInvitationLinkInput
  *
  * @description
- * The reading of the invitation link by an owner or an admin ("Copier").
+ * The reading of the invitation link by an owner or an admin ("Copy").
  */
 export interface GetInvitationLinkInput {
   // #region Properties

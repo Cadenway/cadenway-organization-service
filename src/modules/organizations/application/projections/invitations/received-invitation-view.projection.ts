@@ -6,8 +6,8 @@ import type { InvitingOrganizationView } from './inviting-organization-view.proj
  * Interface ReceivedInvitationView
  *
  * @description
- * An invitation addressed to the reader ("Inès Robert vous invite comme Membre · expire le
- * 15 nov.", `ReceivedInvitation` of the contract).
+ * An invitation addressed to the reader ("Inès Robert invites you as Member · expires on
+ * 15 Nov", `ReceivedInvitation` of the contract).
  */
 export interface ReceivedInvitationView {
   // #region Properties
