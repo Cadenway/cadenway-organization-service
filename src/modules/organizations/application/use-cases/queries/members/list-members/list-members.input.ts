@@ -5,7 +5,7 @@ import type { PagePosition } from '../../../../models/pagination/page-position.m
  * Interface ListMembersInput
  *
  * @description
- * One page of the member list of the organization of the request ("Membres").
+ * One page of the member list of the organization of the request ("Members").
  */
 export interface ListMembersInput {
   // #region Properties
@@ -35,7 +35,7 @@ export interface ListMembersInput {
    * Property search
    *
    * @description
-   * Text to find in the name or the address ("Rechercher un membre"), or `null`.
+   * Text to find in the name or the address ("Search for a member"), or `null`.
    *
    * @type {string | null}
    * @readonly
@@ -46,7 +46,7 @@ export interface ListMembersInput {
    * Property roles
    *
    * @description
-   * Roles to keep (the tab "Administrateurs" is `owner` and `admin`), or `null` for every role.
+   * Roles to keep (the tab "Administrators" is `owner` and `admin`), or `null` for every role.
    *
    * @type {readonly Role[] | null}
    * @readonly

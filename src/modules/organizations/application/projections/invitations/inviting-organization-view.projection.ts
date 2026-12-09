@@ -44,7 +44,7 @@ export interface InvitingOrganizationView {
    * Property description
    *
    * @description
-   * Description ("Affichée sur la page d'invitation."), or `null`.
+   * Description ("Shown on the invitation page."), or `null`.
    *
    * @type {string | null}
    * @readonly

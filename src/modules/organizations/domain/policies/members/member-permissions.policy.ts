@@ -6,8 +6,8 @@ import type { Role } from '../../value-objects/members/role.value-object.js';
  *
  * @description
  * The roles that update the organization, invite, see the pending invitations, change roles and
- * remove members: the owner and the admins (decision 1 of P2b; "Administrateur — gère membres et
- * réglages").
+ * remove members: the owner and the admins (decision 1 of P2b; "Administrator — manages members and
+ * settings").
  *
  * @type {readonly Role[]}
  */
@@ -17,8 +17,8 @@ const MANAGING_ROLES: readonly Role[] = ['owner', 'admin'];
  * Constant MEMBER_LIST_ROLES
  *
  * @description
- * The roles that read the member list: everyone but the guests (decision 1 of P2b; "Invité — accès
- * à des listes précises").
+ * The roles that read the member list: everyone but the guests (decision 1 of P2b; "Guest — access
+ * to specific lists").
  *
  * @type {readonly Role[]}
  */
@@ -45,7 +45,7 @@ export function assertManagesOrganization(role: Role): void {
  * Function seesTwoStepVerification
  *
  * @description
- * Whether a role sees which members have two-step verification, the column "Deux étapes" of the
+ * Whether a role sees which members have two-step verification, the column "Two-step" of the
  * member list: the owner and the admins only; a member does not, a guest reads no member at all
  * (`openapi/public/members.yaml`, "Two-step column"). Decided from the role of the actor in this
  * module's members, never from the token.
@@ -61,7 +61,7 @@ export function seesTwoStepVerification(role: Role): boolean {
  * Function seesMemberActivity
  *
  * @description
- * Whether a role sees the last activity of the members, the column "Activité" of the member list:
+ * Whether a role sees the last activity of the members, the column "Activity" of the member list:
  * the owner and the admins only, as the two-step column (`openapi/public/members.yaml`, "Last
  * activity"). Decided from the role of the actor in this module's members, never from the token.
  *

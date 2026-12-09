@@ -2,7 +2,7 @@
  * Interface CreateOrganizationInput
  *
  * @description
- * The creation form ("Créer une organisation") and its creator (`OrganizationCreation` of the
+ * The creation form ("Create an organization") and its creator (`OrganizationCreation` of the
  * contract).
  */
 export interface CreateOrganizationInput {
@@ -44,7 +44,7 @@ export interface CreateOrganizationInput {
    * Property teamSize
    *
    * @description
-   * "Taille de l'équipe".
+   * "Team size".
    *
    * @type {string}
    * @readonly
@@ -55,7 +55,7 @@ export interface CreateOrganizationInput {
    * Property primaryUse
    *
    * @description
-   * "Usage principal".
+   * "Main use".
    *
    * @type {string}
    * @readonly
@@ -66,7 +66,7 @@ export interface CreateOrganizationInput {
    * Property inviteEmails
    *
    * @description
-   * Addresses to invite as `member` ("Inviter des collègues"), possibly repeated.
+   * Addresses to invite as `member` ("Invite colleagues"), possibly repeated.
    *
    * @type {readonly string[]}
    * @readonly

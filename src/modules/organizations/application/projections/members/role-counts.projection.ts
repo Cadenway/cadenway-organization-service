@@ -3,7 +3,7 @@
  *
  * @description
  * Members of an organization by role, whatever the filters of the list: the counts of the role tabs
- * and of the summary ("{n} membres et {n} invités").
+ * and of the summary ("{n} members and {n} guests").
  */
 export interface RoleCounts {
   // #region Properties

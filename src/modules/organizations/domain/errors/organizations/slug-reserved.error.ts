@@ -4,7 +4,7 @@ import { DomainError } from './domain.error.js';
  * Class SlugReservedError
  *
  * @description
- * An address ("Adresse") that the web application keeps as the first path segment of its own
+ * An address ("Address") that the web application keeps as the first path segment of its own
  * pages, given or derived from the name (`organization.slug-reserved`, `Slug` of
  * `openapi/public/organizations.yaml`).
  */

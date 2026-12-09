@@ -18,7 +18,7 @@ import { INITIAL_PLAN } from '../../value-objects/organizations/plan.value-objec
  * Class Organization
  *
  * @description
- * An organization and its profile. Rules, from the creation form and the settings "Général" of the
+ * An organization and its profile. Rules, from the creation form and the settings "General" of the
  * mockup (`Organisations.dc.html`, `Organisation.dc.html`), `openapi/public/organizations.yaml` and
  * the decisions of P2b:
  *
@@ -48,7 +48,7 @@ export class Organization {
    * Property DESCRIPTION_MAX_LENGTH
    *
    * @description
-   * Longest description, in characters ("280 caractères").
+   * Longest description, in characters ("280 characters").
    *
    * @type {number}
    * @readonly
@@ -189,8 +189,8 @@ export class Organization {
    * Method assertDeletionConfirmed
    *
    * @description
-   * Checks the name the owner typed to confirm the deletion ("Saisissez « Atelier Nord » pour
-   * confirmer", `components/organization-deletion.yaml`): without its surrounding white space, it
+   * Checks the name the owner typed to confirm the deletion ("Type 'Atelier Nord' to
+   * confirm", `components/organization-deletion.yaml`): without its surrounding white space, it
    * is exactly the current name, case and accents included.
    *
    * @param {string} confirmationName - What the owner typed.

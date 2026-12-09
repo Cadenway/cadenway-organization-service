@@ -208,7 +208,7 @@ export class AuditLogController {
       .setHeader('Content-Type', 'text/csv; charset=utf-8')
       .setHeader('Content-Disposition', toAuditCsvDisposition(output.slug, output.exportedAt))
       .setHeader('Cache-Control', 'private, no-store');
-    await pipeline(toAuditCsvStream(output.entries), response);
+    await pipeline(toAuditCsvStream(output.entries, null), response);
   }
   // #endregion
 }

@@ -9,8 +9,8 @@ import type { Refusal } from '../../../../application/models/refusals/refusal.mo
  *
  * @description
  * The status, code and details a refusal answers, as `openapi/internal/organization-service.yaml`
- * declares them. The titles stay the English reason phrases of the statuses: the gateway answers
- * the French titles of the public specs.
+ * declares them. The titles stay the English reason phrases of the statuses, as that contract
+ * gives them: the gateway answers the English titles of the public specs.
  */
 interface ProblemShape {
   // #region Properties

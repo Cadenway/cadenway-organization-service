@@ -2,7 +2,7 @@ import type { AuditCategory } from './audit-category.value-object.js';
 
 /**
  * What an audit entry records, `<entity>.<fact>`, as `AuditAction` of `components/audit-log.yaml`
- * lists it ("Journal d'audit"). The invitation link and the transfer of ownership actions are
+ * lists it ("Audit log"). The invitation link and the transfer of ownership actions are
  * listed so that the later phases that bring them only record them.
  */
 export type AuditAction =

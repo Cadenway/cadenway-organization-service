@@ -4,7 +4,7 @@ import type { AssignableRole } from '../../../../../domain/value-objects/members
  * Interface InviteMembersInput
  *
  * @description
- * A batch of invitations to the organization of the request ("Inviter des membres").
+ * A batch of invitations to the organization of the request ("Invite members").
  */
 export interface InviteMembersInput {
   // #region Properties
@@ -34,7 +34,7 @@ export interface InviteMembersInput {
    * Property emails
    *
    * @description
-   * Addresses to invite ("Adresses e-mail"), possibly repeated.
+   * Addresses to invite ("Email addresses"), possibly repeated.
    *
    * @type {readonly string[]}
    * @readonly
@@ -45,7 +45,7 @@ export interface InviteMembersInput {
    * Property role
    *
    * @description
-   * Role of every address of the batch ("Rôle").
+   * Role of every address of the batch ("Role").
    *
    * @type {AssignableRole}
    * @readonly

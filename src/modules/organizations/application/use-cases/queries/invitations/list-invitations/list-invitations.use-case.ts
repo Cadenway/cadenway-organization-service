@@ -13,7 +13,7 @@ import type { ListInvitationsOutput } from './list-invitations.output.js';
  *
  * @description
  * Lists the pending invitations of the organization of the request
- * (`GET /internal/v1/invitations`), the expired ones included ("Expirée le {date}"), the most
+ * (`GET /internal/v1/invitations`), the expired ones included ("Expired on {date}"), the most
  * recently sent first, in a read-only tenant transaction. Pending invitations are visible to the
  * owner and the admins only (`role-forbidden`, decision 1 of P2b).
  */

@@ -16,7 +16,7 @@ const UNSAFE_CHARACTERS: RegExp = /[\s\p{Cc}"'<>`\\^{|}]/u;
  * Class Website
  *
  * @description
- * The website of an organization ("Site web"): an absolute `https` or `http` URL of at most 2048
+ * The website of an organization ("Website"): an absolute `https` or `http` URL of at most 2048
  * characters (`OrganizationPatch.website` of `openapi/public/organizations.yaml`), without
  * credentials (`https://ateliernord.fr@other.example` would show one host and lead to another).
  * The value is kept as typed, trimmed, so the settings show it back unchanged.

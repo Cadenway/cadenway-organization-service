@@ -108,7 +108,7 @@ export class Member {
    * Method owner
    *
    * @description
-   * The membership of the creator of an organization, its owner ("Vous en serez propriétaire."),
+   * The membership of the creator of an organization, its owner ("You will be its owner."),
    * at version 1 and without invitation.
    *
    * @param {string} organizationId - The new organization.
@@ -188,7 +188,7 @@ export class Member {
    * Method changeRole
    *
    * @description
-   * Gives the member another role, at once and without a seat check ("Rôle modifié").
+   * Gives the member another role, at once and without a seat check ("Role changed").
    *
    * @param {AssignableRole} role - The new role, never `owner`.
    * @returns {Member} The member after the change, or this one when the role is the same.
@@ -207,7 +207,7 @@ export class Member {
    * Method remove
    *
    * @description
-   * Removes the member from the organization ("Retirer le membre"), its last change.
+   * Removes the member from the organization ("Remove member"), its last change.
    *
    * @param {Date} now - When it is removed.
    * @returns {Member} The removed membership.
@@ -246,7 +246,7 @@ export class Member {
    *
    * @description
    * The membership of the previous owner once a transfer of ownership is accepted: it becomes an
-   * admin ("Vous deviendrez Administratrice."), its version moves by one.
+   * admin ("You will become an administrator."), its version moves by one.
    *
    * @returns {Member} The membership after the change.
    * @throws {MemberRemovedError} For a removed membership.

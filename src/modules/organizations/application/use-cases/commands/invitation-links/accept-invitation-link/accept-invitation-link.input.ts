@@ -2,7 +2,7 @@
  * Interface AcceptInvitationLinkInput
  *
  * @description
- * A join with the invitation link of an organization ("Rejoindre").
+ * A join with the invitation link of an organization ("Join").
  */
 export interface AcceptInvitationLinkInput {
   // #region Properties

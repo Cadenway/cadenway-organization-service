@@ -2,7 +2,7 @@
  * Interface GetCurrentOrganizationInput
  *
  * @description
- * Who reads the organization of the request ("Profil de l'organisation").
+ * Who reads the organization of the request ("Organization profile").
  */
 export interface GetCurrentOrganizationInput {
   // #region Properties

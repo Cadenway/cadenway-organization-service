@@ -4,7 +4,7 @@ import type { VersionCondition } from '../../../../models/versions/version-condi
  * Interface RequestOwnershipTransferInput
  *
  * @description
- * The request of the owner that a member becomes the owner ("Transférer la propriété"). The
+ * The request of the owner that a member becomes the owner ("Transfer ownership"). The
  * headers are parsed at the boundary but judged by the use case, in the order of the contract:
  * after the owner authorization.
  */

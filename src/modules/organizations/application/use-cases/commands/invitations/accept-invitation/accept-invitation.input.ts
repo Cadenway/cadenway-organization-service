@@ -2,7 +2,7 @@
  * Interface AcceptInvitationInput
  *
  * @description
- * The acceptance of an invitation by the invitee ("Accepter").
+ * The acceptance of an invitation by the invitee ("Accept").
  */
 export interface AcceptInvitationInput {
   // #region Properties

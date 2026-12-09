@@ -9,7 +9,7 @@ import type { ProjectProfileUpdateInput } from './project-profile-update.input.j
  * @description
  * Applies `user.profile-updated.v1` to the user directory, as `ProjectUserSignUp` applies the
  * sign-up: locked entry, applied by version, idempotent. The member list shows the new name at once
- * ("Vos collègues verront les changements tout de suite.").
+ * ("Your colleagues will see the changes right away.").
  */
 export class ProjectProfileUpdate {
   // #region Properties

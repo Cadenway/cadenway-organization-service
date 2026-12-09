@@ -10,8 +10,7 @@ import type { ProjectTwoStepVerificationChangeInput } from './project-two-step-v
  * Applies `user.two-step-verification-changed.v1` to the user directory, as `ProjectProfileUpdate`
  * applies a profile: in the system transaction of the deduplicator, on the locked entry of the
  * account (created empty when no event of it was applied yet), by version, so a redelivery or an
- * older event changes nothing. The member list answers it to the owner and the admins ("Deux
- * étapes").
+ * older event changes nothing. The member list answers it to the owner and the admins ("Two-step").
  */
 export class ProjectTwoStepVerificationChange {
   // #region Properties

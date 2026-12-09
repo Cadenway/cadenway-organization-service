@@ -2,7 +2,7 @@
  * Type DefaultLanguage
  *
  * @description
- * Default language of an organization ("Langue par défaut", `Organisation.dc.html`), a BCP 47 tag:
+ * Default language of an organization ("Default language", `Organisation.dc.html`), a BCP 47 tag:
  * `fr` (Français), `en` (English) or `de` (Deutsch). The invitation emails are written in it.
  *
  * @type {'fr' | 'en' | 'de'}

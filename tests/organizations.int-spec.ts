@@ -557,7 +557,7 @@ describe('organizations, members and invitations', () => {
         atelierNordId,
         {
           description:
-            'Studio de conception de mobilier et d’aménagement, 18 personnes entre Lille et Lyon.',
+            'Furniture and interior design studio, with 18 people between Lille and Lyon.',
           website: 'https://ateliernord.fr',
         },
         { 'If-Match': '"1"' },
@@ -676,7 +676,7 @@ describe('organizations, members and invitations', () => {
               name: 'Atelier Nord',
               slug: 'atelier-nord',
               description:
-                'Studio de conception de mobilier et d’aménagement, 18 personnes entre Lille et Lyon.',
+                'Furniture and interior design studio, with 18 people between Lille and Lyon.',
               memberCount: 1,
             },
             role: 'member',

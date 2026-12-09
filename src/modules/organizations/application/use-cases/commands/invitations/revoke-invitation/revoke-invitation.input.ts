@@ -2,7 +2,7 @@
  * Interface RevokeInvitationInput
  *
  * @description
- * The revocation of an invitation of the organization of the request ("Annuler").
+ * The revocation of an invitation of the organization of the request ("Cancel").
  */
 export interface RevokeInvitationInput {
   // #region Properties

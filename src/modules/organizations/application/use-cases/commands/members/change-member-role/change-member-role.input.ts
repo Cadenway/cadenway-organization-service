@@ -5,7 +5,7 @@ import type { VersionCondition } from '../../../../models/versions/version-condi
  * Interface ChangeMemberRoleInput
  *
  * @description
- * A change of role of a member of the organization of the request (the role select of "Membres").
+ * A change of role of a member of the organization of the request (the role select of "Members").
  */
 export interface ChangeMemberRoleInput {
   // #region Properties

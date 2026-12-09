@@ -8,8 +8,8 @@ import type { Member } from '../member/member.aggregate.js';
  * Constant GRACE_MS
  *
  * @description
- * How long the owner may cancel a deletion: 30 days ("Restauration possible pendant 30 jours, puis
- * suppression définitive.", `openapi/public/organizations.yaml`).
+ * How long the owner may cancel a deletion: 30 days ("Restoration possible for 30 days, then
+ * permanent deletion.", `openapi/public/organizations.yaml`).
  *
  * @type {number}
  */
@@ -19,7 +19,7 @@ const GRACE_MS: number = 30 * 86_400_000;
  * Class OrganizationDeletion
  *
  * @description
- * The deletion of an organization its owner scheduled ("Supprimer l'organisation",
+ * The deletion of an organization its owner scheduled ("Delete the organization",
  * `openapi/public/organizations.yaml`, "Deletion of an organization"): pending 30 days, during
  * which the owner alone may cancel it, then carried out at `deleteAt`, when nothing can stop it
  * any more. A cancellation and the final deletion serialize on the stored row: whichever commits

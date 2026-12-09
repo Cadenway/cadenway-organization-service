@@ -4,7 +4,7 @@ import type { PagePosition } from '../../../../models/pagination/page-position.m
  * Interface ListMyOrganizationsInput
  *
  * @description
- * One page of the organizations of the actor ("Vos organisations" of the picker).
+ * One page of the organizations of the actor ("Your organizations" of the picker).
  */
 export interface ListMyOrganizationsInput {
   // #region Properties

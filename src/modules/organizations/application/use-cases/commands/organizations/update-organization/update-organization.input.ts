@@ -5,7 +5,7 @@ import type { VersionCondition } from '../../../../models/versions/version-condi
  * Interface UpdateOrganizationInput
  *
  * @description
- * A JSON Merge Patch of the organization of the request ("Enregistrer" in "Général").
+ * A JSON Merge Patch of the organization of the request ("Save" in "General").
  */
 export interface UpdateOrganizationInput {
   // #region Properties

@@ -83,7 +83,7 @@ describe('RemoveDeletedUser', () => {
     ]);
   });
 
-  it('keeps the pending invitations the account sent, from « Ancien membre »', async () => {
+  it('keeps the pending invitations the account sent, from "Former member"', async () => {
     await remove.execute({ userId: INES.id, version: 7 });
 
     const listed: ListInvitationsOutput = await new ListInvitations(
@@ -100,7 +100,7 @@ describe('RemoveDeletedUser', () => {
     );
     expect(invitation).toMatchObject({
       status: 'pending',
-      invitedBy: { userId: INES.id, name: 'Ancien membre' },
+      invitedBy: { userId: INES.id, name: 'Former member' },
     });
   });
 
@@ -119,7 +119,7 @@ describe('RemoveDeletedUser', () => {
 
     expect(resent).toMatchObject({
       version: 2,
-      invitedBy: { userId: INES.id, name: 'Ancien membre' },
+      invitedBy: { userId: INES.id, name: 'Former member' },
     });
     expect(scenario.store.eventsNamed('invitation.issued.v1')).toEqual([
       {

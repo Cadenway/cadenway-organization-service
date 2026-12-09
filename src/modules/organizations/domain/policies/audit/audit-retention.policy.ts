@@ -5,8 +5,8 @@
 export const STANDARD_AUDIT_RETENTION_DAYS: number = 90;
 
 /**
- * How many days the log keeps an entry on the plan `enterprise`: "Journal d’audit sur 2 ans"
- * (mockup, Facturation; `retentionDays` of `AuditEntryPage`).
+ * How many days the log keeps an entry on the plan `enterprise`: "Audit log for 2 years"
+ * (mockup, Billing; `retentionDays` of `AuditEntryPage`).
  */
 export const ENTERPRISE_AUDIT_RETENTION_DAYS: number = 730;
 

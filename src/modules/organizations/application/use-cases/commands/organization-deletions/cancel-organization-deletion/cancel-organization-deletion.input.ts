@@ -2,7 +2,7 @@
  * Interface CancelOrganizationDeletionInput
  *
  * @description
- * The cancellation by the owner of a pending deletion ("Annuler la suppression"), from outside the
+ * The cancellation by the owner of a pending deletion ("Cancel deletion"), from outside the
  * organization.
  */
 export interface CancelOrganizationDeletionInput {

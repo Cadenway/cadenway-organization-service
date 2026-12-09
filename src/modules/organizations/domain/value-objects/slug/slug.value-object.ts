@@ -50,7 +50,7 @@ const RESERVED_SLUGS: ReadonlySet<string> = new Set<string>([
  * Class Slug
  *
  * @description
- * The address of an organization ("Adresse", `app.cadenway.example/<slug>`), unique across
+ * The address of an organization ("Address", `app.cadenway.example/<slug>`), unique across
  * organizations (decision 10 of P2b). Derived from the name at creation as the creation form of
  * the mockup does (`Organisations.dc.html`), then editable in the settings.
  */

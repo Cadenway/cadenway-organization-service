@@ -4,7 +4,7 @@ import type { PagePosition } from '../../../../models/pagination/page-position.m
  * Interface ListReceivedInvitationsInput
  *
  * @description
- * One page of the invitations addressed to the actor ("Invitation en attente" of the picker).
+ * One page of the invitations addressed to the actor ("Pending invitation" of the picker).
  */
 export interface ListReceivedInvitationsInput {
   // #region Properties

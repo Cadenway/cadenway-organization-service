@@ -15,7 +15,7 @@ P2c-2:
   of them in any 24 hours;
 - the user directory: the name, the address and its verification, and whether two-step
   verification is on, of every account of identity-service, projected from its events, to show the
-  members ("Deux étapes" for the owner and the admins) and match the invitations; a deleted account
+  members ("Two-step" for the owner and the admins) and match the invitations; a deleted account
   loses its memberships and stays in the directory as a former member, without name, address or
   two-step verification;
 - the audit log ("Journal d'audit"): the entries of the actions of this service, recorded in the
@@ -504,7 +504,7 @@ The gateway asks Storage to prepare a pending upload before publication. A commi
 returns the current profile ETag without reactivating the reservation's earlier asset.
 
 Every route also answers the 401 and 403 of the internal token guard. The titles are the English
-reason phrases; the gateway answers the French titles of the public specs. A 429 carries
+reason phrases the internal contract gives; the gateway answers the English titles of the public specs. A 429 carries
 `Retry-After`, the seconds until `details.resendAvailableAt` or `details.nextAvailableAt`, rounded
 up and 1 at least. The gateway relays the two 429 codes only once it lists them: it must ship them
 in the same deployment as this module or before, otherwise they reach the browser as 503.
@@ -1004,7 +1004,7 @@ instants canonical): sent with other filters it answers `400 request.invalid`. I
 stored instant with its microseconds, so entries of one millisecond never skip or repeat across
 pages. `occurredAt` answers the stored instant to the microsecond, without the trailing zeros of
 its fraction (`2026-11-07T18:03:00Z`). The names of an account the directory holds as deleted are
-hidden in the list and the export as soon as the directory forgets it (`null`, « Ancien membre »),
+hidden in the list and the export as soon as the directory forgets it (`null`, "Former member"),
 before the erasure job clears the stored ones: a primary key probe of
 the directory per name. Only the entries that retention keeps are listed, even before the purge deletes
 the older ones. An `actorId` with a NUL character, which PostgreSQL `text` cannot hold, answers
@@ -1017,13 +1017,17 @@ same order and snapshot, 10,001 at most: more than 10,000 answer
 encoded row by row as the response drains (`toAuditCsvStream` piped into it with its
 backpressure), and the handler writes the body itself, so neither the kit's `EtagInterceptor` nor
 Express adds an `ETag`: `text/csv; charset=utf-8`, a UTF-8 byte order mark,
-semicolons, every field quoted with embedded quotes doubled, CRLF line ends, the header row of the
-mockup ("Date", "Auteur", "Action", "Cible", "Adresse IP") even without entries. "Date" is the recorded
-UTC instant with `Z`, its fractional seconds included, as `occurredAt` answers it; "Auteur" the recorded name, "Cadenway" for the system, « Ancien
-membre » once the account is deleted; "Action" and "Cible" the French labels of
-`presentation/http/mappers/audit/audit-csv.mapper.ts` ("a changé le rôle de Inès Robert",
-"Membre → Administrateur"), an unknown later action showing its code; "Adresse IP" the address or
-"—". A field starting with `=`, `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`
+semicolons, every field quoted with embedded quotes doubled, CRLF line ends, the header row ("Date", "Author", "Action", "Target", "IP address") even without entries.
+The headers and the labels of the actions and targets are in the language of the person who
+exports: English by default (`audit-csv-catalog.mapper.ts`), French from
+`audit-csv-french-catalog.mapper.ts`, the only file of the service that holds French, when the
+BCP 47 tag, compared without regard to case, is `fr` or starts with `fr-` (`auditCsvCatalogFor`).
+"Date" is the recorded UTC instant with `Z`, its fractional seconds included, as `occurredAt`
+answers it; "Author" the recorded name, "Cadenway" for the system, "Former member" (or its French
+label) once the account is deleted; "Action" and "Target" the labels
+of the catalog ("changed the role of Inès Robert", "Member → Administrator"), an unknown later
+action showing its code; "IP address" the address or "—". Recorded names and addresses stay as
+recorded. A field starting with `=`, `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`
 (`escape_formulas` of `csv-stringify`). `Content-Disposition` is
 `attachment; filename="<slug>-audit-log-<YYYY-MM-DD>.csv"`, the UTC day of the export, the slug
 reduced to `[a-z0-9-]`. Both routes, refusals included, answer `Cache-Control: private, no-store`
@@ -1233,7 +1237,7 @@ Ops protects the stream between the Organization exporter and the Task importer.
   notification-service and are not read.
 - `user.two-step-verification-changed.v1` sets `two_step_verification_enabled` from its `enabled`,
   by version, whatever its `change` (a value this service does not know included, as the contract
-  asks), for the column "Deux étapes"; an account no such event reached is `false`. **Data
+  asks), for the column "Two-step"; an account no such event reached is `false`. **Data
   minimisation**: the handler reads `userId`, `version` and `enabled` only. The device and the IP
   address (`client`), the address and the name (`recipient`), the language, the time zone, the
   methods, the backup codes left and the security key are for the email of notification-service:
@@ -1619,8 +1623,8 @@ retry. Storage uses the authoritative abandonment fact to reclaim the associated
 - A deleted account (`user.deleted.v1`) keeps its entry without name, search key nor address
   (checked by a constraint), is never synchronized again, has no verified address and so answers
   no invitation, and has no active membership: its removal and the forgetting commit together.
-  Wherever it still appears, its name is « Ancien membre » (the mockup: "attribués à « Ancien
-  membre »"): today the sender of a pending invitation (`invitedBy.name`), in the pending list and
+  Wherever it still appears, its name is "Former member" (`FORMER_MEMBER_NAME`, the wording of`
+`user.deleted.v1`): today the sender of a pending invitation (`invitedBy.name`), in the pending list and
   in the invitations received.
 - The pending invitations a deleted account sent stay pending, with their sender: the contract
   withdraws none, they belong to their organization, and an owner or an admin still revokes or
@@ -2120,7 +2124,7 @@ effort.
   - `user.deleted.v1` updates no audit entry: an update of every entry of the account across
     organizations is unbounded and would roll the deletion back on a timeout; the names are hidden
     at read time from the commit and cleared by the bounded erasure job, which has its own queue;
-  - the CSV shows « Ancien membre » for an account the directory holds as deleted only, and "—" for
+  - the CSV shows the former member label for an account the directory holds as deleted only, and "—" for
     a name never known;
   - the Billing facts are cut at the start of the log recorded by its migration, rather than by the
     deliver policy of the consumers (the kit offers `all` and `new` only), so a consumer created
@@ -2135,8 +2139,8 @@ effort.
     fractional seconds of the recorded instant;
   - the CSV carries a UTF-8 byte order mark, as the export of the mockup does, so that a
     spreadsheet reads the accents; the contract names UTF-8 without saying either way;
-  - the roles of the CSV are the labels of the web application ("Administrateur"): the mockup's
-    "Administratrice" agrees with a person the service does not know the gender of;
+  - the roles of the French CSV are the labels of the web application (the masculine form in the
+    French catalog), which does not agree with a person the service does not know the gender of;
   - the export reads its entries (10,000 at most) in one snapshot before any byte, then streams their
     encoding with the backpressure of the response, rather than streaming from the database, so no
     pooled connection waits on the download of a client;
@@ -2240,12 +2244,12 @@ effort.
   - `user.email-changed.v1` updates the address of the directory, verified, by the version of the
     account, like the other directory events;
   - `user.deleted.v1` removes every membership of the account, each with `member.removed.v1` from
-    the system, and keeps the account as a former member shown as « Ancien membre »;
+    the system, and keeps the account as a former member shown as "Former member";
   - its pending invitations are kept, not revoked (see Invariants): `user.deleted.v1` and
     `openapi/internal/organization-service.yaml` list what this service does on a deletion, and
     withdrawing invitations is not part of it; a revocation emits nothing, so the organization
     would see them disappear without a trace; the open question of the contracts was what
-    `inviter.name` shows, answered « Ancien membre »;
+    `inviter.name` shows, answered "Former member";
   - a deleted account is forgotten by the directory only: a removed membership keeps the id of the
     invitation it accepted, and that invitation keeps the address it was sent to, the record of the
     organization; the contract promises the forgetting of the directory, not of the invitations;

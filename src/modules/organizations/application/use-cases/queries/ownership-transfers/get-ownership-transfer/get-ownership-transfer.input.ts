@@ -2,7 +2,7 @@
  * Interface GetOwnershipTransferInput
  *
  * @description
- * The reading of the transfer of the organization by its owner ("Zone sensible").
+ * The reading of the transfer of the organization by its owner ("Danger zone").
  */
 export interface GetOwnershipTransferInput {
   // #region Properties

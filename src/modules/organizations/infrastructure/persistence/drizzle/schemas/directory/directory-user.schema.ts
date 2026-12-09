@@ -18,7 +18,7 @@ import {
  * module without a `uuidv7()` id and without a `version`, since each part carries the version of
  * the account that set it (`name_version`, `email_version`, `two_step_verification_version`).
  * `name_key` is the search key of the name. `two_step_verification_enabled` is the one value kept
- * from the two-step event, for the column "Deux étapes". `deleted` marks a former member, whose
+ * from the two-step event, for the column "Two-step". `deleted` marks a former member, whose
  * name, search key and address are forgotten (checked by a constraint). An account belongs to no
  * organization: no `organization_id`, no policy; every query names its account or its address.
  */

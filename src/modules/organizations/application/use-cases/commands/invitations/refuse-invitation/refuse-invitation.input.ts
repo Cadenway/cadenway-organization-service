@@ -2,7 +2,7 @@
  * Interface RefuseInvitationInput
  *
  * @description
- * The refusal of an invitation by the invitee ("Refuser").
+ * The refusal of an invitation by the invitee ("Decline").
  */
 export interface RefuseInvitationInput {
   // #region Properties

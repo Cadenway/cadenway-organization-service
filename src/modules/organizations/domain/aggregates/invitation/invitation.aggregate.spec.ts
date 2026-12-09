@@ -8,7 +8,7 @@ import { InvalidStoredStateError } from '../../errors/organizations/invalid-stor
 import { EmailAddress } from '../../value-objects/email/email-address.value-object.js';
 import { Invitation } from './invitation.aggregate.js';
 
-/** When the invitation of Marc Roux was sent ("Expire dans 5 jours" on 8 November). */
+/** When the invitation of Marc Roux was sent ("Expires in 5 days" on 8 November). */
 const SENT_AT: Date = new Date('2026-11-06T16:20:00Z');
 
 /** One day, in milliseconds. */

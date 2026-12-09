@@ -2,7 +2,7 @@
  * Interface OrganizationFounding
  *
  * @description
- * What the creation form gives for a new organization ("Créer une organisation",
+ * What the creation form gives for a new organization ("Create an organization",
  * `Organisations.dc.html`).
  */
 export interface OrganizationFounding {
@@ -33,7 +33,7 @@ export interface OrganizationFounding {
    * Property teamSize
    *
    * @description
-   * "Taille de l'équipe".
+   * "Team size".
    *
    * @type {string}
    * @readonly
@@ -44,7 +44,7 @@ export interface OrganizationFounding {
    * Property primaryUse
    *
    * @description
-   * "Usage principal".
+   * "Main use".
    *
    * @type {string}
    * @readonly

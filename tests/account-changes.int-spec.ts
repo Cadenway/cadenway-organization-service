@@ -23,8 +23,8 @@ import { newId, ServiceStack } from './support/service-stack.js';
 
 // The account changes of identity-service (P2c) end to end, on real PostgreSQL and NATS: a change
 // of address reaches the member list, and a deleted account loses its memberships, each with its
-// `member.removed.v1` from the system, while the invitations it sent stay pending, from « Ancien
-// membre ». The people of the mockup: Camille Martin owns Atelier Nord, Inès Robert owns
+// `member.removed.v1` from the system, while the invitations it sent stay pending, from "Former
+// member". The people of the mockup: Camille Martin owns Atelier Nord, Inès Robert owns
 // Coopérative Lumen, Hugo Dubois is an admin of Atelier Nord and a member of Coopérative Lumen,
 // Léa Petit a member of Atelier Nord, Marc Roux is invited by Hugo and Nadia Garnier by Camille.
 
@@ -474,7 +474,7 @@ describe('account changes of identity-service', () => {
       });
     });
 
-    it('keeps the invitations the account sent pending, from « Ancien membre »', async () => {
+    it('keeps the invitations the account sent pending, from "Former member"', async () => {
       const pending = await call('get', '/internal/v1/invitations', camille, atelierNordId);
       expect(pending.status).toBe(200);
       conforms(ListInvitationsInternalResponse, pending);
@@ -482,7 +482,7 @@ describe('account changes of identity-service', () => {
         expect.objectContaining({
           id: marcInvitationId,
           status: 'pending',
-          invitedBy: { userId: hugo.id, name: 'Ancien membre' },
+          invitedBy: { userId: hugo.id, name: 'Former member' },
         }),
       );
 
@@ -492,7 +492,7 @@ describe('account changes of identity-service', () => {
       expect((received.body as ReceivedInvitationPage).items).toEqual([
         expect.objectContaining({
           id: marcInvitationId,
-          invitedBy: { userId: hugo.id, name: 'Ancien membre' },
+          invitedBy: { userId: hugo.id, name: 'Former member' },
         }),
       ]);
 
@@ -512,7 +512,7 @@ describe('account changes of identity-service', () => {
       conforms(ResendInvitationInternalResponse, resent);
       expect(resent.body as Invitation).toMatchObject({
         version: 2,
-        invitedBy: { userId: hugo.id, name: 'Ancien membre' },
+        invitedBy: { userId: hugo.id, name: 'Former member' },
       });
       const issued = await vi.waitFor(
         () => {

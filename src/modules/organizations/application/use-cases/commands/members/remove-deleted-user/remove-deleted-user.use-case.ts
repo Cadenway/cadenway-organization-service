@@ -15,9 +15,9 @@ import type { RemoveDeletedUserInput } from './remove-deleted-user.input.js';
  * @description
  * Applies `user.deleted.v1` (decision 9 of P2c): removes every active membership of the account,
  * each with its `member.removed.v1` whose actor is the system, and keeps the account in the user
- * directory as a former member without name or address, so that it shows as « Ancien membre »
+ * directory as a former member without name or address, so that it shows as "Former member"
  * where it still appears. Its pending invitations stay pending: they belong to their organization,
- * the contract does not withdraw them, and their sender shows as « Ancien membre ».
+ * the contract does not withdraw them, and their sender shows as "Former member".
  *
  * Everything commits in one system transaction, the one the deduplicator of the kit opened for the
  * delivery (the event belongs to no organization, the memberships to several): a bounded exception

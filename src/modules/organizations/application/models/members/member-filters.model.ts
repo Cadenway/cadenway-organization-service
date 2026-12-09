@@ -4,7 +4,7 @@ import type { Role } from '../../../domain/value-objects/members/role.value-obje
  * Interface MemberFilters
  *
  * @description
- * The filters of the member list ("Rechercher un membre", the role tabs).
+ * The filters of the member list ("Search for a member", the role tabs).
  */
 export interface MemberFilters {
   // #region Properties

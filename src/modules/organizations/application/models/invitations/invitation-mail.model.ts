@@ -3,7 +3,7 @@
  *
  * @description
  * What the email of an invitation shows besides the invitation itself (`invitation.issued.v1`):
- * "{inviter.name} vous invite à rejoindre l'organisation {organization.name}", the member count of
+ * "{inviter.name} invites you to join the organization {organization.name}", the member count of
  * its header, and its language.
  */
 export interface InvitationMail {
@@ -45,7 +45,7 @@ export interface InvitationMail {
    * Property memberCount
    *
    * @description
-   * Members that take a seat when it is sent ("18 membres").
+   * Members that take a seat when it is sent ("18 members").
    *
    * @type {number}
    * @readonly
