@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/Cadenway/cadenway-organization-service/compare/v0.4.0...v0.4.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **audit:** write outputs in english and export the audit log by language ([#68](https://github.com/Cadenway/cadenway-organization-service/issues/68)) ([2421d88](https://github.com/Cadenway/cadenway-organization-service/commit/2421d88111644a0ca785d1e430997fec90e853d2))
+
 ## [0.4.0](https://github.com/Cadenway/cadenway-organization-service/compare/v0.3.0...v0.4.0) (2026-12-08)
 
 
